@@ -10,6 +10,7 @@ import sqlite3
 import sys
 import tempfile
 
+from memory_hub.projects.cli import add_project_parser, run_project
 from memory_hub.store import MemoryStore, default_db_path
 
 
@@ -68,6 +69,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     people = commands.add_parser("people", help="manage people notes and follow-ups")
     people.add_argument("people_args", nargs=argparse.REMAINDER)
+
+    add_project_parser(commands)
 
     mcp = commands.add_parser("mcp", help="serve the memory tools over MCP stdio")
     mcp.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite database path")
@@ -159,6 +162,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         run_server(db_path)
         return 0
+    if args.command == "project":
+        return run_project(args)
 
     store = MemoryStore(db_path)
     try:

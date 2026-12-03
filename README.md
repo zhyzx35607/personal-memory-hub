@@ -37,7 +37,28 @@ memory-hub import-markdown ./notes/
 
 Each Markdown file becomes one note. YAML frontmatter can provide its title and tags. Without a title, the importer uses the first heading or the filename.
 
-Use `memory-hub --help` or `memory-hub <command> --help` to see all options. Database-backed commands support `--db PATH` to select a database explicitly. The demo always uses its own temporary database.
+## Project briefs
+
+Projects group existing memories without copying them. Link a memory as a decision, an open question, or a next step, and add standalone project notes:
+
+```sh
+memory-hub project create "Website launch"
+memory-hub project link "Website launch" 12 --kind decision
+memory-hub project link "Website launch" 18 --kind question
+memory-hub project note "Website launch" "Ask design for the final screenshots"
+memory-hub project list
+memory-hub project brief "Website launch" --format markdown --out launch.md
+```
+
+The link command prints the project item ID. Resolve an answered question or completed next step with `memory-hub project resolve "Website launch" <item-id>`. A brief shows decisions, unresolved questions, unfinished next steps, and notes, with links to each original memory ID. Use `--format text` for a readable terminal brief or `--format markdown` to export Markdown. Project commands share the memory database; pass `--db PATH` to select one explicitly.
+
+Run a persistent SQLite walkthrough with:
+
+```sh
+python -m memory_hub.projects demo --db /tmp/memory-projects.sqlite --out /tmp/project-brief.md
+```
+
+Use `memory-hub --help` or `memory-hub <command> --help` to see all options. Database-backed commands support `--db PATH` to select a database explicitly. The memory-note demo uses a temporary database; the project walkthrough above keeps its chosen SQLite database so you can reopen and update the brief.
 
 ## People and follow-ups
 
@@ -95,7 +116,7 @@ For Claude Desktop, add this entry to its MCP server configuration and replace t
 }
 ```
 
-The server provides `remember(content, tags)`, `search(query, tag, limit)`, `get(note_id)`, and `forget(note_id)`, plus `person(person_id)` and `follow_up_agenda(on)` for the people notebook. Person lookup includes its notes, linked memories, and commitments. It uses the same local database as the CLI. To select a different local database for the MCP process, add an `env` entry to the server configuration:
+The server provides `remember(content, tags)`, `search(query, tag, limit)`, `get(note_id)`, and `forget(note_id)`, plus `person(person_id)` and `follow_up_agenda(on)` for the people notebook and `project_link(project, memory_id, kind)` and `project_brief(project)` for project briefs. Person lookup includes its notes, linked memories, and commitments; project links point to existing memories in the same local database. To select a different local database for the MCP process, add an `env` entry to the server configuration:
 
 ```json
 "env": {

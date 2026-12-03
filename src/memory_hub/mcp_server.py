@@ -9,6 +9,7 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 
 from memory_hub.people import PeopleStore
+from memory_hub.projects import ProjectStore
 from memory_hub.store import MemoryStore, default_db_path
 
 
@@ -53,6 +54,18 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
     def follow_up_agenda(on: str | None = None) -> str:
         """List overdue and upcoming follow-ups, defaulting to today."""
         return _json(people.agenda(on))
+
+    projects = ProjectStore(path)
+
+    @server.tool()
+    def project_link(project: str, memory_id: int, kind: str) -> str:
+        """Attach an existing memory to a project as a decision, question, or next step."""
+        return _json(projects.link(project, memory_id, kind))
+
+    @server.tool()
+    def project_brief(project: str) -> str:
+        """Return a Markdown status brief for a project with links to source memories."""
+        return projects.brief(project, format="markdown")
 
     return server
 
