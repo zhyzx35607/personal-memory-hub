@@ -7,7 +7,7 @@ import sqlite3
 from http.server import HTTPServer
 from pathlib import Path
 from threading import Thread
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from memory_hub.people import PeopleStore
 from memory_hub.projects import ProjectStore
@@ -71,6 +71,49 @@ def test_browser_api_and_source_record_navigation(tmp_path: Path) -> None:
             assert json.load(response)["content"] == "Launch decision for the demo."
         with urlopen(base + f"/records/{record['id']}") as response:
             assert "Source record" in response.read().decode("utf-8")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_browser_context_pack_preview_save_and_markdown_export(tmp_path: Path) -> None:
+    database = tmp_path / "browser-context-pack.sqlite3"
+    store = MemoryStore(database)
+    first = store.add("First project memory.", title="First", source_url="https://example.com/first")
+    second = store.add("Second project memory.", title="Second")
+    server = HTTPServer(("127.0.0.1", 0), create_handler(store))
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    payload = {
+        "name": "Browser brief",
+        "memory_ids": [second["id"], first["id"]],
+        "sections": {"background": "Edited browser background."},
+        "word_target": 250,
+    }
+    headers = {"Content-Type": "application/json"}
+    try:
+        with urlopen(base + "/") as response:
+            assert "Context packs" in response.read().decode("utf-8")
+        preview_request = Request(
+            base + "/api/context-packs/preview", data=json.dumps(payload).encode(), headers=headers
+        )
+        with urlopen(preview_request) as response:
+            preview = json.load(response)["markdown"]
+        assert preview.index("[Second](/records/") < preview.index("[First](/records/")
+
+        save_request = Request(
+            base + "/api/context-packs", data=json.dumps(payload).encode(), headers=headers
+        )
+        with urlopen(save_request) as response:
+            saved = json.load(response)
+        with urlopen(base + f"/api/context-packs/{saved['id']}/markdown") as response:
+            exported = response.read().decode("utf-8")
+        assert saved["markdown"] == preview == exported
+        assert "Edited browser background." in exported
+        assert "https://example.com/first" in exported
+        assert store.get(first["id"])["content"] == "First project memory."
     finally:
         server.shutdown()
         server.server_close()

@@ -10,6 +10,8 @@ from pathlib import Path
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from memory_hub.context_packs import ContextPackStore
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -82,3 +84,41 @@ def test_mcp_remember_search_forget_with_real_stdio_client(tmp_path: Path) -> No
 
     asyncio.run(exercise_tools())
     assert db_path.is_file()
+
+
+def test_mcp_returns_the_saved_context_pack_markdown(tmp_path: Path) -> None:
+    db_path = tmp_path / "context-pack.sqlite3"
+    packs = ContextPackStore(db_path)
+    first = packs.memories.add(
+        "Keep project notes local.", title="Privacy constraint", source_url="https://example.com/privacy"
+    )
+    second = packs.memories.add("Ship the source-linked briefing Friday.", title="Launch decision")
+    saved = packs.save(
+        "MCP Context", [second["id"], first["id"]],
+        {"background": "An edited project briefing."}, word_target=300,
+    )
+    packs.close()
+
+    env = os.environ.copy()
+    env["MEMORY_HUB_DB"] = str(db_path)
+    params = StdioServerParameters(
+        command="uv",
+        args=["run", "--project", str(ROOT), "memory-hub", "mcp"],
+        env=env,
+    )
+
+    async def exercise_tools() -> None:
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                listed = _tool_json(await session.call_tool("context_packs_list", {}))
+                assert listed == [{
+                    "id": saved["id"], "name": "MCP Context", "word_target": 300,
+                    "memory_ids": [second["id"], first["id"]],
+                }]
+                rendered = await session.call_tool(
+                    "context_pack", {"pack_id_or_name": "MCP Context"}
+                )
+                assert rendered.content[0].text == saved["markdown"]
+
+    asyncio.run(exercise_tools())

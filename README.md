@@ -79,6 +79,30 @@ Run a persistent SQLite walkthrough with:
 python -m memory_hub.projects demo --db /tmp/memory-projects.sqlite --out /tmp/project-brief.md
 ```
 
+## Context packs
+
+Context packs turn selected memories into an editable briefing for another AI session. In the browser, open **Context packs**, search memories, add and reorder sources, edit the project background, decisions, constraints, and open questions, then save a named pack. The preview is the exact Markdown used by copy and download. Edits belong to the pack and do not change the original memories; each source remains linked to its record and any original URL.
+
+The CLI can create a pack from existing memory IDs, reopen it, and export its saved Markdown:
+
+```sh
+memory-hub --db ./memory.db context-pack save "Website launch" \
+  --memory-id 12 --memory-id 18 --word-target 350 \
+  --background "We are preparing the public launch."
+memory-hub --db ./memory.db context-pack show "Website launch"
+memory-hub --db ./memory.db context-pack export "Website launch" --out launch-context.md
+```
+
+`context-pack list` shows saved packs. Repeat `--memory-id` to set source order, and use `--id` with `save` to update a pack's section text or word target.
+
+The synthetic walkthrough seeds a real SQLite database, saves and edits a pack, reopens the database, and exports the saved content:
+
+```sh
+python -m memory_hub.context_packs demo --database .smoke/context-packs.sqlite --out .smoke/project-context.md
+```
+
+The browser also exposes `GET /api/context-packs`, `GET /api/context-packs/{id}`, and `POST /api/context-packs`; the Markdown download is available at `/api/context-packs/{id}/markdown`. MCP clients can call `context_packs_list()` to discover saved packs and `context_pack(pack_id_or_name)` to retrieve the same rendered Markdown shown in the browser and CLI.
+
 Use `memory-hub --help` or `memory-hub <command> --help` to see all options. Database-backed commands support `--db PATH` to select a database explicitly. The memory-note demo uses a temporary database; the project walkthrough above keeps its chosen SQLite database so you can reopen and update the brief.
 
 ## People and follow-ups

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
+from memory_hub.context_packs import ContextPackStore
 from memory_hub.store import MemoryStore
 
 _PAGE = r'''<!doctype html>
@@ -18,8 +20,19 @@ body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; ma
 form, article { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
 form { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: .7rem; }
 label { font-size: .85rem; }
-input { display: block; width: 100%; box-sizing: border-box; padding: .55rem; border: 1px solid #b9c2cc; border-radius: 5px; margin-top: .2rem; }
+input, textarea, select { display: block; width: 100%; box-sizing: border-box; padding: .55rem; border: 1px solid #b9c2cc; border-radius: 5px; margin-top: .2rem; font: inherit; }
+textarea { min-height: 5rem; }
 button { padding: .6rem; background: #145fc0; color: white; border: 0; border-radius: 5px; cursor: pointer; }
+.secondary { background: #526171; }
+.pack-layout { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; }
+.pack-controls, .pack-preview, .pack-memory { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+.pack-memory { display: flex; align-items: start; gap: .6rem; }
+.pack-memory input { width: auto; margin: .25rem 0; }
+.pack-memory label { flex: 1; }
+.pack-memory button { padding: .35rem .55rem; }
+.pack-section { margin: .7rem 0; }
+.pack-section label { display: block; font-weight: 600; }
+.pack-actions { display: flex; gap: .5rem; flex-wrap: wrap; margin: .7rem 0; }
 .muted { color: #65717e; font-size: .9rem; }
 .meta { display: flex; gap: .4rem; flex-wrap: wrap; }
 .pill { background: #edf2f7; padding: .2rem .5rem; border-radius: 1rem; font-size: .82rem; }
@@ -32,6 +45,38 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 <body>
 <h1>Memory Hub</h1>
 <p class="muted">Search notes and inbox records, with their timeline and source context.</p>
+<section class="pack-controls" aria-labelledby="packs-title">
+  <h2 id="packs-title">Context packs</h2>
+  <p class="muted">Select and order memories, edit the briefing sections, then preview and export the saved Markdown.</p>
+  <div class="pack-layout">
+    <div>
+      <label>Find memories<input id="pack-search" placeholder="Project name or keywords"></label>
+      <div class="pack-actions"><button id="pack-search-button" type="button">Search memories</button></div>
+      <div id="pack-search-results"></div>
+      <h3>Included memories</h3>
+      <div id="pack-selected"></div>
+    </div>
+    <div>
+      <label>Saved pack<select id="pack-saved"><option value="">Choose a saved pack…</option></select></label>
+      <div class="pack-actions"><button id="pack-open" class="secondary" type="button">Open</button></div>
+      <label>Pack name<input id="pack-name" placeholder="Project launch"></label>
+      <label>Output length target (words)<input id="pack-target" type="number" min="50" max="10000" step="50" value="500"></label>
+      <div class="pack-section"><label for="pack-background">Project background</label><textarea id="pack-background"></textarea></div>
+      <div class="pack-section"><label for="pack-decisions">Decisions</label><textarea id="pack-decisions"></textarea></div>
+      <div class="pack-section"><label for="pack-constraints">Constraints</label><textarea id="pack-constraints"></textarea></div>
+      <div class="pack-section"><label for="pack-open-questions">Open questions</label><textarea id="pack-open-questions"></textarea></div>
+      <div class="pack-actions">
+        <button id="pack-new" class="secondary" type="button">New pack</button>
+        <button id="pack-preview-button" type="button">Preview</button>
+        <button id="pack-save-button" type="button">Save pack</button>
+        <button id="pack-copy" class="secondary" type="button">Copy</button>
+        <button id="pack-download" class="secondary" type="button">Download Markdown</button>
+      </div>
+    </div>
+  </div>
+  <div id="pack-status" class="muted" aria-live="polite"></div>
+  <article class="pack-preview"><h3>Exact Markdown preview</h3><pre id="pack-markdown"></pre></article>
+</section>
 <form id="search">
   <label>Phrase or keywords<input name="q" autofocus></label>
   <label>Tag<input name="tag"></label>
@@ -354,6 +399,199 @@ if (profileMatch) {
 } else {
   search();
 }
+
+const packSearch = document.querySelector('#pack-search');
+const packSearchResults = document.querySelector('#pack-search-results');
+const packSelected = document.querySelector('#pack-selected');
+const packSaved = document.querySelector('#pack-saved');
+const packName = document.querySelector('#pack-name');
+const packTarget = document.querySelector('#pack-target');
+const packMarkdown = document.querySelector('#pack-markdown');
+const packStatus = document.querySelector('#pack-status');
+const sectionFields = {
+  background: document.querySelector('#pack-background'),
+  decisions: document.querySelector('#pack-decisions'),
+  constraints: document.querySelector('#pack-constraints'),
+  open_questions: document.querySelector('#pack-open-questions'),
+};
+let selectedMemories = [];
+let foundMemories = [];
+let activePackId = null;
+
+async function packRequest(path, options = {}) {
+  const response = await fetch(path, options);
+  const type = response.headers.get('content-type') || '';
+  const value = type.includes('json') ? await response.json() : await response.text();
+  if (!response.ok) throw Error((value && value.error) || value || 'Context pack request failed');
+  return value;
+}
+
+function memoryLinks(record) {
+  const links = [document.createElement('a')];
+  links[0].href = `/records/${record.id}`;
+  links[0].textContent = 'Open memory';
+  if (record.source_url && /^https?:\/\//i.test(record.source_url)) {
+    const original = document.createElement('a');
+    original.href = record.source_url;
+    original.rel = 'noreferrer';
+    original.textContent = 'Original source';
+    links.push(original);
+  }
+  return links;
+}
+
+function renderPackMemories() {
+  packSelected.replaceChildren();
+  selectedMemories.forEach((memory, index) => {
+    const row = document.createElement('div');
+    row.className = 'pack-memory';
+    const label = document.createElement('label');
+    label.textContent = `${memory.title || `Memory #${memory.id}`} — ${(memory.content || memory.snippet || '').slice(0, 180)}`;
+    const links = document.createElement('span');
+    for (const link of memoryLinks(memory)) {
+      if (links.childNodes.length) links.append(document.createTextNode(' · '));
+      links.append(link);
+    }
+    const move = (offset) => {
+      [selectedMemories[index], selectedMemories[index + offset]] = [selectedMemories[index + offset], selectedMemories[index]];
+      renderPackMemories(); renderPackSearchResults();
+    };
+    const up = document.createElement('button');
+    up.type = 'button'; up.className = 'secondary'; up.textContent = '↑'; up.title = 'Move up';
+    up.disabled = index === 0; up.addEventListener('click', () => move(-1));
+    const down = document.createElement('button');
+    down.type = 'button'; down.className = 'secondary'; down.textContent = '↓'; down.title = 'Move down';
+    down.disabled = index === selectedMemories.length - 1; down.addEventListener('click', () => move(1));
+    const remove = document.createElement('button');
+    remove.type = 'button'; remove.className = 'secondary'; remove.textContent = 'Remove';
+    remove.addEventListener('click', () => {
+      selectedMemories.splice(index, 1); renderPackMemories(); renderPackSearchResults();
+    });
+    row.append(label, links, up, down, remove);
+    packSelected.append(row);
+  });
+}
+
+function renderPackSearchResults() {
+  packSearchResults.replaceChildren();
+  for (const record of foundMemories) {
+    const row = document.createElement('div');
+    row.className = 'pack-memory';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = selectedMemories.some(memory => Number(memory.id) === Number(record.id));
+    checkbox.setAttribute('aria-label', `Include memory ${record.title || record.id}`);
+    checkbox.addEventListener('change', () => {
+      const index = selectedMemories.findIndex(memory => Number(memory.id) === Number(record.id));
+      if (checkbox.checked && index < 0) selectedMemories.push(record);
+      if (!checkbox.checked && index >= 0) selectedMemories.splice(index, 1);
+      renderPackMemories(); renderPackSearchResults();
+    });
+    const label = document.createElement('label');
+    label.textContent = `${record.title || `Memory #${record.id}`} — ${record.snippet || record.content || ''}`;
+    row.append(checkbox, label, ...memoryLinks(record));
+    packSearchResults.append(row);
+  }
+}
+
+async function searchPackMemories() {
+  const query = packSearch.value.trim();
+  if (!query) { packStatus.textContent = 'Enter a phrase or keywords to search memories.'; return; }
+  packSearchResults.replaceChildren();
+  packStatus.textContent = 'Searching memories…';
+  try {
+    const result = await packRequest('/api/search?' + new URLSearchParams({ q: query, limit: '50' }));
+    foundMemories = result.results || [];
+    renderPackSearchResults();
+    packStatus.textContent = `${foundMemories.length} memories found. Select any to include them in order.`;
+  } catch (error) { packStatus.textContent = error.message; }
+}
+
+function currentDraft() {
+  return {
+    name: packName.value.trim(),
+    memory_ids: selectedMemories.map(memory => memory.id),
+    memories: selectedMemories,
+    sections: Object.fromEntries(Object.entries(sectionFields).map(([key, field]) => [key, field.value])),
+    word_target: Number(packTarget.value) || 500,
+  };
+}
+
+function fillPack(pack) {
+  activePackId = pack.id;
+  packName.value = pack.name || '';
+  packTarget.value = pack.word_target || 500;
+  for (const [key, field] of Object.entries(sectionFields)) field.value = (pack.sections && pack.sections[key]) || '';
+  const memoriesById = new Map((pack.memories || []).map(memory => [Number(memory.id), memory]));
+  selectedMemories = (pack.memory_ids || []).map(id => memoriesById.get(Number(id))).filter(Boolean);
+  renderPackMemories(); renderPackSearchResults();
+  packMarkdown.textContent = pack.markdown || '';
+  packStatus.textContent = `Opened “${pack.name}”.`;
+}
+
+async function refreshPacks(selectedId = null) {
+  try {
+    const packs = await packRequest('/api/context-packs');
+    packSaved.replaceChildren(new Option('Choose a saved pack…', ''));
+    for (const pack of packs) packSaved.add(new Option(pack.name, pack.id));
+    if (selectedId !== null) packSaved.value = String(selectedId);
+  } catch (error) { packStatus.textContent = error.message; }
+}
+
+document.querySelector('#pack-search-button').addEventListener('click', searchPackMemories);
+packSearch.addEventListener('keydown', event => {
+  if (event.key === 'Enter') { event.preventDefault(); searchPackMemories(); }
+});
+document.querySelector('#pack-open').addEventListener('click', async () => {
+  if (!packSaved.value) return;
+  try { fillPack(await packRequest(`/api/context-packs/${encodeURIComponent(packSaved.value)}`)); }
+  catch (error) { packStatus.textContent = error.message; }
+});
+document.querySelector('#pack-new').addEventListener('click', () => {
+  activePackId = null; selectedMemories = []; packSaved.value = ''; packName.value = '';
+  packTarget.value = 500; packMarkdown.textContent = '';
+  for (const field of Object.values(sectionFields)) field.value = '';
+  renderPackMemories(); renderPackSearchResults();
+  packStatus.textContent = 'Ready to build a new context pack.';
+});
+document.querySelector('#pack-preview-button').addEventListener('click', async () => {
+  try {
+    const preview = await packRequest('/api/context-packs/preview', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(currentDraft()),
+    });
+    packMarkdown.textContent = preview.markdown;
+    packStatus.textContent = 'Preview updated from the current edits.';
+  } catch (error) { packStatus.textContent = error.message; }
+});
+document.querySelector('#pack-save-button').addEventListener('click', async () => {
+  try {
+    const draft = currentDraft();
+    if (activePackId !== null) draft.pack_id = activePackId;
+    const pack = await packRequest('/api/context-packs', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft),
+    });
+    fillPack(pack);
+    await refreshPacks(pack.id);
+    packStatus.textContent = `Saved “${pack.name}”; preview is the exact exported Markdown.`;
+  } catch (error) { packStatus.textContent = error.message; }
+});
+document.querySelector('#pack-copy').addEventListener('click', async () => {
+  try {
+    if (!packMarkdown.textContent) throw Error('Preview or save this pack first.');
+    await navigator.clipboard.writeText(packMarkdown.textContent);
+    packStatus.textContent = 'Markdown copied to the clipboard.';
+  } catch (error) { packStatus.textContent = error.message; }
+});
+document.querySelector('#pack-download').addEventListener('click', () => {
+  if (!packMarkdown.textContent) { packStatus.textContent = 'Preview or save this pack first.'; return; }
+  const blob = new Blob([packMarkdown.textContent], { type: 'text/markdown;charset=utf-8' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  const filename = (packName.value.trim() || 'context-pack').replace(/[^\w-]+/g, '-').replace(/^-|-$/g, '');
+  link.download = `${filename || 'context-pack'}.md`;
+  link.click(); URL.revokeObjectURL(link.href);
+});
+refreshPacks();
 </script>
 </body>
 </html>'''
@@ -365,6 +603,7 @@ def create_handler(store: MemoryStore, profile_store: object | None = None) -> t
         from memory_hub.profiles import ProfileStore
 
         profile_store = ProfileStore(store.db_path)
+    packs = ContextPackStore(store.db_path)
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status: int, body: str, content_type: str) -> None:
@@ -378,6 +617,13 @@ def create_handler(store: MemoryStore, profile_store: object | None = None) -> t
 
         def _json(self, status: int, value: object) -> None:
             self._send(status, json.dumps(value, ensure_ascii=False), "application/json; charset=utf-8")
+
+        def _body_json(self) -> dict[str, object]:
+            length = int(self.headers.get("Content-Length", "0"))
+            value = json.loads(self.rfile.read(length))
+            if not isinstance(value, dict):
+                raise ValueError("request body must be a JSON object")
+            return value
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
@@ -418,6 +664,22 @@ def create_handler(store: MemoryStore, profile_store: object | None = None) -> t
                 except ValueError as error:
                     self._json(400, {"error": str(error)})
                 return
+            if parsed.path == "/api/context-packs":
+                self._json(200, packs.list())
+                return
+            if parsed.path.startswith("/api/context-packs/"):
+                pack_path = unquote(parsed.path.removeprefix("/api/context-packs/"))
+                if pack_path.endswith("/markdown"):
+                    pack_id = pack_path.removesuffix("/markdown")
+                    pack = packs.get(pack_id)
+                    if pack is None:
+                        self._json(404, {"error": "Context pack not found"})
+                    else:
+                        self._send(200, packs.render(pack_id), "text/markdown; charset=utf-8")
+                    return
+                pack = packs.get(pack_path)
+                self._json(200 if pack is not None else 404, pack or {"error": "Context pack not found"})
+                return
             if parsed.path in {"/api/search", "/api/timeline"}:
                 values = parse_qs(parsed.query)
                 query = values.get("q", values.get("query", [""]))[0]
@@ -445,28 +707,51 @@ def create_handler(store: MemoryStore, profile_store: object | None = None) -> t
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
-            if parsed.path != "/api/profiles":
+            if parsed.path == "/api/profiles":
+                try:
+                    payload = self._body_json()
+                    name = str(payload.get("name", "")).strip()
+                    if not name:
+                        self._json(400, {"error": "profile name is required"})
+                        return
+                    updates = {
+                        key: payload[key]
+                        for key in ("aliases", "pinned", "hidden", "corrections")
+                        if key in payload
+                    }
+                    profile = profile_store.update(name, payload.get("kind"), **updates)
+                    self._json(200 if profile is not None else 404,
+                               profile if profile is not None else {"error": "Profile not found"})
+                except (json.JSONDecodeError, TypeError, ValueError) as error:
+                    self._json(400, {"error": str(error) or "invalid JSON body"})
+                return
+            if parsed.path not in {"/api/context-packs", "/api/context-packs/preview"}:
                 self._json(404, {"error": "Not found"})
                 return
             try:
-                payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
-                if not isinstance(payload, dict):
-                    self._json(400, {"error": "request body must be a JSON object"})
+                payload = self._body_json()
+                memory_ids = [int(memory_id) for memory_id in payload.get("memory_ids", [])]
+                if parsed.path.endswith("/preview"):
+                    memories = [memory for memory_id in memory_ids if (memory := store.get(memory_id))]
+                    draft = {
+                        "name": payload.get("name", "Context pack"),
+                        "memory_ids": [memory["id"] for memory in memories],
+                        "memories": memories,
+                        "sections": payload.get("sections", {}),
+                        "word_target": payload.get("word_target", 500),
+                    }
+                    self._json(200, {"markdown": packs.render(draft)})
                     return
-                name = str(payload.get("name", "")).strip()
-                if not name:
-                    self._json(400, {"error": "profile name is required"})
-                    return
-                updates = {
-                    key: payload[key]
-                    for key in ("aliases", "pinned", "hidden", "corrections")
-                    if key in payload
-                }
-                profile = profile_store.update(name, payload.get("kind"), **updates)
-                self._json(200 if profile is not None else 404,
-                           profile if profile is not None else {"error": "Profile not found"})
-            except (json.JSONDecodeError, TypeError, ValueError) as error:
-                self._json(400, {"error": str(error) or "invalid JSON body"})
+                pack = packs.save(
+                    str(payload.get("name", "")),
+                    memory_ids,
+                    payload.get("sections", {}),
+                    word_target=int(payload.get("word_target", 500)),
+                    pack_id=payload.get("pack_id"),
+                )
+                self._json(200, pack)
+            except (ValueError, TypeError, KeyError, sqlite3.Error, json.JSONDecodeError) as error:
+                self._json(400, {"error": str(error)})
 
         def log_message(self, format: str, *args: object) -> None:
             return

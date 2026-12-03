@@ -8,6 +8,7 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
+from memory_hub.context_packs import ContextPackStore
 from memory_hub.people import PeopleStore
 from memory_hub.profiles import ProfileStore
 from memory_hub.projects import ProjectStore
@@ -64,6 +65,7 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
     """Create a server backed by the selected local SQLite database."""
     path = db_path or os.environ.get("MEMORY_HUB_DB") or default_db_path()
     store = MemoryStore(path)
+    context_packs = ContextPackStore(path)
     people = PeopleStore(path)
     profiles = ProfileStore(path)
     server = FastMCP("memory-hub")
@@ -187,6 +189,22 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
     def project_brief(project: str) -> str:
         """Return a Markdown status brief for a project with links to source memories."""
         return projects.brief(project, format="markdown")
+
+    @server.tool()
+    def context_packs_list() -> str:
+        """List saved context packs by name, ID, and output length target."""
+        return _json([
+            {key: pack[key] for key in ("id", "name", "word_target", "memory_ids")}
+            for pack in context_packs.list()
+        ])
+
+    @server.tool()
+    def context_pack(pack_id_or_name: str) -> str:
+        """Return the exact rendered Markdown for a saved context pack."""
+        pack = context_packs.get(pack_id_or_name)
+        if pack is None:
+            return _json({"error": f"Context pack {pack_id_or_name!r} was not found"})
+        return context_packs.render(pack_id_or_name)
 
     return server
 

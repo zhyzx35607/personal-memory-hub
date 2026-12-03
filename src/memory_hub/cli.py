@@ -117,6 +117,29 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_project_parser(commands)
 
+    context_packs = commands.add_parser(
+        "context-pack", aliases=["context-packs"], help="build and export saved AI context packs"
+    )
+    context_commands = context_packs.add_subparsers(dest="context_command", required=True)
+    context_commands.add_parser("list", help="list saved context packs")
+    context_show = context_commands.add_parser("show", help="show a saved context pack")
+    context_show.add_argument("pack", help="pack ID or name")
+    context_save = context_commands.add_parser("save", help="create or update a context pack")
+    context_save.add_argument("name", help="saved pack name")
+    context_save.add_argument("--id", dest="pack_id", type=int, help="update this saved pack")
+    context_save.add_argument("--memory-id", type=int, action="append", dest="memory_ids",
+                              help="include a memory in this position; repeat to set order")
+    context_save.add_argument("--background", help="edit the project background section")
+    context_save.add_argument("--decisions", help="edit the decisions section")
+    context_save.add_argument("--constraints", help="edit the constraints section")
+    context_save.add_argument("--open-questions", help="edit the open questions section")
+    context_save.add_argument("--word-target", type=int, help="target output length in words")
+    context_export = context_commands.add_parser("export", help="write a saved pack as Markdown")
+    context_export.add_argument("pack", help="pack ID or name")
+    context_export.add_argument("--out", required=True, help="Markdown output path")
+    for command_parser in (context_commands.choices["list"], context_show, context_save, context_export):
+        _add_common_options(command_parser)
+
     mcp = commands.add_parser("mcp", help="serve the memory tools over MCP stdio")
     mcp.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite database path")
 
@@ -378,6 +401,66 @@ def _run_demo() -> None:
         print("The temporary database will be removed when the demo ends.")
 
 
+def _run_context_pack(args: argparse.Namespace, db_path: str | Path, parser: argparse.ArgumentParser) -> int:
+    from memory_hub.context_packs import ContextPackStore
+
+    try:
+        packs = ContextPackStore(db_path)
+        if args.context_command == "list":
+            result = packs.list()
+        elif args.context_command == "show":
+            result = packs.get(args.pack)
+            if result is None:
+                print(f"Context pack {args.pack!r} was not found.", file=sys.stderr)
+                return 1
+        elif args.context_command == "save":
+            existing = packs.get(args.pack_id) if args.pack_id else None
+            if args.pack_id and existing is None:
+                print(f"Context pack #{args.pack_id} was not found.", file=sys.stderr)
+                return 1
+            if not args.pack_id and not args.memory_ids:
+                parser.error("context-pack save requires at least one --memory-id")
+            previous_sections = existing["sections"] if existing else {}
+            sections = {
+                "background": args.background if args.background is not None else previous_sections.get("background", ""),
+                "decisions": args.decisions if args.decisions is not None else previous_sections.get("decisions", ""),
+                "constraints": args.constraints if args.constraints is not None else previous_sections.get("constraints", ""),
+                "open_questions": args.open_questions if args.open_questions is not None else previous_sections.get("open_questions", ""),
+            }
+            result = packs.save(
+                args.name,
+                args.memory_ids if args.memory_ids is not None else (existing["memory_ids"] if existing else []),
+                sections,
+                word_target=args.word_target if args.word_target is not None else (existing["word_target"] if existing else 500),
+                pack_id=args.pack_id,
+            )
+        else:
+            pack = packs.get(args.pack)
+            if pack is None:
+                print(f"Context pack {args.pack!r} was not found.", file=sys.stderr)
+                return 1
+            output = Path(args.out)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(pack["markdown"], encoding="utf-8")
+            result = {"name": pack["name"], "path": str(output), "word_target": pack["word_target"]}
+        if args.json_output:
+            _print_json(result)
+        elif args.context_command == "list":
+            if not result:
+                print("No saved context packs.")
+            else:
+                for pack in result:
+                    print(f"#{pack['id']}  {pack['name']} ({pack['word_target']} words)")
+        elif args.context_command in {"show", "save"}:
+            print(result["markdown"])
+        else:
+            print(f"Exported {result['name']} to {result['path']}")
+        return 0
+    except (OSError, sqlite3.Error, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments and arguments[0] == "people":
@@ -463,6 +546,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         finally:
             profiles.close()
+    if args.command in {"context-pack", "context-packs"}:
+        return _run_context_pack(args, db_path, parser)
     if args.command == "mcp":
         try:
             from memory_hub.mcp_server import run_server
