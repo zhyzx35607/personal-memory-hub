@@ -8,6 +8,7 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
+from memory_hub.people import PeopleStore
 from memory_hub.store import MemoryStore, default_db_path
 
 
@@ -19,6 +20,7 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
     """Create a server backed by the selected local SQLite database."""
     path = db_path or os.environ.get("MEMORY_HUB_DB") or default_db_path()
     store = MemoryStore(path)
+    people = PeopleStore(path)
     server = FastMCP("memory-hub")
 
     @server.tool()
@@ -41,6 +43,16 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
         """Delete a memory by its direct note identifier."""
         deleted = store.delete(note_id)
         return _json({"id": note_id, "deleted": bool(deleted)})
+
+    @server.tool()
+    def person(person_id: int) -> str:
+        """Retrieve a person's notes, commitments, and linked memories."""
+        return _json(people.show(person_id))
+
+    @server.tool()
+    def follow_up_agenda(on: str | None = None) -> str:
+        """List overdue and upcoming follow-ups, defaulting to today."""
+        return _json(people.agenda(on))
 
     return server
 

@@ -66,6 +66,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     demo = commands.add_parser("demo", help="run a guided example in a temporary database")
 
+    people = commands.add_parser("people", help="manage people notes and follow-ups")
+    people.add_argument("people_args", nargs=argparse.REMAINDER)
+
     mcp = commands.add_parser("mcp", help="serve the memory tools over MCP stdio")
     mcp.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite database path")
     return parser
@@ -127,11 +130,26 @@ def _run_demo() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments and arguments[0] == "people":
+        from memory_hub.people.__main__ import main as people_main
+
+        return people_main(arguments[1:])
+
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(arguments)
     if args.command == "demo":
         _run_demo()
         return 0
+    if args.command == "people":
+        from memory_hub.people.__main__ import main as people_main
+
+        people_args = list(args.people_args)
+        if args.db_path:
+            people_args[:0] = ["--db", args.db_path]
+        if args.json_output:
+            people_args.insert(0, "--json")
+        return people_main(people_args)
     db_path = getattr(args, "db_path", None) or default_db_path()
     if args.command == "mcp":
         try:

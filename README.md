@@ -39,6 +39,31 @@ Each Markdown file becomes one note. YAML frontmatter can provide its title and 
 
 Use `memory-hub --help` or `memory-hub <command> --help` to see all options. Database-backed commands support `--db PATH` to select a database explicitly. The demo always uses its own temporary database.
 
+## People and follow-ups
+
+People notes share the memory database. Each person has a stable ID, and meeting notes can link to existing memory records. The example uses a fresh temporary SQLite database and creates two linked meetings.
+
+The installed CLI exposes the same operations under `memory-hub people`.
+
+```sh
+DB=$(mktemp)
+trap 'rm -f "$DB"' EXIT
+TODAY=$(python -c 'from datetime import date; print(date.today().isoformat())')
+TOMORROW=$(python -c 'from datetime import date, timedelta; print((date.today() + timedelta(days=1)).isoformat())')
+
+uv run memory-hub --db "$DB" add "Discussed launch timing with Ada" --json
+uv run memory-hub --db "$DB" add "Reviewed the draft with Grace" --json
+uv run python -m memory_hub.people --db "$DB" add "Ada Lovelace"
+uv run python -m memory_hub.people --db "$DB" add "Grace Hopper"
+uv run python -m memory_hub.people --db "$DB" note 1 "Agreed to send Ada the launch outline" --memory-id 1 --follow-up "$TODAY" --commitment "Send launch outline"
+uv run python -m memory_hub.people --db "$DB" note 2 "Reviewed Grace's draft" --memory-id 2 --follow-up "$TOMORROW" --commitment "Share review notes"
+uv run python -m memory_hub.people --db "$DB" agenda
+uv run python -m memory_hub.people --db "$DB" complete 1
+uv run python -m memory_hub.people --db "$DB" show 1
+```
+
+The memory and person IDs printed by the add commands are linked by `note --memory-id`. `agenda` lists overdue, due today, and upcoming commitments. `complete` marks a commitment done, and `reschedule FOLLOW_UP_ID YYYY-MM-DD` moves its due date.
+
 ## Local storage
 
 The default database is `${XDG_DATA_HOME:-~/.local/share}/memory-hub/memory.db`. Notes remain on the machine running the command. Set `MEMORY_HUB_DB` to choose a specific local database, set `XDG_DATA_HOME` to choose a data directory, or pass `--db PATH` for an individual command. `MEMORY_HUB_DB` takes precedence over the XDG default.
@@ -70,7 +95,7 @@ For Claude Desktop, add this entry to its MCP server configuration and replace t
 }
 ```
 
-The server provides `remember(content, tags)`, `search(query, tag, limit)`, `get(note_id)`, and `forget(note_id)`. It uses the same local database as the CLI. To select a different local database for the MCP process, add an `env` entry to the server configuration:
+The server provides `remember(content, tags)`, `search(query, tag, limit)`, `get(note_id)`, and `forget(note_id)`, plus `person(person_id)` and `follow_up_agenda(on)` for the people notebook. Person lookup includes its notes, linked memories, and commitments. It uses the same local database as the CLI. To select a different local database for the MCP process, add an `env` entry to the server configuration:
 
 ```json
 "env": {
