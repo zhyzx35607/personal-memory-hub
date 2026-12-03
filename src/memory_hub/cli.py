@@ -111,8 +111,9 @@ def _format_note(note: dict[str, object]) -> str:
         lines.append(f"Type: {note['record_type']}")
     if note.get("people"):
         lines.append(f"People: {', '.join(str(person) for person in note['people'])}")
-    if note.get("project"):
-        lines.append(f"Project: {note['project']}")
+    projects = note.get("projects") or ([note["project"]] if note.get("project") else [])
+    if projects:
+        lines.append(f"Projects: {', '.join(str(project) for project in projects)}")
     if note.get("source_url"):
         lines.append(f"Original source: {note['source_url']}")
     lines.append("")
@@ -141,14 +142,6 @@ def _format_search_card(card: dict[str, object]) -> str:
     matched_terms = card.get("matched_terms")
     if matched_terms:
         details.append(f"Matched: {', '.join(str(term) for term in matched_terms)}")
-    people = card.get("people")
-    if people:
-        names = [str(person.get("name", person)) if isinstance(person, dict) else str(person)
-                 for person in people]
-        details.append(f"People: {', '.join(names)}")
-    project = card.get("project")
-    if project:
-        details.append(f"Project: {project.get('name', project) if isinstance(project, dict) else project}")
     source_action = card.get("source_action")
     if source_action:
         if isinstance(source_action, dict):

@@ -30,6 +30,7 @@ def _result_card(record: dict[str, Any]) -> dict[str, Any]:
         "tags": record.get("tags", []),
         "people": record.get("people", []),
         "project": record.get("project"),
+        "projects": record.get("projects", []),
     }
     source_action = record.get("source_action")
     if note_id is not None:

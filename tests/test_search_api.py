@@ -9,6 +9,8 @@ from pathlib import Path
 from threading import Thread
 from urllib.request import urlopen
 
+from memory_hub.people import PeopleStore
+from memory_hub.projects import ProjectStore
 from memory_hub.store import MemoryStore
 from memory_hub.web import create_handler
 
@@ -73,3 +75,28 @@ def test_browser_api_and_source_record_navigation(tmp_path: Path) -> None:
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_search_follows_existing_person_and_project_links(tmp_path: Path) -> None:
+    database = tmp_path / "linked-records.sqlite3"
+    memories = MemoryStore(database)
+    record = memories.add("The planning record is ready for review.")
+    people = PeopleStore(database)
+    person = people.add("Ada Lovelace")
+    people.note(person["id"], "We discussed the Redwood migration decision.", memory_ids=[record["id"]])
+    projects = ProjectStore(database)
+    project = projects.create("Website launch")
+    projects.link(project["id"], record["id"], "decision")
+
+    by_person_name = memories.search("Ada Lovelace")
+    by_person_note = memories.search("Redwood migration")
+    by_project_name = memories.search("Website launch")
+    by_linked_filters = memories.search(
+        "planning review", person="ada lovelace", project="website launch"
+    )
+
+    assert [item["id"] for item in by_person_name] == [record["id"]]
+    assert by_person_note[0]["snippet"].startswith("Context: Ada Lovelace:")
+    assert [item["id"] for item in by_project_name] == [record["id"]]
+    assert by_linked_filters[0]["people"] == ["Ada Lovelace"]
+    assert by_linked_filters[0]["projects"] == ["Website launch"]

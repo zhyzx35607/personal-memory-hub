@@ -183,13 +183,42 @@ class MemoryStore:
             """,
             (row["id"],),
         ).fetchall()
+        tables = {
+            item["name"]
+            for item in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+        people = json.loads(row["people_json"])
+        linked_context: list[str] = []
+        if {"people", "person_notes", "person_note_memories"} <= tables:
+            person_rows = connection.execute(
+                """SELECT DISTINCT people.name, person_notes.content FROM people
+                   JOIN person_notes ON person_notes.person_id = people.id
+                   JOIN person_note_memories ON person_note_memories.person_note_id = person_notes.id
+                   WHERE person_note_memories.memory_id = ?
+                   ORDER BY people.name COLLATE NOCASE, person_notes.id""",
+                (row["id"],),
+            ).fetchall()
+            people = _clean_people([*people, *(item["name"] for item in person_rows)])
+            linked_context = [f"{item['name']}: {item['content']}" for item in person_rows]
+        projects = [row["project"]] if row["project"] else []
+        if {"projects", "project_items"} <= tables:
+            linked_projects = connection.execute(
+                """SELECT DISTINCT projects.name FROM projects
+                   JOIN project_items ON project_items.project_id = projects.id
+                   WHERE project_items.memory_id = ?
+                   ORDER BY projects.name COLLATE NOCASE""",
+                (row["id"],),
+            ).fetchall()
+            projects = list(dict.fromkeys([*projects, *(item["name"] for item in linked_projects)]))
         return {
             "id": row["id"],
             "title": row["title"],
             "content": row["content"],
             "tags": [tag["name"] for tag in tag_rows],
-            "people": json.loads(row["people_json"]),
-            "project": row["project"],
+            "people": people,
+            "project": projects[0] if projects else None,
+            "projects": projects,
+            "linked_context": linked_context,
             "record_type": row["record_type"],
             "source_url": row["source_url"],
             "created_at": row["created_at"],
@@ -265,57 +294,134 @@ class MemoryStore:
         if query.strip() and not match:
             return []
 
-        conditions: list[str] = []
-        parameters: list[object] = []
-        if match:
-            conditions.append("notes_fts MATCH ?")
-            parameters.append(match)
+        with self._connection() as connection:
+            tables = {
+                row["name"]
+                for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            }
+
+        filters: list[str] = []
+        filter_parameters: list[object] = []
         if after_text:
-            conditions.append("substr(notes.created_at, 1, 10) >= ?")
-            parameters.append(after_text)
+            filters.append("substr(notes.created_at, 1, 10) >= ?")
+            filter_parameters.append(after_text)
         if before_text:
-            conditions.append("substr(notes.created_at, 1, 10) <= ?")
-            parameters.append(before_text)
+            filters.append("substr(notes.created_at, 1, 10) <= ?")
+            filter_parameters.append(before_text)
         if person:
-            conditions.append(
+            person_filter = (
                 "EXISTS (SELECT 1 FROM json_each(notes.people_json) "
                 "WHERE lower(json_each.value) = lower(?))"
             )
-            parameters.append(person.strip())
+            person_parameters: list[object] = [person.strip()]
+            if {"people", "person_notes", "person_note_memories"} <= tables:
+                person_filter = (
+                    "(" + person_filter + " OR EXISTS (SELECT 1 FROM people "
+                    "JOIN person_notes ON person_notes.person_id = people.id "
+                    "JOIN person_note_memories ON person_note_memories.person_note_id = person_notes.id "
+                    "WHERE person_note_memories.memory_id = notes.id AND lower(people.name) = lower(?)))"
+                )
+                person_parameters.append(person.strip())
+            filters.append(person_filter)
+            filter_parameters.extend(person_parameters)
         if project:
-            conditions.append("lower(notes.project) = lower(?)")
-            parameters.append(project.strip())
+            project_filter = "lower(notes.project) = lower(?)"
+            project_parameters: list[object] = [project.strip()]
+            if {"projects", "project_items"} <= tables:
+                project_filter = (
+                    "(" + project_filter + " OR EXISTS (SELECT 1 FROM projects "
+                    "JOIN project_items ON project_items.project_id = projects.id "
+                    "WHERE project_items.memory_id = notes.id AND lower(projects.name) = lower(?)))"
+                )
+                project_parameters.append(project.strip())
+            filters.append(project_filter)
+            filter_parameters.extend(project_parameters)
         if selected_tags:
             placeholders = ", ".join("?" for _ in selected_tags)
-            conditions.append(
+            filters.append(
                 "notes.id IN (SELECT note_tags.note_id FROM note_tags "
                 "JOIN tags ON tags.id = note_tags.tag_id "
                 f"WHERE tags.name IN ({placeholders}) GROUP BY note_tags.note_id "
                 "HAVING count(DISTINCT tags.name) = ?)"
             )
-            parameters.extend(selected_tags)
-            parameters.append(len(selected_tags))
-        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+            filter_parameters.extend(selected_tags)
+            filter_parameters.append(len(selected_tags))
+        filter_where = f"WHERE {' AND '.join(filters)}" if filters else ""
+
+        related_clauses: list[str] = []
+        related_parameters: list[object] = []
+        if match:
+            like_terms = [f"%{term.casefold()}%" for term in _search_terms(query)]
+            if {"people", "person_notes", "person_note_memories"} <= tables:
+                person_name_match = " AND ".join("lower(people.name) LIKE ?" for _ in like_terms)
+                related_clauses.append(
+                    "EXISTS (SELECT 1 FROM people "
+                    "JOIN person_notes ON person_notes.person_id = people.id "
+                    "JOIN person_note_memories ON person_note_memories.person_note_id = person_notes.id "
+                    "WHERE person_note_memories.memory_id = notes.id AND ("
+                    f"{person_name_match}))"
+                )
+                related_parameters.extend(like_terms)
+                person_note_match = " AND ".join(
+                    "lower(person_notes.content) LIKE ?" for _ in like_terms
+                )
+                related_clauses.append(
+                    "EXISTS (SELECT 1 FROM person_note_memories "
+                    "JOIN person_notes ON person_notes.id = person_note_memories.person_note_id "
+                    "WHERE person_note_memories.memory_id = notes.id AND ("
+                    f"{person_note_match}))"
+                )
+                related_parameters.extend(like_terms)
+            if {"projects", "project_items"} <= tables:
+                project_name_match = " AND ".join(
+                    "lower(projects.name) LIKE ?" for _ in like_terms
+                )
+                related_clauses.append(
+                    "EXISTS (SELECT 1 FROM projects "
+                    "JOIN project_items ON project_items.project_id = projects.id "
+                    "WHERE project_items.memory_id = notes.id AND ("
+                    f"{project_name_match}))"
+                )
+                related_parameters.extend(like_terms)
 
         with self._connection() as connection:
             if match:
-                rows = connection.execute(
+                direct_rows = connection.execute(
                     f"""
                     SELECT notes.* FROM notes_fts
                     JOIN notes ON notes.id = notes_fts.rowid
-                    {where}
+                    WHERE notes_fts MATCH ?
+                    {' AND ' + ' AND '.join(filters) if filters else ''}
                     ORDER BY bm25(notes_fts, 8.0, 1.0, 3.0, 5.0, 4.0), notes.created_at DESC
                     LIMIT ?
                     """,
-                    (*parameters, limit),
+                    (match, *filter_parameters, limit),
                 ).fetchall()
+                notes = [self._note(row, connection) for row in direct_rows]
+                if related_clauses and len(notes) < limit:
+                    excluded_ids = [int(note["id"]) for note in notes]
+                    exclusion = ""
+                    exclusion_parameters: list[object] = []
+                    if excluded_ids:
+                        placeholders = ", ".join("?" for _ in excluded_ids)
+                        exclusion = f" AND notes.id NOT IN ({placeholders})"
+                        exclusion_parameters.extend(excluded_ids)
+                    related_rows = connection.execute(
+                        f"""SELECT notes.* FROM notes
+                            WHERE ({' OR '.join(related_clauses)})
+                            {' AND ' + ' AND '.join(filters) if filters else ''}
+                            {exclusion}
+                            ORDER BY notes.created_at DESC LIMIT ?""",
+                        (*related_parameters, *filter_parameters, *exclusion_parameters, limit - len(notes)),
+                    ).fetchall()
+                    notes.extend(self._note(row, connection) for row in related_rows)
             else:
                 rows = connection.execute(
-                    f"SELECT notes.* FROM notes {where} "
+                    f"SELECT notes.* FROM notes {filter_where} "
                     "ORDER BY notes.created_at DESC LIMIT ?",
-                    (*parameters, limit),
+                    (*filter_parameters, limit),
                 ).fetchall()
-            notes = [self._note(row, connection) for row in rows]
+                notes = [self._note(row, connection) for row in rows]
             return [self._search_card(note, query) for note in notes]
 
     @staticmethod
@@ -326,6 +432,8 @@ class MemoryStore:
             "content": str(note["content"] or ""),
             "people": ", ".join(str(value) for value in note["people"]),
             "project": str(note["project"] or ""),
+            "projects": ", ".join(str(value) for value in note["projects"]),
+            "linked_context": "\n".join(str(value) for value in note["linked_context"]),
             "record_type": str(note["record_type"] or ""),
         }
         matched_fields = [
@@ -350,8 +458,14 @@ class MemoryStore:
             if end < len(content):
                 snippet += "…"
         else:
-            field = next(name for name in ("title", "people", "project", "record_type") if name in matched_fields)
-            prefix = {"title": "Title", "people": "Person", "project": "Project", "record_type": "Type"}[field]
+            field = next(
+                name for name in ("title", "people", "projects", "project", "linked_context", "record_type")
+                if name in matched_fields
+            )
+            prefix = {
+                "title": "Title", "people": "Person", "projects": "Project",
+                "project": "Project", "linked_context": "Context", "record_type": "Type",
+            }[field]
             snippet = f"{prefix}: {fields[field]}"
         return {
             **note,

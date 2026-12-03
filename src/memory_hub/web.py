@@ -102,7 +102,8 @@ function card(item, terms = [], isNeighbor = false) {
     metadata.append(label);
   }
   for (const person of item.people || []) metadata.append(linkedFilter('Person', person, 'person'));
-  if (item.project) metadata.append(linkedFilter('Project', item.project, 'project'));
+  const linkedProjects = item.projects || (item.project ? [item.project] : []);
+  for (const project of linkedProjects) metadata.append(linkedFilter('Project', project, 'project'));
   const recordType = document.createElement('span');
   recordType.className = 'pill';
   recordType.textContent = item.record_type;
@@ -188,7 +189,7 @@ if (recordMatch) {
       metadata.textContent = [
         record.created_at,
         record.record_type,
-        record.project && `Project: ${record.project}`,
+        ...(record.projects || (record.project ? [record.project] : [])).map(project => `Project: ${project}`),
         ...(record.people || []).map(person => `Person: ${person}`),
       ].filter(Boolean).join(' · ');
       const content = document.createElement('pre');
