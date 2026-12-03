@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import os
+import re
+import sqlite3
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
-import re
-import sqlite3
-import os
 from typing import Iterable, Iterator
 
 
@@ -33,14 +34,40 @@ def _clean_tags(tags: Iterable[str] | str | None) -> list[str]:
     return sorted(cleaned)
 
 
+def _clean_people(people: Iterable[str] | str | None) -> list[str]:
+    if people is None:
+        return []
+    values = [people] if isinstance(people, str) else people
+    unique = {person.strip().casefold(): person.strip() for person in values if person.strip()}
+    return sorted(unique.values(), key=str.casefold)
+
+
+def _search_terms(query: str) -> list[str]:
+    stop_words = {
+        "a", "an", "and", "are", "as", "at", "be", "by", "did", "do", "does", "for",
+        "from", "how", "i", "in", "is", "it", "me", "of", "on", "or", "please", "that",
+        "the", "this", "to", "was", "what", "when", "where", "which", "who", "with", "would",
+    }
+    return [
+        token for token in re.findall(r"[^\W_]+", query, flags=re.UNICODE)
+        if token.casefold() not in stop_words
+    ]
+
+
 def _fts_query(query: str) -> str:
-    # Quoting each token keeps ordinary punctuation from becoming FTS syntax.
-    tokens = re.findall(r"[^\W_]+", query, flags=re.UNICODE)
-    return " AND ".join(f'"{token}"' for token in tokens)
+    # Match meaningful search words, while boosting an exact phrase when present.
+    tokens = _search_terms(query)
+    if not tokens:
+        return ""
+    terms = " AND ".join(f'"{token}"' for token in tokens)
+    if len(tokens) > 1:
+        phrase = '"' + " ".join(tokens) + '"'
+        return f"{phrase} OR ({terms})"
+    return terms
 
 
 class MemoryStore:
-    """A small SQLite-backed collection of notes."""
+    """A small SQLite-backed collection of searchable memory records."""
 
     def __init__(self, db_path: str | Path | None = None):
         path = db_path if db_path is not None else default_db_path()
@@ -59,7 +86,11 @@ class MemoryStore:
                     title TEXT,
                     content TEXT NOT NULL,
                     created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    people_json TEXT NOT NULL DEFAULT '[]',
+                    project TEXT,
+                    record_type TEXT NOT NULL DEFAULT 'note',
+                    source_url TEXT
                 );
                 CREATE TABLE IF NOT EXISTS tags (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -70,22 +101,55 @@ class MemoryStore:
                     tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
                     PRIMARY KEY (note_id, tag_id)
                 );
-                CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(title, content);
-                CREATE TRIGGER IF NOT EXISTS notes_fts_insert AFTER INSERT ON notes BEGIN
-                    INSERT INTO notes_fts(rowid, title, content)
-                    VALUES (new.id, coalesce(new.title, ''), new.content);
+                """
+            )
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(notes)")}
+            for name, declaration in (
+                ("people_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("project", "TEXT"),
+                ("record_type", "TEXT NOT NULL DEFAULT 'note'"),
+                ("source_url", "TEXT"),
+            ):
+                if name not in columns:
+                    connection.execute(f"ALTER TABLE notes ADD COLUMN {name} {declaration}")
+
+            expected_fts_columns = {"title", "content", "people", "project", "record_type"}
+            fts_columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(notes_fts)")
+            }
+            connection.executescript(
+                "DROP TRIGGER IF EXISTS notes_fts_insert;"
+                "DROP TRIGGER IF EXISTS notes_fts_delete;"
+                "DROP TRIGGER IF EXISTS notes_fts_update;"
+            )
+            if fts_columns != expected_fts_columns:
+                connection.execute("DROP TABLE IF EXISTS notes_fts")
+                connection.execute(
+                    "CREATE VIRTUAL TABLE notes_fts USING fts5(title, content, people, project, record_type)"
+                )
+                connection.execute(
+                    """INSERT INTO notes_fts(rowid, title, content, people, project, record_type)
+                       SELECT id, coalesce(title, ''), content, people_json, coalesce(project, ''), record_type
+                       FROM notes"""
+                )
+            connection.executescript(
+                """
+                CREATE TRIGGER notes_fts_insert AFTER INSERT ON notes BEGIN
+                    INSERT INTO notes_fts(rowid, title, content, people, project, record_type)
+                    VALUES (new.id, coalesce(new.title, ''), new.content, new.people_json,
+                            coalesce(new.project, ''), new.record_type);
                 END;
-                CREATE TRIGGER IF NOT EXISTS notes_fts_delete AFTER DELETE ON notes BEGIN
+                CREATE TRIGGER notes_fts_delete AFTER DELETE ON notes BEGIN
                     DELETE FROM notes_fts WHERE rowid = old.id;
                 END;
-                CREATE TRIGGER IF NOT EXISTS notes_fts_update AFTER UPDATE OF title, content ON notes BEGIN
+                CREATE TRIGGER notes_fts_update AFTER UPDATE OF title, content, people_json, project, record_type ON notes BEGIN
                     DELETE FROM notes_fts WHERE rowid = old.id;
-                    INSERT INTO notes_fts(rowid, title, content)
-                    VALUES (new.id, coalesce(new.title, ''), new.content);
+                    INSERT INTO notes_fts(rowid, title, content, people, project, record_type)
+                    VALUES (new.id, coalesce(new.title, ''), new.content, new.people_json,
+                            coalesce(new.project, ''), new.record_type);
                 END;
                 """
             )
-            connection.row_factory = sqlite3.Row
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
@@ -124,6 +188,10 @@ class MemoryStore:
             "title": row["title"],
             "content": row["content"],
             "tags": [tag["name"] for tag in tag_rows],
+            "people": json.loads(row["people_json"]),
+            "project": row["project"],
+            "record_type": row["record_type"],
+            "source_url": row["source_url"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -143,17 +211,30 @@ class MemoryStore:
         content: str,
         tags: Iterable[str] | str | None = (),
         title: str | None = None,
+        *,
+        people: Iterable[str] | str | None = (),
+        project: str | None = None,
+        record_type: str = "note",
+        source_url: str | None = None,
     ) -> dict[str, object]:
         """Add a note and return its serialized record."""
         content = content.strip()
         if not content:
             raise ValueError("note content cannot be empty")
         title = title.strip() if title and title.strip() else None
+        selected_people = _clean_people(people)
+        project = project.strip() if project and project.strip() else None
+        record_type = record_type.strip().casefold()
+        if record_type not in {"note", "inbox", "person", "project"}:
+            raise ValueError("record type must be note, inbox, person, or project")
+        source_url = source_url.strip() if source_url and source_url.strip() else None
         now = _timestamp()
         with self._connection() as connection:
             cursor = connection.execute(
-                "INSERT INTO notes(title, content, created_at, updated_at) VALUES (?, ?, ?, ?)",
-                (title, content, now, now),
+                """INSERT INTO notes(title, content, created_at, updated_at, people_json, project,
+                       record_type, source_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (title, content, now, now, json.dumps(selected_people, ensure_ascii=False), project,
+                 record_type, source_url),
             )
             note_id = cursor.lastrowid
             self._save_tags(connection, note_id, tags)
@@ -169,8 +250,10 @@ class MemoryStore:
         tags: Iterable[str] | None = None,
         after: str | date | None = None,
         before: str | date | None = None,
+        person: str | None = None,
+        project: str | None = None,
     ) -> list[dict[str, object]]:
-        """Find notes using FTS5, optional tags, and inclusive date filters."""
+        """Find memory records with relevance ranking and optional metadata filters."""
         if not 1 <= limit <= 500:
             raise ValueError("limit must be between 1 and 500")
         selected_tags = _clean_tags(tags)
@@ -193,6 +276,15 @@ class MemoryStore:
         if before_text:
             conditions.append("substr(notes.created_at, 1, 10) <= ?")
             parameters.append(before_text)
+        if person:
+            conditions.append(
+                "EXISTS (SELECT 1 FROM json_each(notes.people_json) "
+                "WHERE lower(json_each.value) = lower(?))"
+            )
+            parameters.append(person.strip())
+        if project:
+            conditions.append("lower(notes.project) = lower(?)")
+            parameters.append(project.strip())
         if selected_tags:
             placeholders = ", ".join("?" for _ in selected_tags)
             conditions.append(
@@ -212,7 +304,7 @@ class MemoryStore:
                     SELECT notes.* FROM notes_fts
                     JOIN notes ON notes.id = notes_fts.rowid
                     {where}
-                    ORDER BY bm25(notes_fts), notes.created_at DESC
+                    ORDER BY bm25(notes_fts, 8.0, 1.0, 3.0, 5.0, 4.0), notes.created_at DESC
                     LIMIT ?
                     """,
                     (*parameters, limit),
@@ -223,7 +315,104 @@ class MemoryStore:
                     "ORDER BY notes.created_at DESC LIMIT ?",
                     (*parameters, limit),
                 ).fetchall()
-            return [self._note(row, connection) for row in rows]
+            notes = [self._note(row, connection) for row in rows]
+            return [self._search_card(note, query) for note in notes]
+
+    @staticmethod
+    def _search_card(note: dict[str, object], query: str) -> dict[str, object]:
+        terms = list(dict.fromkeys(_search_terms(query)))
+        fields = {
+            "title": str(note["title"] or ""),
+            "content": str(note["content"] or ""),
+            "people": ", ".join(str(value) for value in note["people"]),
+            "project": str(note["project"] or ""),
+            "record_type": str(note["record_type"] or ""),
+        }
+        matched_fields = [
+            name for name, value in fields.items()
+            if any(re.search(re.escape(term), value, re.IGNORECASE) for term in terms)
+        ]
+        matched_terms = [
+            term for term in terms
+            if any(re.search(re.escape(term), value, re.IGNORECASE) for value in fields.values())
+        ]
+        content = str(note["content"])
+        first_match = min(
+            (position for term in matched_terms if (position := content.casefold().find(term.casefold())) >= 0),
+            default=0,
+        )
+        if "content" in matched_fields or not terms:
+            start = max(0, first_match - 90)
+            end = min(len(content), first_match + 180)
+            snippet = content[start:end]
+            if start:
+                snippet = "…" + snippet
+            if end < len(content):
+                snippet += "…"
+        else:
+            field = next(name for name in ("title", "people", "project", "record_type") if name in matched_fields)
+            prefix = {"title": "Title", "people": "Person", "project": "Project", "record_type": "Type"}[field]
+            snippet = f"{prefix}: {fields[field]}"
+        return {
+            **note,
+            "snippet": snippet,
+            "matched_terms": matched_terms,
+            "matched_fields": matched_fields,
+            "source_action": {"label": "Open source record", "href": f"/records/{note['id']}"},
+        }
+
+    def search_timeline(
+        self,
+        query: str = "",
+        tag: str | None = None,
+        limit: int = 10,
+        *,
+        tags: Iterable[str] | None = None,
+        after: str | date | None = None,
+        before: str | date | None = None,
+        person: str | None = None,
+        project: str | None = None,
+        neighbors: int = 1,
+    ) -> dict[str, object]:
+        """Group search cards by date and attach immediately adjacent records."""
+        if not 0 <= neighbors <= 5:
+            raise ValueError("neighbors must be between 0 and 5")
+        results = self.search(
+            query, tag=tag, limit=limit, tags=tags, after=after, before=before,
+            person=person, project=project,
+        )
+        for result in results:
+            result["neighbors"] = self._neighbors(int(result["id"]), neighbors, query)
+        grouped: dict[str, list[dict[str, object]]] = {}
+        for result in results:
+            day = str(result["created_at"])[:10]
+            grouped.setdefault(day, []).append(result)
+        return {
+            "query": query,
+            "count": len(results),
+            "groups": [{"date": day, "results": items} for day, items in sorted(grouped.items(), reverse=True)],
+        }
+
+    def _neighbors(self, note_id: int, count: int, query: str) -> list[dict[str, object]]:
+        if count == 0:
+            return []
+        with self._connection() as connection:
+            current = connection.execute("SELECT created_at FROM notes WHERE id = ?", (note_id,)).fetchone()
+            if current is None:
+                return []
+            before = connection.execute(
+                "SELECT * FROM notes WHERE created_at < ? OR (created_at = ? AND id < ?) "
+                "ORDER BY created_at DESC, id DESC LIMIT ?",
+                (current["created_at"], current["created_at"], note_id, count),
+            ).fetchall()
+            after = connection.execute(
+                "SELECT * FROM notes WHERE created_at > ? OR (created_at = ? AND id > ?) "
+                "ORDER BY created_at ASC, id ASC LIMIT ?",
+                (current["created_at"], current["created_at"], note_id, count),
+            ).fetchall()
+            neighbors = [self._note(row, connection) for row in (*before, *after)]
+        neighbors.sort(key=lambda item: (str(item["created_at"]), int(item["id"])))
+        return [self._search_card(item, query) for item in neighbors]
 
     @staticmethod
     def _date_filter(value: str | date | None) -> str | None:

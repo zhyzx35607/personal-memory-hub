@@ -9,6 +9,7 @@ __pycache__/
 *.db
 *.sqlite
 *.sqlite3
+!examples/demo.sqlite3
 build/
 dist/
 *.egg-info/

@@ -17,6 +17,47 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
+def _result_card(record: dict[str, Any]) -> dict[str, Any]:
+    """Keep MCP search responses short while retaining a path to the source."""
+    note_id = record.get("id")
+    card = {
+        "id": note_id,
+        "record_type": record.get("record_type", "note"),
+        "title": record.get("title"),
+        "date": record.get("date") or str(record.get("created_at", ""))[:10],
+        "snippet": record.get("snippet") or str(record.get("content", ""))[:240],
+        "matched_terms": record.get("matched_terms", []),
+        "tags": record.get("tags", []),
+        "people": record.get("people", []),
+        "project": record.get("project"),
+    }
+    source_action = record.get("source_action")
+    if note_id is not None:
+        if isinstance(source_action, dict):
+            source_action = {**source_action, "tool": "get", "note_id": note_id}
+        else:
+            source_action = {"tool": "get", "note_id": note_id}
+    if source_action is not None:
+        card["source_action"] = source_action
+    if record.get("neighbors"):
+        card["neighbors"] = [_result_card(neighbor) for neighbor in record["neighbors"]]
+    return card
+
+
+def _timeline_cards(timeline: dict[str, Any]) -> dict[str, Any]:
+    """Shape timeline groups into concise cards suitable for assistant output."""
+    return {
+        **{key: value for key, value in timeline.items() if key != "groups"},
+        "groups": [
+            {
+                **{key: value for key, value in group.items() if key != "results"},
+                "results": [_result_card(record) for record in group.get("results", [])],
+            }
+            for group in timeline.get("groups", [])
+        ],
+    }
+
+
 def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
     """Create a server backed by the selected local SQLite database."""
     path = db_path or os.environ.get("MEMORY_HUB_DB") or default_db_path()
@@ -25,14 +66,69 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
     server = FastMCP("memory-hub")
 
     @server.tool()
-    def remember(content: str, tags: list[str] | None = None) -> str:
-        """Save a memory with optional tags and return the saved note as JSON."""
-        return _json(store.add(content, tags=tags or []))
+    def remember(
+        content: str,
+        tags: list[str] | None = None,
+        people: list[str] | None = None,
+        project: str | None = None,
+        record_type: str = "note",
+        source_url: str | None = None,
+    ) -> str:
+        """Save a note or inbox item with optional links and source URL."""
+        return _json(
+            store.add(
+                content,
+                tags=tags or [],
+                people=people or [],
+                project=project,
+                record_type=record_type,
+                source_url=source_url,
+            )
+        )
 
     @server.tool()
-    def search(query: str, tag: str | None = None, limit: int = 10) -> str:
-        """Search memories by text and optionally filter by tag."""
-        return _json(store.search(query, tag=tag, limit=limit))
+    def search(
+        query: str,
+        tag: str | None = None,
+        person: str | None = None,
+        project: str | None = None,
+        after: str | None = None,
+        before: str | None = None,
+        limit: int = 10,
+    ) -> str:
+        """Search memories and return short, source-linked result cards."""
+        records = store.search(
+            query,
+            tag=tag,
+            person=person,
+            project=project,
+            after=after,
+            before=before,
+            limit=limit,
+        )
+        return _json([_result_card(record) for record in records])
+
+    @server.tool()
+    def timeline(
+        query: str = "",
+        tag: str | None = None,
+        person: str | None = None,
+        project: str | None = None,
+        after: str | None = None,
+        before: str | None = None,
+        limit: int = 10,
+    ) -> str:
+        """Group matching memories by date and return concise source-linked cards."""
+        result = store.search_timeline(
+            query,
+            tag=tag,
+            person=person,
+            project=project,
+            after=after,
+            before=before,
+            limit=limit,
+        )
+        return _json(_timeline_cards(result))
 
     @server.tool()
     def get(note_id: int) -> str:

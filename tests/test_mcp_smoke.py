@@ -10,7 +10,6 @@ from pathlib import Path
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -50,7 +49,22 @@ def test_mcp_remember_search_forget_with_real_stdio_client(tmp_path: Path) -> No
                         "search", {"query": "local lunch plans", "tag": "smoke"}
                     )
                 )
-                assert any(note["id"] == note_id for note in matches)
+                match = next(note for note in matches if note["id"] == note_id)
+                assert match["snippet"]
+                assert match["source_action"]["tool"] == "get"
+                assert match["source_action"]["note_id"] == note_id
+
+                timeline = _tool_json(
+                    await session.call_tool(
+                        "timeline", {"query": "local lunch plans", "tag": "smoke"}
+                    )
+                )
+                timeline_cards = [
+                    card
+                    for group in timeline["groups"]
+                    for card in group["results"]
+                ]
+                assert any(card["id"] == note_id for card in timeline_cards)
 
                 note = _tool_json(await session.call_tool("get", {"note_id": note_id}))
                 assert note["content"] == content

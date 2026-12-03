@@ -1,6 +1,6 @@
 # Personal Memory Hub
 
-Personal Memory Hub is a local-first notes library for decisions, preferences, and details you want to find later. It stores notes in SQLite, indexes them with FTS5, and makes the same notes available from the terminal and MCP clients.
+Personal Memory Hub is a local-first memory library for decisions, preferences, and details you want to find later. It stores notes and inbox items in SQLite, indexes their text and linked people/projects with FTS5, and makes the same records available from the terminal, browser/API, and MCP clients.
 
 ## Install
 
@@ -27,7 +27,18 @@ memory-hub edit <note-id> "The staging deploy window is Tuesday at 11"
 memory-hub delete <note-id>
 ```
 
-`add` prints the note identifier for direct access with `show`, `edit`, and `delete`. Use `--tag` to label notes. Search supports full-text terms, `--tag`, `--after YYYY-MM-DD`, and `--before YYYY-MM-DD` filters. Add `--json` to add, search, show, edit, delete, or import commands for machine-readable results.
+`add` prints the note identifier for direct access with `show`, `edit`, and `delete`. Add linked context when saving a record:
+
+```sh
+memory-hub add "Launch decision: ship Friday" --project demo --person "Ada Lovelace" --tag decision
+memory-hub add "Ask Sam to review the checklist" --inbox --project demo --person Sam
+```
+
+Search accepts a natural-language phrase or keywords, highlights why each result matched, and supports `--tag`, `--person`, `--project`, `--after YYYY-MM-DD`, and `--before YYYY-MM-DD`. Add `--timeline` to group cards by date and include nearby events. Add `--json` for machine-readable cards with linked record actions.
+
+```sh
+memory-hub search "launch decision" --project demo --person "Ada Lovelace" --timeline
+```
 
 Import a Markdown file or a directory of Markdown files with:
 
@@ -85,6 +96,18 @@ uv run python -m memory_hub.people --db "$DB" show 1
 
 The memory and person IDs printed by the add commands are linked by `note --memory-id`. `agenda` lists overdue, due today, and upcoming commitments. `complete` marks a commitment done, and `reschedule FOLLOW_UP_ID YYYY-MM-DD` moves its due date.
 
+## Browser and API
+
+Open the local search page with:
+
+```sh
+memory-hub serve
+```
+
+It listens on `http://127.0.0.1:8000`. Search results show highlighted context, nearby timeline events, linked people/projects, and a source-record link. The same server exposes `GET /api/search`, `GET /api/timeline`, and `GET /api/records/{id}`. Search endpoints accept `q`, repeatable `tag`, `person`, `project`, `after`, `before`, and `limit` query parameters.
+
+Use `memory-hub --help` or `memory-hub <command> --help` to see all options. Database-backed commands support `--db PATH` to select a database explicitly. The memory-note demo uses a temporary database; the project walkthrough above keeps its chosen SQLite database so you can reopen and update the brief.
+
 ## Local storage
 
 The default database is `${XDG_DATA_HOME:-~/.local/share}/memory-hub/memory.db`. Notes remain on the machine running the command. Set `MEMORY_HUB_DB` to choose a specific local database, set `XDG_DATA_HOME` to choose a data directory, or pass `--db PATH` for an individual command. `MEMORY_HUB_DB` takes precedence over the XDG default.
@@ -116,7 +139,7 @@ For Claude Desktop, add this entry to its MCP server configuration and replace t
 }
 ```
 
-The server provides `remember(content, tags)`, `search(query, tag, limit)`, `get(note_id)`, and `forget(note_id)`, plus `person(person_id)` and `follow_up_agenda(on)` for the people notebook and `project_link(project, memory_id, kind)` and `project_brief(project)` for project briefs. Person lookup includes its notes, linked memories, and commitments; project links point to existing memories in the same local database. To select a different local database for the MCP process, add an `env` entry to the server configuration:
+The server provides `remember`, `search`, `timeline`, `get`, and `forget`, plus `person(person_id)` and `follow_up_agenda(on)` for the people notebook and `project_link(project, memory_id, kind)` and `project_brief(project)` for project briefs. Search and timeline return concise cards with match context, nearby events, and a `get` source action. Person lookup includes its notes, linked memories, and commitments; project links point to existing memories in the same local database. To select a different local database for the MCP process, add an `env` entry to the server configuration:
 
 ```json
 "env": {
@@ -128,5 +151,16 @@ The server provides `remember(content, tags)`, `search(query, tag, limit)`, `get
 
 ```sh
 uv sync --dev
+uv run ruff check
 uv run pytest
 ```
+
+The bundled SQLite walkthrough exercises ranking, linked filters, timeline context, restart persistence, and source navigation:
+
+```sh
+MEMORY_HUB_DB=examples/demo.sqlite3 PYTHONPATH=src python3 -m memory_hub search "launch decision" --project demo --timeline
+MEMORY_HUB_DB=examples/demo.sqlite3 PYTHONPATH=src python3 -m memory_hub search "launch decision" --project demo --after 2025-03-05 --before 2025-03-06 --timeline
+MEMORY_HUB_DB=examples/demo.sqlite3 PYTHONPATH=src python3 -m memory_hub show 2
+```
+
+The CLI opens a new SQLite connection for each command, so running the search again after process exit verifies that the indexed records persisted. For browser navigation, run `MEMORY_HUB_DB=examples/demo.sqlite3 PYTHONPATH=src python3 -m memory_hub serve` and open a result's **Open source record** link.

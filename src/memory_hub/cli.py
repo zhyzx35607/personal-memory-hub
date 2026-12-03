@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
 import json
-from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+from datetime import datetime
+from pathlib import Path
 
 from memory_hub.projects.cli import add_project_parser, run_project
 from memory_hub.store import MemoryStore, default_db_path
@@ -31,13 +31,23 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("content", help="note text")
     add.add_argument("--title", help="optional note title")
     add.add_argument("--tag", "-t", action="append", default=[], help="tag to apply, repeatable")
+    add.add_argument("--person", action="append", default=[], help="link a person, repeatable")
+    add.add_argument("--project", help="link a project")
+    add.add_argument("--inbox", action="store_true", help="save as an inbox item")
+    add.add_argument("--source-url", help="original source URL")
     _add_common_options(add)
 
-    search = commands.add_parser("search", help="search notes or list recent notes")
-    search.add_argument("query", nargs="?", default="", help="words to find")
+    search = commands.add_parser("search", help="search memories and show their source context")
+    search.add_argument("query", nargs="?", default="", help="natural-language phrase or keywords to find")
     search.add_argument("--tag", "-t", action="append", default=[], help="require this tag, repeatable")
-    search.add_argument("--after", help="include notes created on or after YYYY-MM-DD")
-    search.add_argument("--before", help="include notes created on or before YYYY-MM-DD")
+    search.add_argument("--person", help="filter by linked person")
+    search.add_argument("--project", help="filter by linked project")
+    search.add_argument("--after", "--from", "--date-from", dest="after",
+                        help="include memories on or after YYYY-MM-DD")
+    search.add_argument("--before", "--to", "--date-to", dest="before",
+                        help="include memories on or before YYYY-MM-DD")
+    search.add_argument("--timeline", action="store_true",
+                        help="group results by date and include neighboring events")
     search.add_argument("--limit", type=int, default=20, help="maximum results (default: 20)")
     _add_common_options(search)
 
@@ -65,7 +75,7 @@ def build_parser() -> argparse.ArgumentParser:
     markdown_import.add_argument("--tag", "-t", action="append", default=[], help="tag to add to every imported note")
     _add_common_options(markdown_import)
 
-    demo = commands.add_parser("demo", help="run a guided example in a temporary database")
+    commands.add_parser("demo", help="run a guided example in a temporary database")
 
     people = commands.add_parser("people", help="manage people notes and follow-ups")
     people.add_argument("people_args", nargs=argparse.REMAINDER)
@@ -74,6 +84,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     mcp = commands.add_parser("mcp", help="serve the memory tools over MCP stdio")
     mcp.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite database path")
+
+    serve = commands.add_parser("serve", help="open the browser search and API")
+    serve.add_argument("--host", default="127.0.0.1", help="interface to bind (default: 127.0.0.1)")
+    serve.add_argument("--port", type=int, default=8000, help="port to bind (default: 8000)")
+    serve.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite database path")
     return parser
 
 
@@ -92,6 +107,14 @@ def _format_note(note: dict[str, object]) -> str:
     if note["title"]:
         lines.append(f"Title: {note['title']}")
     lines.append(f"Tags: {', '.join(tags) if tags else 'none'}")
+    if note.get("record_type") and note["record_type"] != "note":
+        lines.append(f"Type: {note['record_type']}")
+    if note.get("people"):
+        lines.append(f"People: {', '.join(str(person) for person in note['people'])}")
+    if note.get("project"):
+        lines.append(f"Project: {note['project']}")
+    if note.get("source_url"):
+        lines.append(f"Original source: {note['source_url']}")
     lines.append("")
     lines.append(str(note["content"]))
     return "\n".join(lines)
@@ -109,6 +132,68 @@ def _print_result(value: object, json_output: bool) -> None:
         print("\n\n".join(_format_note(note) for note in value))
     else:
         print(value)
+
+
+def _format_search_card(card: dict[str, object]) -> str:
+    """Render an enriched search result while retaining the familiar note layout."""
+    note = _format_note(card)
+    details: list[str] = []
+    matched_terms = card.get("matched_terms")
+    if matched_terms:
+        details.append(f"Matched: {', '.join(str(term) for term in matched_terms)}")
+    people = card.get("people")
+    if people:
+        names = [str(person.get("name", person)) if isinstance(person, dict) else str(person)
+                 for person in people]
+        details.append(f"People: {', '.join(names)}")
+    project = card.get("project")
+    if project:
+        details.append(f"Project: {project.get('name', project) if isinstance(project, dict) else project}")
+    source_action = card.get("source_action")
+    if source_action:
+        if isinstance(source_action, dict):
+            label = source_action.get("label", "Open source record")
+            href = source_action.get("href")
+            details.append(f"Source: {label}" + (f" ({href})" if href else ""))
+        else:
+            details.append(f"Source: {source_action}")
+    snippet = card.get("snippet")
+    if snippet and snippet != card.get("content"):
+        details.append(f"Match: {snippet}")
+    neighbors = card.get("neighbors")
+    if neighbors:
+        nearby = []
+        for event in neighbors:
+            label = event.get("title") or f"Memory #{event.get('id')}"
+            nearby.append(f"  {str(event.get('created_at', ''))[:16]}  {label}")
+        details.append("Nearby events:\n" + "\n".join(nearby))
+    return "\n".join([*details, note]) if details else note
+
+
+def _print_search_result(value: object, json_output: bool, timeline: bool) -> None:
+    if json_output:
+        _print_json(value)
+        return
+    if timeline and isinstance(value, dict) and isinstance(value.get("groups"), list):
+        groups = value["groups"]
+        if not groups:
+            print("No memories found.")
+            return
+        sections = []
+        for group in groups:
+            cards = group.get("results", [])
+            rendered = [f"{group.get('date', 'Undated')}"]
+            rendered.extend(_format_search_card(card) for card in cards)
+            sections.append("\n\n".join(rendered))
+        print("\n\n".join(sections))
+        return
+    if isinstance(value, list):
+        if not value:
+            print("No memories found.")
+            return
+        print("\n\n".join(_format_search_card(card) for card in value))
+        return
+    _print_result(value, False)
 
 
 def _run_demo() -> None:
@@ -164,15 +249,42 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "project":
         return run_project(args)
+    if args.command == "serve":
+        try:
+            from memory_hub.web import run_server
+        except ImportError as error:
+            print(f"error: web support could not be loaded: {error}", file=sys.stderr)
+            return 2
+        run_server(db_path, host=args.host, port=args.port)
+        return 0
 
     store = MemoryStore(db_path)
     try:
         if args.command == "add":
-            result = store.add(args.content, tags=args.tag, title=args.title)
+            result = store.add(
+                args.content,
+                tags=args.tag,
+                title=args.title,
+                people=args.person,
+                project=args.project,
+                record_type="inbox" if args.inbox else "note",
+                source_url=args.source_url,
+            )
             _print_result(result, args.json_output)
         elif args.command == "search":
-            result = store.search(args.query, tags=args.tag, after=args.after, before=args.before, limit=args.limit)
-            _print_result(result, args.json_output)
+            search_method = store.search_timeline if args.timeline else store.search
+            filters = {
+                "tags": args.tag,
+                "after": args.after,
+                "before": args.before,
+                "limit": args.limit,
+            }
+            if args.person:
+                filters["person"] = args.person
+            if args.project:
+                filters["project"] = args.project
+            result = search_method(args.query, **filters)
+            _print_search_result(result, args.json_output, args.timeline)
         elif args.command == "show":
             result = store.get(args.id)
             if result is None:

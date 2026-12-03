@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
 import json
 import sqlite3
 import sys
+from datetime import datetime
 
 from memory_hub.people import PeopleStore
 from memory_hub.store import default_db_path

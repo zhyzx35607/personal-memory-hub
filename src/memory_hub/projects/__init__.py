@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-import sqlite3
 from typing import Any
 
 from memory_hub.store import MemoryStore
-
 
 LINK_KINDS = ("decision", "question", "next_step")
 

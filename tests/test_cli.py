@@ -1,11 +1,10 @@
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 from memory_hub.store import MemoryStore
-
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -14,7 +13,7 @@ def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]
     environment = os.environ.copy()
     environment["PYTHONPATH"] = str(ROOT / "src")
     return subprocess.run(
-        [sys.executable, "-m", "memory_hub.cli", "--db", str(database), *arguments],
+        [sys.executable, "-m", "memory_hub", "--db", str(database), *arguments],
         cwd=ROOT,
         env=environment,
         text=True,
@@ -69,6 +68,26 @@ def test_cli_add_search_edit_delete_persist_between_processes(tmp_path: Path) ->
     assert deleted.returncode == 0, deleted.stderr
     assert json.loads(deleted.stdout) == {"id": note_id, "deleted": True}
     assert json.loads(run_cli(database, "search", "deploy", "--json").stdout) == []
+
+
+def test_cli_timeline_search_filters_linked_records(tmp_path: Path) -> None:
+    database = tmp_path / "timeline.sqlite3"
+    store = MemoryStore(database)
+    match = store.add("The launch decision is to ship Friday", tags=["release"], title="Launch decision",
+                      people=["Ada"], project="demo")
+    nearby = store.add("Review the launch checklist", title="Launch checklist", project="demo")
+
+    searched = run_cli(database, "search", "launch decision", "--project", "demo", "--person", "Ada",
+                       "--tag", "release", "--timeline", "--json")
+
+    assert searched.returncode == 0, searched.stderr
+    payload = json.loads(searched.stdout)
+    assert payload["count"] == 1
+    card = payload["groups"][0]["results"][0]
+    assert card["id"] == match["id"]
+    assert card["matched_terms"] == ["launch", "decision"]
+    assert card["source_action"]["href"] == f"/records/{match['id']}"
+    assert card["neighbors"][0]["id"] == nearby["id"]
 
 
 def test_markdown_import_keeps_body_and_reads_frontmatter(tmp_path: Path) -> None:
