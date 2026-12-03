@@ -27,6 +27,7 @@ mark { background: #ffdf74; }
 .neighbor { border-left: 3px solid #d1d8df; padding: .4rem .7rem; margin: .4rem 0; }
 a { color: #145fc0; }
 pre { white-space: pre-wrap; font: inherit; }
+textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem; margin: .2rem 0 .7rem; }
 </style>
 <body>
 <h1>Memory Hub</h1>
@@ -76,6 +77,14 @@ function linkedFilter(label, value, parameter) {
   return link;
 }
 
+function profileLink(label, value, kind) {
+  const link = document.createElement('a');
+  link.className = 'pill';
+  link.href = `/profiles/${kind}/${encodeURIComponent(value)}`;
+  link.textContent = `${label} profile`;
+  return link;
+}
+
 function card(item, terms = [], isNeighbor = false) {
   const article = document.createElement('article');
   article.className = isNeighbor ? 'neighbor' : 'card';
@@ -101,9 +110,15 @@ function card(item, terms = [], isNeighbor = false) {
     label.textContent = `#${tag}`;
     metadata.append(label);
   }
-  for (const person of item.people || []) metadata.append(linkedFilter('Person', person, 'person'));
+  for (const person of item.people || []) {
+    metadata.append(linkedFilter('Person', person, 'person'));
+    metadata.append(profileLink('Person', person, 'person'));
+  }
   const linkedProjects = item.projects || (item.project ? [item.project] : []);
-  for (const project of linkedProjects) metadata.append(linkedFilter('Project', project, 'project'));
+  for (const project of linkedProjects) {
+    metadata.append(linkedFilter('Project', project, 'project'));
+    metadata.append(profileLink('Project', project, 'project'));
+  }
   const recordType = document.createElement('span');
   recordType.className = 'pill';
   recordType.textContent = item.record_type;
@@ -171,7 +186,141 @@ for (const [key, value] of initial) {
 }
 
 const recordMatch = location.pathname.match(/^\/records\/(\d+)$/);
-if (recordMatch) {
+const profileMatch = location.pathname.match(/^\/profiles\/(person|project)\/(.+)$/);
+if (profileMatch) {
+  const kind = profileMatch[1];
+  const name = decodeURIComponent(profileMatch[2]);
+  form.remove();
+  fetch('/api/profiles?' + new URLSearchParams({ name, kind }))
+    .then(async response => {
+      const profile = await response.json();
+      if (!response.ok) throw Error(profile.error || 'Profile not found');
+      status.textContent = `${profile.kind} profile`;
+      const heading = document.createElement('h1');
+      heading.textContent = profile.name;
+      results.append(heading);
+      if (profile.aliases?.length) {
+        const aliases = document.createElement('p');
+        aliases.className = 'muted';
+        aliases.textContent = `Also known as ${profile.aliases.join(', ')}`;
+        results.append(aliases);
+      }
+      if (profile.summary) {
+        const summary = document.createElement('p');
+        summary.textContent = profile.summary;
+        results.append(summary);
+      }
+      const tags = document.createElement('p');
+      tags.className = 'meta';
+      for (const value of profile.tags || []) {
+        const tag = document.createElement('span');
+        tag.className = 'pill';
+        tag.textContent = `#${value}`;
+        tags.append(tag);
+      }
+      results.append(tags);
+      const related = [...(profile.related_people || []).map(value => `Person: ${value}`),
+                       ...(profile.related_projects || []).map(value => `Project: ${value}`)];
+      if (related.length) {
+        const context = document.createElement('p');
+        context.className = 'muted';
+        context.textContent = related.join(' · ');
+        results.append(context);
+      }
+      const timeline = document.createElement('section');
+      const timelineHeading = document.createElement('h2');
+      timelineHeading.textContent = 'Timeline';
+      timeline.append(timelineHeading);
+      for (const memory of profile.facts || profile.memories || []) {
+        const article = document.createElement('article');
+        const title = document.createElement('h3');
+        title.textContent = memory.title || `Memory #${memory.id}`;
+        const date = document.createElement('div');
+        date.className = 'muted';
+        date.textContent = memory.created_at;
+        const content = document.createElement('pre');
+        content.textContent = memory.content;
+        article.append(title, date, content);
+        if (memory.pinned) {
+          const pinned = document.createElement('span');
+          pinned.className = 'pill';
+          pinned.textContent = 'Pinned fact';
+          article.append(pinned);
+        }
+        for (const tagName of memory.tags || []) {
+          const tag = document.createElement('span');
+          tag.className = 'pill';
+          tag.textContent = `#${tagName}`;
+          article.append(tag);
+        }
+        const source = memory.source_ref;
+        if (source?.href) {
+          const link = document.createElement('a');
+          link.href = source.href;
+          link.textContent = source.label || 'Open source record';
+          article.append(document.createTextNode(' '), link);
+        }
+        if (memory.source_url && /^https?:\/\//i.test(memory.source_url)) {
+          const link = document.createElement('a');
+          link.href = memory.source_url;
+          link.rel = 'noreferrer';
+          link.textContent = 'Open original source';
+          article.append(document.createTextNode(' · '), link);
+        }
+        timeline.append(article);
+      }
+      results.append(timeline);
+
+      const edit = document.createElement('details');
+      const summaryLabel = document.createElement('summary');
+      summaryLabel.textContent = 'Correct profile details';
+      const editForm = document.createElement('form');
+      editForm.innerHTML = '<label>Display name<input name="display_name"></label>' +
+        '<label>Summary<textarea name="summary"></textarea></label>' +
+        '<label>Aliases, comma-separated<input name="aliases"></label>' +
+        '<label>Pinned memory IDs, comma-separated<input name="pinned"></label>' +
+        '<label>Hidden memory IDs, comma-separated<input name="hidden"></label>' +
+        '<button>Save profile details</button>';
+      editForm.elements.display_name.value = profile.corrections?.name || '';
+      editForm.elements.summary.value = profile.corrections?.summary || '';
+      editForm.elements.aliases.value = (profile.aliases || []).join(', ');
+      editForm.elements.pinned.value = (profile.pinned_memory_ids || []).join(', ');
+      editForm.elements.hidden.value = (profile.hidden_memory_ids || []).join(', ');
+      editForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        const corrections = {
+          name: editForm.elements.display_name.value.trim() || null,
+          summary: editForm.elements.summary.value.trim() || null,
+        };
+        const list = name => editForm.elements[name].value.split(',').map(value => value.trim()).filter(Boolean);
+        try {
+          const saved = await fetch('/api/profiles', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name, kind,
+              aliases: list('aliases'),
+              pinned: list('pinned').map(Number),
+              hidden: list('hidden').map(Number),
+              corrections,
+            }),
+          });
+          const payload = await saved.json();
+          if (!saved.ok) throw Error(payload.error || 'Could not save profile');
+          location.reload();
+        } catch (error) {
+          status.textContent = error.message;
+        }
+      });
+      edit.append(summaryLabel, editForm);
+      results.append(edit);
+      const exportLink = document.createElement('a');
+      exportLink.href = '/api/profiles/export?' + new URLSearchParams({ name, kind, format: 'markdown' });
+      exportLink.textContent = 'Download Markdown briefing';
+      results.append(exportLink);
+    })
+    .catch(error => { status.textContent = error.message; });
+} else if (recordMatch) {
   fetch('/api/records/' + recordMatch[1])
     .then(response => response.json())
     .then(record => {
@@ -210,8 +359,12 @@ if (recordMatch) {
 </html>'''
 
 
-def create_handler(store: MemoryStore) -> type[BaseHTTPRequestHandler]:
+def create_handler(store: MemoryStore, profile_store: object | None = None) -> type[BaseHTTPRequestHandler]:
     """Bind the local HTTP routes to a store."""
+    if profile_store is None:
+        from memory_hub.profiles import ProfileStore
+
+        profile_store = ProfileStore(store.db_path)
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status: int, body: str, content_type: str) -> None:
@@ -228,8 +381,42 @@ def create_handler(store: MemoryStore) -> type[BaseHTTPRequestHandler]:
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
-            if parsed.path == "/" or (parsed.path.startswith("/records/") and parsed.path[9:].isdigit()):
+            if (parsed.path == "/" or (parsed.path.startswith("/records/") and parsed.path[9:].isdigit())
+                    or parsed.path.startswith("/profiles/")):
                 self._send(200, _PAGE, "text/html; charset=utf-8")
+                return
+            if parsed.path == "/api/profiles":
+                values = parse_qs(parsed.query)
+                name = values.get("name", [""])[0]
+                kind = values.get("kind", [None])[0]
+                if not name:
+                    self._json(400, {"error": "profile name is required"})
+                    return
+                try:
+                    profile = profile_store.get(name, kind)
+                    self._json(200 if profile is not None else 404,
+                               profile if profile is not None else {"error": "Profile not found"})
+                except ValueError as error:
+                    self._json(400, {"error": str(error)})
+                return
+            if parsed.path == "/api/profiles/export":
+                values = parse_qs(parsed.query)
+                name = values.get("name", [""])[0]
+                kind = values.get("kind", [None])[0]
+                output_format = values.get("format", ["markdown"])[0]
+                if not name:
+                    self._json(400, {"error": "profile name is required"})
+                    return
+                try:
+                    output = profile_store.export(name, kind, format=output_format)
+                    if output is None:
+                        self._json(404, {"error": "Profile not found"})
+                    elif output_format == "json":
+                        self._json(200, output)
+                    else:
+                        self._send(200, str(output), "text/markdown; charset=utf-8")
+                except ValueError as error:
+                    self._json(400, {"error": str(error)})
                 return
             if parsed.path in {"/api/search", "/api/timeline"}:
                 values = parse_qs(parsed.query)
@@ -256,6 +443,31 @@ def create_handler(store: MemoryStore) -> type[BaseHTTPRequestHandler]:
                 return
             self._json(404, {"error": "Not found"})
 
+        def do_POST(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            if parsed.path != "/api/profiles":
+                self._json(404, {"error": "Not found"})
+                return
+            try:
+                payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+                if not isinstance(payload, dict):
+                    self._json(400, {"error": "request body must be a JSON object"})
+                    return
+                name = str(payload.get("name", "")).strip()
+                if not name:
+                    self._json(400, {"error": "profile name is required"})
+                    return
+                updates = {
+                    key: payload[key]
+                    for key in ("aliases", "pinned", "hidden", "corrections")
+                    if key in payload
+                }
+                profile = profile_store.update(name, payload.get("kind"), **updates)
+                self._json(200 if profile is not None else 404,
+                           profile if profile is not None else {"error": "Profile not found"})
+            except (json.JSONDecodeError, TypeError, ValueError) as error:
+                self._json(400, {"error": str(error) or "invalid JSON body"})
+
         def log_message(self, format: str, *args: object) -> None:
             return
 
@@ -264,8 +476,11 @@ def create_handler(store: MemoryStore) -> type[BaseHTTPRequestHandler]:
 
 def run_server(db_path: str, host: str = "127.0.0.1", port: int = 8765) -> None:
     """Serve the search UI and API on localhost."""
+    from memory_hub.profiles import ProfileStore
+
     store = MemoryStore(db_path)
-    server = HTTPServer((host, port), create_handler(store))
+    profiles = ProfileStore(db_path)
+    server = HTTPServer((host, port), create_handler(store, profiles))
     print(f"Memory Hub search: http://{host}:{server.server_port}")
     try:
         server.serve_forever()
@@ -273,4 +488,5 @@ def run_server(db_path: str, host: str = "127.0.0.1", port: int = 8765) -> None:
         pass
     finally:
         server.server_close()
+        profiles.close()
         store.close()

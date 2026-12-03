@@ -106,6 +106,20 @@ uv run python -m memory_hub.people --db "$DB" show 1
 
 The memory and person IDs printed by the add commands are linked by `note --memory-id`. `agenda` lists overdue, due today, and upcoming commitments. `complete` marks a commitment done, and `reschedule FOLLOW_UP_ID YYYY-MM-DD` moves its due date.
 
+## Person and project profiles
+
+Profiles gather linked memories into a timeline with tags, source links, and related people or projects. They keep aliases and display corrections in profile settings, leaving the original memory records intact. The bundled database includes Ada Chen's profile workflow:
+
+```sh
+MEMORY_HUB_DB=examples/demo.sqlite3 memory-hub search "Ada Chen launch" --person "Ada Chen"
+MEMORY_HUB_DB=examples/demo.sqlite3 memory-hub profile --name "Ada Chen" --export build/ada.md
+MEMORY_HUB_DB=examples/demo.sqlite3 memory-hub profile --name "Ada Chen" --format json
+```
+
+Use `--kind person` or `--kind project` when a name could refer to either type. Set aliases with repeatable `--alias`, pin or hide linked memories with repeatable `--pin MEMORY_ID` and `--hide MEMORY_ID`, and correct the displayed name or summary with repeatable `--correct name=VALUE` or `--correct summary=VALUE`. Empty values such as `--correct summary=` clear a correction. Clear saved aliases, pins, or hidden memories with `--clear-aliases`, `--clear-pinned`, or `--clear-hidden`. These options update profile settings while preserving source notes.
+
+The CLI can export Markdown or JSON with `--format`. The browser opens profiles at `/profiles/person/Ada%20Chen` or `/profiles/project/Memory%20Profiles`. The API looks up profiles with `GET /api/profiles?name=Ada%20Chen&kind=person`, updates overrides with `POST /api/profiles` using a JSON body containing `name`, `kind`, and any of `aliases`, `pinned`, `hidden`, or `corrections`, and exports with `GET /api/profiles/export?name=Ada%20Chen&kind=person&format=markdown`. MCP exposes the same lookup and update through `profile` and Markdown/JSON export through `export_profile`.
+
 ## Browser and API
 
 Open the local search page with:

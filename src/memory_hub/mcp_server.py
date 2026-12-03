@@ -9,6 +9,7 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 
 from memory_hub.people import PeopleStore
+from memory_hub.profiles import ProfileStore
 from memory_hub.projects import ProjectStore
 from memory_hub.store import MemoryStore, default_db_path
 
@@ -64,6 +65,7 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
     path = db_path or os.environ.get("MEMORY_HUB_DB") or default_db_path()
     store = MemoryStore(path)
     people = PeopleStore(path)
+    profiles = ProfileStore(path)
     server = FastMCP("memory-hub")
 
     @server.tool()
@@ -146,6 +148,28 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
     def person(person_id: int) -> str:
         """Retrieve a person's notes, commitments, and linked memories."""
         return _json(people.show(person_id))
+
+    @server.tool()
+    def profile(
+        name: str,
+        kind: str | None = None,
+        aliases: list[str] | None = None,
+        pinned: list[int] | None = None,
+        hidden: list[int] | None = None,
+        corrections: dict[str, str | None] | None = None,
+    ) -> str:
+        """Look up a person or project profile, or update its displayed details."""
+        if any(value is not None for value in (aliases, pinned, hidden, corrections)):
+            return _json(profiles.update(
+                name, kind, aliases=aliases, pinned=pinned, hidden=hidden, corrections=corrections
+            ))
+        return _json(profiles.get(name, kind))
+
+    @server.tool()
+    def export_profile(name: str, kind: str | None = None, format: str = "markdown") -> str:
+        """Export a person or project profile as Markdown or JSON."""
+        result = profiles.export(name, kind, format=format)
+        return _json(result) if isinstance(result, dict) else str(result or "")
 
     @server.tool()
     def follow_up_agenda(on: str | None = None) -> str:

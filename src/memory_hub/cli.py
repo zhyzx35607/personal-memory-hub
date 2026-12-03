@@ -55,6 +55,22 @@ def build_parser() -> argparse.ArgumentParser:
     show.add_argument("id", help="note ID")
     _add_common_options(show)
 
+    profile = commands.add_parser("profile", help="show or export a person or project profile")
+    profile.add_argument("--name", required=True, help="person or project name")
+    profile.add_argument("--kind", choices=("person", "project"), help="limit lookup to this profile type")
+    profile.add_argument("--export", type=Path, help="write the profile to this file")
+    profile.add_argument("--format", choices=("markdown", "json"), default="markdown",
+                         help="profile output format (default: markdown)")
+    profile.add_argument("--alias", action="append", help="add or replace profile aliases, repeatable")
+    profile.add_argument("--clear-aliases", action="store_true", help="remove all saved aliases")
+    profile.add_argument("--pin", type=int, action="append", help="pin a linked memory ID, repeatable")
+    profile.add_argument("--clear-pinned", action="store_true", help="remove all pinned memories")
+    profile.add_argument("--hide", type=int, action="append", help="hide a linked memory ID, repeatable")
+    profile.add_argument("--clear-hidden", action="store_true", help="show all hidden memories again")
+    profile.add_argument("--correct", action="append", metavar="FIELD=VALUE",
+                         help="correct name or summary with FIELD=VALUE (empty values clear), repeatable")
+    _add_common_options(profile)
+
     edit = commands.add_parser("edit", help="edit a note by ID")
     edit.add_argument("id", help="note ID")
     edit.add_argument("content", nargs="?", help="replacement note text")
@@ -384,6 +400,69 @@ def main(argv: list[str] | None = None) -> int:
             people_args.insert(0, "--json")
         return people_main(people_args)
     db_path = getattr(args, "db_path", None) or default_db_path()
+    if args.command == "profile":
+        from memory_hub.profiles import ProfileStore
+
+        corrections = None
+        if args.correct:
+            corrections = {}
+            for entry in args.correct:
+                field, separator, value = entry.partition("=")
+                if not separator or not field.strip():
+                    parser.error("--correct values must use FIELD=VALUE")
+                corrections[field.strip()] = value if value else None
+        if args.clear_aliases and args.alias is not None:
+            parser.error("use either --alias or --clear-aliases")
+        if args.clear_pinned and args.pin is not None:
+            parser.error("use either --pin or --clear-pinned")
+        if args.clear_hidden and args.hide is not None:
+            parser.error("use either --hide or --clear-hidden")
+        aliases = [] if args.clear_aliases else args.alias
+        pinned = [] if args.clear_pinned else args.pin
+        hidden = [] if args.clear_hidden else args.hide
+        profiles = ProfileStore(db_path)
+        try:
+            changed = any(value is not None for value in (aliases, pinned, hidden, corrections))
+            if changed:
+                profile = profiles.update(
+                    args.name,
+                    args.kind,
+                    aliases=aliases,
+                    pinned=pinned,
+                    hidden=hidden,
+                    corrections=corrections,
+                )
+            else:
+                profile = profiles.get(args.name, args.kind)
+            if profile is None:
+                print(f"No profile found for {args.name!r}.", file=sys.stderr)
+                return 1
+            output = profiles.export(args.name, args.kind, format=args.format)
+            if output is None:
+                print(f"No profile found for {args.name!r}.", file=sys.stderr)
+                return 1
+            if args.export:
+                destination = args.export.expanduser()
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                if isinstance(output, dict):
+                    output_text = json.dumps(output, ensure_ascii=False, indent=2)
+                else:
+                    output_text = output
+                destination.write_text(output_text, encoding="utf-8")
+                if not args.json_output:
+                    print(f"Wrote {args.format} profile to {destination}.")
+            elif args.json_output:
+                _print_json(profile)
+            elif isinstance(output, str):
+                print(output, end="" if output.endswith("\n") else "\n")
+            else:
+                _print_json(output)
+            return 0
+        except (OSError, sqlite3.Error, ValueError) as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 2
+        finally:
+            profiles.close()
     if args.command == "mcp":
         try:
             from memory_hub.mcp_server import run_server
