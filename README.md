@@ -48,6 +48,16 @@ memory-hub import-markdown ./notes/
 
 Each Markdown file becomes one note. YAML frontmatter can provide its title and tags. Without a title, the importer uses the first heading or the filename.
 
+Preview a normalized JSONL archive or ChatGPT `conversations.json` export, then save the conversations you choose. Repeat `--conversation ID` to import several at once. Imported messages keep their speaker labels, available dates, and readable boundaries, and the saved record opens with `show` and appears in search.
+
+```sh
+memory-hub import-chat preview ./conversations.jsonl
+memory-hub import-chat apply ./conversations.jsonl --conversation planning --conversation launch-review
+memory-hub search "launch review"
+```
+
+See [the conversation import format guide](examples/CONVERSATION_IMPORT.md) for the JSONL shape and ChatGPT branch selection.
+
 ## Project briefs
 
 Projects group existing memories without copying them. Link a memory as a decision, an open question, or a next step, and add standalone project notes:

@@ -75,6 +75,25 @@ def build_parser() -> argparse.ArgumentParser:
     markdown_import.add_argument("--tag", "-t", action="append", default=[], help="tag to add to every imported note")
     _add_common_options(markdown_import)
 
+    chat_import = commands.add_parser(
+        "import-chat", help="preview or import exported conversations"
+    )
+    chat_actions = chat_import.add_subparsers(dest="import_chat_action", required=True)
+    chat_preview = chat_actions.add_parser("preview", help="list conversations in an export")
+    chat_preview.add_argument(
+        "file", help="JSONL conversations or ChatGPT conversations.json export"
+    )
+    _add_common_options(chat_preview)
+    chat_apply = chat_actions.add_parser(
+        "apply", help="save selected conversations as searchable memories"
+    )
+    chat_apply.add_argument("file", help="JSONL conversations or ChatGPT conversations.json export")
+    chat_apply.add_argument("--conversation", action="append", required=True, dest="conversations",
+                            help="conversation ID to save, repeat for multiple conversations")
+    chat_apply.add_argument("--branch", action="append", default=[],
+                            help="select a path as CONVERSATION_ID=BRANCH_ID, repeatable")
+    _add_common_options(chat_apply)
+
     commands.add_parser("demo", help="run a guided example in a temporary database")
 
     people = commands.add_parser("people", help="manage people notes and follow-ups")
@@ -189,6 +208,139 @@ def _print_search_result(value: object, json_output: bool, timeline: bool) -> No
     _print_result(value, False)
 
 
+def _format_chat_message(message: dict[str, object]) -> str:
+    role = str(message.get("speaker") or message.get("role") or "Unknown")
+    content = str(message.get("content") or "")
+    timestamp = message.get("create_time")
+    heading = f"[{timestamp}] {role}" if timestamp is not None and timestamp != "" else role
+    return f"{heading}:\n{content}"
+
+
+def _format_chat_content(
+    conversation: dict[str, object], messages: list[dict[str, object]], branch_id: str | None = None
+) -> str:
+    lines = [f"Conversation ID: {conversation['id']}"]
+    if branch_id:
+        lines.append(f"Branch: {branch_id}")
+    lines.extend(["", "\n\n".join(_format_chat_message(message) for message in messages)])
+    return "\n".join(lines)
+
+
+def _chat_branch_map(values: list[str]) -> dict[str, str]:
+    branches: dict[str, str] = {}
+    for value in values:
+        conversation_id, separator, branch_id = value.partition("=")
+        if not separator or not conversation_id.strip() or not branch_id.strip():
+            raise ValueError(f"invalid --branch {value!r}, expected CONVERSATION_ID=BRANCH_ID")
+        branches[conversation_id.strip()] = branch_id.strip()
+    return branches
+
+
+def _run_chat_preview(path: str, json_output: bool) -> int:
+    from memory_hub.conversation_import import load_conversations
+
+    conversations = load_conversations(path)
+    if json_output:
+        _print_json(conversations)
+        return 0
+    if not conversations:
+        print("No conversations found.")
+        return 0
+    for conversation in conversations:
+        messages = conversation.get("messages", [])
+        title = conversation.get("title") or "(untitled)"
+        print(f"{conversation['id']}  {title}  ({len(messages)} messages)")
+        for message in messages[:2]:
+            role = str(message.get("speaker") or message.get("role") or "Unknown")
+            timestamp = message.get("create_time")
+            date_label = (
+                f" [{timestamp}]" if timestamp is not None and timestamp != "" else ""
+            )
+            preview = " ".join(str(message.get("content") or "").split())
+            if len(preview) > 180:
+                preview = preview[:177] + "…"
+            print(f"    {role}{date_label}: {preview}")
+        for branch in conversation.get("branches", []):
+            branch_messages = branch.get("messages", [])
+            current = " (current)" if branch.get("current") else ""
+            print(f"  branch {branch['id']}{current}  ({len(branch_messages)} messages)")
+    print("\nSave selected items with import-chat apply FILE --conversation ID.")
+    print("Choose an alternate path with --branch CONVERSATION_ID=BRANCH_ID.")
+    return 0
+
+
+def _run_chat_apply(args: argparse.Namespace, store: MemoryStore, json_output: bool) -> int:
+    from memory_hub.conversation_import import load_conversations
+
+    conversations = load_conversations(args.file)
+    by_id = {str(conversation["id"]): conversation for conversation in conversations}
+    selected_ids = list(dict.fromkeys(args.conversations))
+    missing_ids = [
+        conversation_id for conversation_id in selected_ids if conversation_id not in by_id
+    ]
+    if missing_ids:
+        raise ValueError(f"conversation ID not found: {', '.join(missing_ids)}")
+
+    branches = _chat_branch_map(args.branch)
+    unselected_branches = sorted(set(branches) - set(selected_ids))
+    if unselected_branches:
+        raise ValueError(
+            "branch selection requires a selected conversation: "
+            f"{', '.join(unselected_branches)}"
+        )
+
+    selections = []
+    for conversation_id in selected_ids:
+        conversation = by_id[conversation_id]
+        branch_id = branches.get(conversation_id)
+        messages = conversation.get("messages", [])
+        if branch_id:
+            branch_options = {
+                str(branch["id"]): branch for branch in conversation.get("branches", [])
+            }
+            if branch_id not in branch_options:
+                available = ", ".join(branch_options) or "none"
+                raise ValueError(
+                    f"branch {branch_id!r} not found for conversation {conversation_id!r}; "
+                    f"available branches: {available}"
+                )
+            messages = branch_options[branch_id].get("messages", [])
+        if not messages:
+            raise ValueError(f"conversation {conversation_id!r} has no messages to import")
+        title = str(conversation.get("title") or f"Conversation {conversation_id}")
+        selections.append((conversation, conversation_id, branch_id, messages, title))
+
+    imported = []
+    for conversation, conversation_id, branch_id, messages, title in selections:
+        note = store.add(
+            _format_chat_content(conversation, messages, branch_id),
+            title=title,
+            tags=["conversation", "imported"],
+        )
+        imported.append({
+            "conversation_id": conversation_id,
+            "branch_id": branch_id,
+            "title": title,
+            "memory_id": note["id"],
+        })
+
+    summary = {"imported_count": len(imported), "conversations": imported}
+    if json_output:
+        _print_json(summary)
+    else:
+        print(f"Imported {len(imported)} conversation{'s' if len(imported) != 1 else ''}.")
+        for item in imported:
+            print(
+                f"#{item['memory_id']}  {item['title']}  "
+                f"(conversation {item['conversation_id']})"
+            )
+        print(
+            "Use memory-hub search to find them and memory-hub show ID "
+            "to open the full conversation."
+        )
+    return 0
+
+
 def _run_demo() -> None:
     with tempfile.TemporaryDirectory(prefix="memory-hub-demo-") as directory:
         database = Path(directory) / "demo.sqlite3"
@@ -250,6 +402,12 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         run_server(db_path, host=args.host, port=args.port)
         return 0
+    if args.command == "import-chat" and args.import_chat_action == "preview":
+        try:
+            return _run_chat_preview(args.file, args.json_output)
+        except (OSError, sqlite3.Error, ValueError) as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 2
 
     store = MemoryStore(db_path)
     try:
@@ -310,6 +468,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command in ("import-markdown", "import"):
             result = store.import_markdown(args.path, tags=args.tag)
             _print_result(result, args.json_output)
+        elif args.command == "import-chat":
+            return _run_chat_apply(args, store, args.json_output)
         return 0
     except (OSError, sqlite3.Error, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)

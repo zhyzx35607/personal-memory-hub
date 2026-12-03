@@ -1,0 +1,2 @@
+{"id":"sensor-planning","title":"Garden sensor planning","messages":[{"role":"user","content":"We should sample soil moisture every fifteen minutes.","create_time":"2025-02-03T09:15:00Z"},{"role":"assistant","content":"That cadence gives enough detail for the basil bed.","create_time":"2025-02-03T09:16:00Z"}]}
+{"id":"unicode-recipe","title":"Tea and citrus","messages":[{"role":"user","content":"Let's save the phrase: 今日は柚子茶を飲みます — warm yuzu tea for the rainy afternoon."},{"role":"assistant","content":"Stored with its original wording."}]}

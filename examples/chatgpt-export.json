@@ -1,0 +1,61 @@
+[
+  {
+    "id": "chatgpt-demo-branch",
+    "title": "Choosing a greenhouse sensor",
+    "create_time": 1740816000,
+    "current_node": "assistant-current",
+    "mapping": {
+      "root": {"id": "root", "message": null, "parent": null, "children": ["user-first"]},
+      "user-first": {
+        "id": "user-first",
+        "message": {
+          "author": {"role": "user"},
+          "content": {"content_type": "text", "parts": ["Which sensor should we use in the small greenhouse?"]},
+          "create_time": 1740816060
+        },
+        "parent": "root",
+        "children": ["assistant-first"]
+      },
+      "assistant-first": {
+        "id": "assistant-first",
+        "message": {
+          "author": {"role": "assistant"},
+          "content": {"content_type": "text", "parts": ["Compare calibration stability and data export options."]},
+          "create_time": 1740816120
+        },
+        "parent": "user-first",
+        "children": ["user-followup"]
+      },
+      "user-followup": {
+        "id": "user-followup",
+        "message": {
+          "author": {"role": "user"},
+          "content": {"content_type": "text", "parts": ["Give me a short recommendation."]},
+          "create_time": 1740816180
+        },
+        "parent": "assistant-first",
+        "children": ["assistant-current", "assistant-alternative"]
+      },
+      "assistant-current": {
+        "id": "assistant-current",
+        "message": {
+          "author": {"role": "assistant"},
+          "content": {"content_type": "text", "parts": ["Choose the Fieldnote sensor because its calibration record is easy to export."]},
+          "create_time": 1740816240
+        },
+        "parent": "user-followup",
+        "children": []
+      },
+      "assistant-alternative": {
+        "id": "assistant-alternative",
+        "message": {
+          "author": {"role": "assistant"},
+          "content": {"content_type": "text", "parts": ["Choose the Rainmark sensor because its casing is easier to clean."]},
+          "create_time": 1740816300
+        },
+        "parent": "user-followup",
+        "children": []
+      }
+    }
+  }
+]
