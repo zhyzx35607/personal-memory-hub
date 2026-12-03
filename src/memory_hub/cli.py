@@ -37,6 +37,24 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--source-url", help="original source URL")
     _add_common_options(add)
 
+    capture = commands.add_parser("capture", help="quickly save an idea to the inbox")
+    capture.add_argument("content", nargs="?", help="text or URL to capture; reads stdin when omitted or '-' ")
+    capture.add_argument("--tag", "-t", action="append", default=[], help="tag to apply, repeatable")
+    capture.add_argument("--source", help="where the capture came from, such as Slack or a meeting")
+    capture.add_argument("--source-url", help="original URL for the capture")
+    _add_common_options(capture)
+
+    review = commands.add_parser("review", help="review unprocessed inbox items")
+    review.add_argument("--date", default="today", help="capture date to review (default: today)")
+    review.add_argument("--limit", type=int, default=100, help="maximum items to show (default: 100)")
+    actions = review.add_mutually_exclusive_group()
+    actions.add_argument("--promote", metavar="ID", help="promote an inbox item to a searchable memory")
+    actions.add_argument("--archive", metavar="ID", help="archive an inbox item")
+    actions.add_argument("--edit", nargs=2, metavar=("ID", "TEXT"), help="replace an inbox item's text")
+    actions.add_argument("--tag", nargs="+", metavar="ID/TAG",
+                         help="replace tags: provide an item ID followed by one or more tags")
+    _add_common_options(review)
+
     search = commands.add_parser("search", help="search memories and show their source context")
     search.add_argument("query", nargs="?", default="", help="natural-language phrase or keywords to find")
     search.add_argument("--tag", "-t", action="append", default=[], help="require this tag, repeatable")
@@ -401,6 +419,139 @@ def _run_demo() -> None:
         print("The temporary database will be removed when the demo ends.")
 
 
+def _format_inbox_item(item: dict[str, object]) -> str:
+    tags = item.get("tags") or []
+    lines = [f"Inbox #{item['id']}  {item.get('captured_at', '')}"]
+    lines.append(f"Tags: {', '.join(str(tag) for tag in tags) if tags else 'none'}")
+    if item.get("source"):
+        lines.append(f"Source: {item['source']}")
+    if item.get("source_url"):
+        lines.append(f"Original URL: {item['source_url']}")
+    lines.extend(["", str(item["content"])])
+    related = item.get("related_memories") or []
+    if related:
+        lines.append("Related memories:")
+        for memory in related:
+            label = memory.get("title") or f"Memory #{memory.get('id')}"
+            snippet = memory.get("snippet") or memory.get("content", "")
+            lines.append(f"  #{memory.get('id')} {label}: {snippet}")
+    return "\n".join(lines)
+
+
+def _review_action(inbox, item_id: str, action: str, value: object = None) -> tuple[str, object] | None:
+    """Apply a review action and return its label and result, or None for a missing item."""
+    if action == "promote":
+        result = inbox.promote(item_id)
+        return ("promoted", {"action": "promoted", "inbox_id": int(item_id), "memory": result}) if result else None
+    if action == "archive":
+        result = inbox.archive(item_id)
+        return ("archived", result) if result else None
+    if action == "edit":
+        result = inbox.edit(item_id, str(value))
+        return ("updated", result) if result else None
+    if action == "tag":
+        result = inbox.tag(item_id, value)
+        return ("updated", result) if result else None
+    return None
+
+
+def _run_interactive_review(inbox, items: list[dict[str, object]], json_output: bool) -> None:
+    """Offer one lightweight action prompt for each item during an interactive review."""
+    for item in items:
+        answer = input(f"Action for #{item['id']} [p]romote, [e]dit, [t]ag, [a]rchive, enter to skip: ")
+        action = answer.strip().casefold()
+        if action in {"p", "promote"}:
+            result = _review_action(inbox, str(item["id"]), "promote")
+        elif action in {"a", "archive"}:
+            result = _review_action(inbox, str(item["id"]), "archive")
+        elif action in {"e", "edit"}:
+            result = _review_action(inbox, str(item["id"]), "edit", input("Replacement text: "))
+        elif action in {"t", "tag"}:
+            tags = input("Tags (comma-separated): ").split(",")
+            result = _review_action(inbox, str(item["id"]), "tag", tags)
+        else:
+            continue
+        if result is None:
+            print(f"Inbox item #{item['id']} was not found.", file=sys.stderr)
+        elif json_output:
+            _print_json(result[1])
+        elif result[0] == "promoted":
+            memory = result[1]["memory"]
+            print(f"Promoted inbox item #{item['id']} to memory #{memory['id']}.")
+        else:
+            print(f"{result[0].capitalize()} inbox item #{item['id']}.")
+
+
+def _run_inbox_command(args: argparse.Namespace, db_path: str) -> int:
+    from memory_hub.inbox import InboxStore
+
+    inbox = InboxStore(db_path)
+    try:
+        if args.command == "capture":
+            content = args.content
+            if content is None or content == "-":
+                content = sys.stdin.read()
+            item = inbox.capture(
+                content,
+                tags=args.tag,
+                source_url=args.source_url,
+                source=args.source,
+            )
+            if args.json_output:
+                _print_json(item)
+            else:
+                print(f"Captured inbox item #{item['id']}.")
+                print(str(item["content"]))
+            return 0
+
+        action = None
+        item_id = None
+        value: object = None
+        if args.promote is not None:
+            action, item_id = "promote", args.promote
+        elif args.archive is not None:
+            action, item_id = "archive", args.archive
+        elif args.edit is not None:
+            action, item_id = "edit", args.edit[0]
+            value = args.edit[1]
+        elif args.tag is not None:
+            if len(args.tag) < 2:
+                print("error: --tag requires an item ID followed by at least one tag", file=sys.stderr)
+                return 2
+            action, item_id = "tag", args.tag[0]
+            value = args.tag[1:]
+
+        if action:
+            result = _review_action(inbox, item_id, action, value)
+            if result is None:
+                print(f"Inbox item #{item_id} was not found.", file=sys.stderr)
+                return 1
+            if args.json_output:
+                _print_json(result[1])
+            elif action == "promote":
+                memory = result[1]["memory"]
+                print(f"Promoted inbox item #{item_id} to memory #{memory['id']}.")
+            else:
+                print(f"{result[0].capitalize()} inbox item #{item_id}.")
+            return 0
+
+        items = inbox.review(on=args.date, limit=args.limit)
+        if args.json_output:
+            _print_json(items)
+        elif not items:
+            print(f"No inbox items to review for {args.date}.")
+        else:
+            print(f"Inbox review for {args.date}: {len(items)} item(s)")
+            print("\n\n".join(_format_inbox_item(item) for item in items))
+            print("\nActions: memory-hub review --date today --promote ID | --edit ID TEXT | --tag ID TAG... | --archive ID")
+            if sys.stdin.isatty() and not args.json_output:
+                _run_interactive_review(inbox, items, args.json_output)
+        return 0
+    except (OSError, sqlite3.Error, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+
+
 def _run_context_pack(args: argparse.Namespace, db_path: str | Path, parser: argparse.ArgumentParser) -> int:
     from memory_hub.context_packs import ContextPackStore
 
@@ -483,6 +634,8 @@ def main(argv: list[str] | None = None) -> int:
             people_args.insert(0, "--json")
         return people_main(people_args)
     db_path = getattr(args, "db_path", None) or default_db_path()
+    if args.command in {"capture", "review"}:
+        return _run_inbox_command(args, str(db_path))
     if args.command == "profile":
         from memory_hub.profiles import ProfileStore
 

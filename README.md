@@ -27,6 +27,30 @@ memory-hub edit <note-id> "The staging deploy window is Tuesday at 11"
 memory-hub delete <note-id>
 ```
 
+## Capture inbox and daily review
+
+Capture thoughts without choosing where they belong yet. Text, URLs, and standard input are accepted; repeat `--tag` to add tags and use `--source` or `--source-url` to keep source metadata.
+
+```sh
+memory-hub capture "Decide on the new backup policy" --tag work
+memory-hub capture https://example.com/backup-guide --tag reading
+printf 'Ask Maya about the migration plan\n' | memory-hub capture --tag work --source meeting
+memory-hub review --date today
+```
+
+The review lists open items from the selected day with related memories and lets you edit, retag, archive, or promote each item. Promoting turns it into a searchable memory while preserving its tags and source URL. In the browser, open `/inbox` after starting `memory-hub serve`; inbox operations are also available through the JSON API and MCP tools.
+
+Run the full capture, review, promote, and search flow in a temporary SQLite database:
+
+```sh
+DB=$(mktemp ./memory-hub-inbox.XXXXXX)
+trap 'rm -f "$DB"' EXIT
+memory-hub --db "$DB" capture "Decide on the new backup policy" --tag work
+memory-hub --db "$DB" review --date today --json
+memory-hub --db "$DB" review --date today --promote 1
+memory-hub --db "$DB" search "new backup policy" --tag work
+```
+
 `add` prints the note identifier for direct access with `show`, `edit`, and `delete`. Add linked context when saving a record:
 
 ```sh
@@ -146,13 +170,13 @@ The CLI can export Markdown or JSON with `--format`. The browser opens profiles 
 
 ## Browser and API
 
-Open the local search page with:
+Open the local search and daily review pages with:
 
 ```sh
 memory-hub serve
 ```
 
-It listens on `http://127.0.0.1:8000`. Search results show highlighted context, nearby timeline events, linked people/projects, and a source-record link. The same server exposes `GET /api/search`, `GET /api/timeline`, and `GET /api/records/{id}`. Search endpoints accept `q`, repeatable `tag`, `person`, `project`, `after`, `before`, and `limit` query parameters.
+It listens on `http://127.0.0.1:8000`. Search results show highlighted context, nearby timeline events, linked people/projects, and a source-record link. Visit `/inbox` to capture and review open items, with related memories and edit, tag, archive, and promote actions. The server exposes `GET /api/search`, `GET /api/timeline`, and `GET /api/records/{id}` plus `POST /api/inbox`, `GET /api/inbox?date=today`, and `GET /api/inbox/{id}`. Use `POST /api/inbox/{id}/edit`, `/tag`, `/archive`, or `/promote` to process an item. Search endpoints accept `q`, repeatable `tag`, `person`, `project`, `after`, `before`, and `limit` query parameters.
 
 Use `memory-hub --help` or `memory-hub <command> --help` to see all options. Database-backed commands support `--db PATH` to select a database explicitly. The memory-note demo uses a temporary database; the project walkthrough above keeps its chosen SQLite database so you can reopen and update the brief.
 
@@ -187,7 +211,7 @@ For Claude Desktop, add this entry to its MCP server configuration and replace t
 }
 ```
 
-The server provides `remember`, `search`, `timeline`, `get`, and `forget`, plus `person(person_id)` and `follow_up_agenda(on)` for the people notebook and `project_link(project, memory_id, kind)` and `project_brief(project)` for project briefs. Search and timeline return concise cards with match context, nearby events, and a `get` source action. Person lookup includes its notes, linked memories, and commitments; project links point to existing memories in the same local database. To select a different local database for the MCP process, add an `env` entry to the server configuration:
+The server provides `remember`, `search`, `timeline`, `get`, and `forget`, plus `capture`, `review_inbox`, `edit_inbox`, `tag_inbox`, `archive_inbox`, and `promote_inbox` for inbox processing. It also provides `person(person_id)` and `follow_up_agenda(on)` for the people notebook and `project_link(project, memory_id, kind)` and `project_brief(project)` for project briefs. Search and timeline return concise cards with match context, nearby events, and a `get` source action. Person lookup includes its notes, linked memories, and commitments; project links point to existing memories in the same local database. To select a different local database for the MCP process, add an `env` entry to the server configuration:
 
 ```json
 "env": {
@@ -203,7 +227,7 @@ uv run ruff check
 uv run pytest
 ```
 
-The bundled SQLite walkthrough exercises ranking, linked filters, timeline context, restart persistence, and source navigation:
+The bundled SQLite walkthrough exercises ranking, linked filters, timeline context, restart persistence, source navigation, and inbox review. It includes an open inbox item dated 2025-03-05; inspect it with `memory-hub --db examples/demo.sqlite3 review --date 2025-03-05`.
 
 ```sh
 MEMORY_HUB_DB=examples/demo.sqlite3 PYTHONPATH=src python3 -m memory_hub search "launch decision" --project demo --timeline

@@ -9,6 +9,7 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 
 from memory_hub.context_packs import ContextPackStore
+from memory_hub.inbox import InboxStore
 from memory_hub.people import PeopleStore
 from memory_hub.profiles import ProfileStore
 from memory_hub.projects import ProjectStore
@@ -65,6 +66,7 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
     """Create a server backed by the selected local SQLite database."""
     path = db_path or os.environ.get("MEMORY_HUB_DB") or default_db_path()
     store = MemoryStore(path)
+    inbox = InboxStore(path)
     context_packs = ContextPackStore(path)
     people = PeopleStore(path)
     profiles = ProfileStore(path)
@@ -145,6 +147,41 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
         """Delete a memory by its direct note identifier."""
         deleted = store.delete(note_id)
         return _json({"id": note_id, "deleted": bool(deleted)})
+
+    @server.tool()
+    def capture(
+        content: str,
+        tags: list[str] | None = None,
+        source_url: str | None = None,
+        source: str | None = None,
+    ) -> str:
+        """Quickly save text or a link to the capture inbox."""
+        return _json(inbox.capture(content, tags=tags, source_url=source_url, source=source))
+
+    @server.tool()
+    def review_inbox(on: str = "today", limit: int = 100) -> str:
+        """List unprocessed inbox items for a date with related memory suggestions."""
+        return _json(inbox.review(on=on, limit=limit))
+
+    @server.tool()
+    def edit_inbox(item_id: int, content: str) -> str:
+        """Edit the text of an unprocessed inbox item."""
+        return _json(inbox.edit(item_id, content))
+
+    @server.tool()
+    def tag_inbox(item_id: int, tags: list[str]) -> str:
+        """Replace the tags on an inbox item."""
+        return _json(inbox.tag(item_id, tags))
+
+    @server.tool()
+    def archive_inbox(item_id: int) -> str:
+        """Archive an inbox item without promoting it to searchable memory."""
+        return _json(inbox.archive(item_id))
+
+    @server.tool()
+    def promote_inbox(item_id: int, title: str | None = None, tags: list[str] | None = None) -> str:
+        """Promote an inbox item into a searchable memory record."""
+        return _json(inbox.promote(item_id, title=title, tags=tags))
 
     @server.tool()
     def person(person_id: int) -> str:

@@ -6,6 +6,7 @@ import argparse
 import sqlite3
 from pathlib import Path
 
+from memory_hub.inbox import InboxStore
 from memory_hub.people import PeopleStore
 from memory_hub.profiles import ProfileStore
 from memory_hub.projects import ProjectStore
@@ -86,8 +87,9 @@ def seed(database: Path) -> None:
     records.extend(ada_memories)
     with sqlite3.connect(database) as connection:
         connection.executemany(
-            "UPDATE notes SET created_at = ? WHERE id = ?",
-            [(created_at, record["id"]) for record, created_at in zip(records, dates, strict=True)],
+            "UPDATE notes SET created_at = ?, updated_at = ? WHERE id = ?",
+            [(created_at, created_at, record["id"])
+             for record, created_at in zip(records, dates, strict=True)],
         )
     store.close()
 
@@ -128,6 +130,21 @@ def seed(database: Path) -> None:
 
     profiles = ProfileStore(database)
     profiles.close()
+
+    inbox = InboxStore(database)
+    content = "Launch decision: ship demo on Friday after review."
+    with inbox._connection() as connection:
+        exists = connection.execute(
+            "SELECT 1 FROM inbox_items WHERE content = ?", (content,)
+        ).fetchone()
+    if exists is None:
+        inbox.capture(
+            content,
+            tags=["work", "decision"],
+            source="demo review",
+            captured_at="2025-03-05T09:30:00+00:00",
+        )
+    inbox.close()
 
 
 def main() -> None:

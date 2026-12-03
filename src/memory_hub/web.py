@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from memory_hub.context_packs import ContextPackStore
+from memory_hub.inbox import InboxStore
 from memory_hub.store import MemoryStore
 
 _PAGE = r'''<!doctype html>
@@ -597,13 +598,116 @@ refreshPacks();
 </html>'''
 
 
-def create_handler(store: MemoryStore, profile_store: object | None = None) -> type[BaseHTTPRequestHandler]:
+_INBOX_PAGE = r'''<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Memory Hub Daily Review</title>
+<style>
+body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
+form, article { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+label { display: block; margin: .6rem 0; }
+input, textarea { display: block; width: 100%; box-sizing: border-box; padding: .55rem; border: 1px solid #b9c2cc; border-radius: 5px; margin-top: .2rem; font: inherit; }
+textarea { min-height: 5rem; }
+button { padding: .5rem .7rem; margin: .2rem; background: #145fc0; color: white; border: 0; border-radius: 5px; cursor: pointer; }
+.muted { color: #65717e; font-size: .9rem; }
+.pill { display: inline-block; background: #edf2f7; padding: .2rem .5rem; border-radius: 1rem; font-size: .82rem; margin: .15rem; }
+.related { border-left: 3px solid #d1d8df; padding: .4rem .7rem; margin: .4rem 0; }
+a { color: #145fc0; }
+pre { white-space: pre-wrap; font: inherit; }
+</style>
+<body>
+<h1>Daily memory review</h1>
+<p><a href="/">Search memories</a> · <a href="/profiles/">Profiles</a></p>
+<form id="capture">
+  <label>Capture a thought, link, or decision<textarea name="content" required></textarea></label>
+  <label>Tags (comma separated)<input name="tags"></label>
+  <label>Source<input name="source" placeholder="meeting, browser, etc."></label>
+  <button>Capture</button>
+</form>
+<div id="status" class="muted"></div>
+<main id="items"></main>
+<script>
+const status = document.querySelector('#status');
+const items = document.querySelector('#items');
+const captureForm = document.querySelector('#capture');
+async function request(path, data) {
+  const response = await fetch(path, {
+    method: data ? 'POST' : 'GET',
+    headers: data ? { 'Content-Type': 'application/json' } : {},
+    body: data ? JSON.stringify(data) : undefined,
+  });
+  const value = await response.json();
+  if (!response.ok) throw Error(value.error || 'Request failed');
+  return value;
+}
+function render(item) {
+  const article = document.createElement('article');
+  const heading = document.createElement('h2');
+  heading.textContent = `Inbox #${item.id}`;
+  const date = document.createElement('div');
+  date.className = 'muted';
+  date.textContent = `${item.captured_at} · ${item.source || item.source_url || 'No source'}`;
+  const content = document.createElement('pre');
+  content.textContent = item.content;
+  article.append(heading, date, content);
+  for (const tag of item.tags || []) {
+    const pill = document.createElement('span');
+    pill.className = 'pill'; pill.textContent = `#${tag}`; article.append(pill);
+  }
+  for (const memory of item.related_memories || []) {
+    const related = document.createElement('div');
+    related.className = 'related';
+    related.textContent = `Related memory #${memory.id}: ${memory.title || memory.snippet || memory.content}`;
+    article.append(related);
+  }
+  const actions = document.createElement('p');
+  for (const [label, action] of [
+    ['Edit', async () => { const text = prompt('Edit inbox item', item.content); if (text !== null) await request(`/api/inbox/${item.id}/edit`, { content: text }); }],
+    ['Tags', async () => { const text = prompt('Tags, comma separated', (item.tags || []).join(', ')); if (text !== null) await request(`/api/inbox/${item.id}/tag`, { tags: text.split(',').map(tag => tag.trim()).filter(Boolean) }); }],
+    ['Promote', async () => { await request(`/api/inbox/${item.id}/promote`, {}); }],
+    ['Archive', async () => { await request(`/api/inbox/${item.id}/archive`, {}); }],
+  ]) {
+    const button = document.createElement('button'); button.textContent = label;
+    button.addEventListener('click', async () => { try { await action(); await load(); } catch (error) { status.textContent = error.message; } });
+    actions.append(button);
+  }
+  article.append(actions);
+  return article;
+}
+async function load() {
+  items.replaceChildren();
+  try {
+    const values = await request('/api/inbox?date=today');
+    status.textContent = values.length ? `${values.length} item${values.length === 1 ? '' : 's'} to review today` : 'Inbox clear for today.';
+    for (const item of values) items.append(render(item));
+  } catch (error) { status.textContent = error.message; }
+}
+captureForm.addEventListener('submit', async event => {
+  event.preventDefault(); const form = new FormData(captureForm);
+  try {
+    await request('/api/inbox', { content: form.get('content'), tags: String(form.get('tags') || '').split(',').map(tag => tag.trim()).filter(Boolean), source: form.get('source') || null });
+    captureForm.reset(); await load();
+  } catch (error) { status.textContent = error.message; }
+});
+load();
+</script>
+</body>
+</html>'''
+
+
+def create_handler(
+    store: MemoryStore,
+    profile_store: object | None = None,
+    inbox: InboxStore | None = None,
+) -> type[BaseHTTPRequestHandler]:
     """Bind the local HTTP routes to a store."""
     if profile_store is None:
         from memory_hub.profiles import ProfileStore
 
         profile_store = ProfileStore(store.db_path)
     packs = ContextPackStore(store.db_path)
+    inbox_store = inbox or InboxStore(store.db_path)
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status: int, body: str, content_type: str) -> None:
@@ -627,6 +731,25 @@ def create_handler(store: MemoryStore, profile_store: object | None = None) -> t
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/inbox":
+                self._send(200, _INBOX_PAGE, "text/html; charset=utf-8")
+                return
+            if parsed.path in {"/api/inbox", "/api/inbox/review"}:
+                values = parse_qs(parsed.query)
+                try:
+                    items = inbox_store.review(
+                        on=values.get("date", ["today"])[0],
+                        limit=int(values.get("limit", ["100"])[0]),
+                    )
+                    self._json(200, items)
+                except (ValueError, TypeError) as error:
+                    self._json(400, {"error": str(error)})
+                return
+            if parsed.path.startswith("/api/inbox/"):
+                item_id = parsed.path.removeprefix("/api/inbox/")
+                item = inbox_store.get(item_id)
+                self._json(200 if item is not None else 404, item or {"error": "Inbox item not found"})
+                return
             if (parsed.path == "/" or (parsed.path.startswith("/records/") and parsed.path[9:].isdigit())
                     or parsed.path.startswith("/profiles/")):
                 self._send(200, _PAGE, "text/html; charset=utf-8")
@@ -707,6 +830,66 @@ def create_handler(store: MemoryStore, profile_store: object | None = None) -> t
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/api/inbox" or parsed.path.startswith("/api/inbox/"):
+                try:
+                    payload = self._body_json()
+                    if parsed.path == "/api/inbox":
+                        content = payload.get("content")
+                        if not isinstance(content, str):
+                            raise ValueError("content is required")
+                        tags = payload.get("tags")
+                        source_url = payload.get("source_url")
+                        source = payload.get("source")
+                        if tags is not None and (
+                            not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags)
+                        ):
+                            raise ValueError("tags must be a list of strings")
+                        if source_url is not None and not isinstance(source_url, str):
+                            raise ValueError("source_url must be a string")
+                        if source is not None and not isinstance(source, str):
+                            raise ValueError("source must be a string")
+                        self._json(201, inbox_store.capture(
+                            content, tags=tags, source_url=source_url, source=source
+                        ))
+                        return
+
+                    parts = parsed.path.strip("/").split("/")
+                    if len(parts) != 4:
+                        self._json(404, {"error": "Not found"})
+                        return
+                    item_id, action = parts[2], parts[3]
+                    if action == "edit":
+                        content = payload.get("content")
+                        if not isinstance(content, str):
+                            raise ValueError("content is required")
+                        result = inbox_store.edit(item_id, content)
+                    elif action == "tag":
+                        tags = payload.get("tags")
+                        if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+                            raise ValueError("tags must be a list of strings")
+                        result = inbox_store.tag(item_id, tags)
+                    elif action == "archive":
+                        result = inbox_store.archive(item_id)
+                    elif action == "promote":
+                        title = payload.get("title")
+                        tags = payload.get("tags")
+                        if title is not None and not isinstance(title, str):
+                            raise ValueError("title must be a string")
+                        if tags is not None and (
+                            not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags)
+                        ):
+                            raise ValueError("tags must be a list of strings")
+                        result = inbox_store.promote(item_id, title=title, tags=tags)
+                    else:
+                        self._json(404, {"error": "Not found"})
+                        return
+                    if result is None:
+                        self._json(404, {"error": "Inbox item not found"})
+                    else:
+                        self._json(200, result)
+                except (ValueError, TypeError, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error)})
+                return
             if parsed.path == "/api/profiles":
                 try:
                     payload = self._body_json()
@@ -765,7 +948,8 @@ def run_server(db_path: str, host: str = "127.0.0.1", port: int = 8765) -> None:
 
     store = MemoryStore(db_path)
     profiles = ProfileStore(db_path)
-    server = HTTPServer((host, port), create_handler(store, profiles))
+    inbox = InboxStore(db_path)
+    server = HTTPServer((host, port), create_handler(store, profiles, inbox))
     print(f"Memory Hub search: http://{host}:{server.server_port}")
     try:
         server.serve_forever()
@@ -774,4 +958,5 @@ def run_server(db_path: str, host: str = "127.0.0.1", port: int = 8765) -> None:
     finally:
         server.server_close()
         profiles.close()
+        inbox.close()
         store.close()

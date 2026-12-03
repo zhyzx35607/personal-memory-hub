@@ -9,7 +9,11 @@ from memory_hub.store import MemoryStore
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+def run_cli(
+    database: Path,
+    *arguments: str,
+    input_text: str | None = None,
+) -> subprocess.CompletedProcess[str]:
     environment = os.environ.copy()
     environment["PYTHONPATH"] = str(ROOT / "src")
     return subprocess.run(
@@ -17,6 +21,7 @@ def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]
         cwd=ROOT,
         env=environment,
         text=True,
+        input=input_text,
         capture_output=True,
         check=False,
     )
@@ -107,3 +112,48 @@ def test_markdown_import_keeps_body_and_reads_frontmatter(tmp_path: Path) -> Non
     assert imported[0]["tags"] == ["release", "work"]
     assert "# Deployments" in imported[0]["content"]
     assert [item["id"] for item in store.search("Tuesday")] == [imported[0]["id"]]
+
+
+def test_capture_review_promote_and_search(tmp_path: Path) -> None:
+    database = tmp_path / "inbox.sqlite3"
+
+    captured = run_cli(database, "capture", "Decide on the new backup policy", "--tag", "work", "--json")
+    assert captured.returncode == 0, captured.stderr
+    item = json.loads(captured.stdout)
+    assert item["status"] == "open"
+    assert item["tags"] == ["work"]
+
+    review = run_cli(database, "review", "--date", "today", "--json")
+    assert review.returncode == 0, review.stderr
+    assert [entry["id"] for entry in json.loads(review.stdout)] == [item["id"]]
+
+    promoted = run_cli(database, "review", "--date", "today", "--promote", str(item["id"]), "--json")
+    assert promoted.returncode == 0, promoted.stderr
+    memory = json.loads(promoted.stdout)["memory"]
+    assert memory["content"] == "Decide on the new backup policy"
+    assert memory["tags"] == ["work"]
+
+    searched = run_cli(database, "search", "new backup policy", "--tag", "work", "--json")
+    assert searched.returncode == 0, searched.stderr
+    assert json.loads(searched.stdout)[0]["id"] == memory["id"]
+
+
+def test_capture_reads_stdin_and_keeps_source_metadata(tmp_path: Path) -> None:
+    database = tmp_path / "stdin.sqlite3"
+    captured = run_cli(
+        database,
+        "capture",
+        "-",
+        "--source",
+        "meeting",
+        "--source-url",
+        "https://example.com/notes",
+        "--json",
+        input_text="Ask Morgan about the migration plan\n",
+    )
+
+    assert captured.returncode == 0, captured.stderr
+    item = json.loads(captured.stdout)
+    assert item["content"] == "Ask Morgan about the migration plan"
+    assert item["source"] == "meeting"
+    assert item["source_url"] == "https://example.com/notes"
