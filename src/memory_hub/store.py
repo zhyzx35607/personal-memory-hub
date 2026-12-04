@@ -90,7 +90,8 @@ class MemoryStore:
                     people_json TEXT NOT NULL DEFAULT '[]',
                     project TEXT,
                     record_type TEXT NOT NULL DEFAULT 'note',
-                    source_url TEXT
+                    source_url TEXT,
+                    occurrence_date TEXT
                 );
                 CREATE TABLE IF NOT EXISTS tags (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -109,6 +110,7 @@ class MemoryStore:
                 ("project", "TEXT"),
                 ("record_type", "TEXT NOT NULL DEFAULT 'note'"),
                 ("source_url", "TEXT"),
+                ("occurrence_date", "TEXT"),
             ):
                 if name not in columns:
                     connection.execute(f"ALTER TABLE notes ADD COLUMN {name} {declaration}")
@@ -230,6 +232,7 @@ class MemoryStore:
             "linked_context": linked_context,
             "record_type": row["record_type"],
             "source_url": row["source_url"],
+            "occurrence_date": row["occurrence_date"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -562,6 +565,67 @@ class MemoryStore:
             "groups": [{"date": day, "results": items} for day, items in sorted(grouped.items(), reverse=True)],
         }
 
+    def timeline(
+        self,
+        query: str = "",
+        *,
+        tags: Iterable[str] | None = None,
+        after: str | date | None = None,
+        before: str | date | None = None,
+        basis: str = "capture",
+        limit: int = 500,
+    ) -> dict[str, object]:
+        """Return chronologically grouped memories using capture or occurrence dates.
+
+        Memories without an occurrence date use their capture date in occurrence mode.
+        """
+        if not 1 <= limit <= 500:
+            raise ValueError("limit must be between 1 and 500")
+        normalized_basis = basis.strip().casefold()
+        normalized_basis = {
+            "captured": "capture",
+            "occurred": "occurrence",
+        }.get(normalized_basis, normalized_basis)
+        if normalized_basis not in {"capture", "occurrence"}:
+            raise ValueError("date basis must be capture or occurrence")
+        after_text = self._date_filter(after)
+        before_text = self._date_filter(before)
+        results = self.search(query, tags=tags, limit=limit)
+        filtered: list[dict[str, object]] = []
+        for result in results:
+            capture_date = str(result["created_at"])[:10]
+            occurrence_date = result.get("occurrence_date")
+            has_occurrence_date = bool(occurrence_date)
+            effective_date = (
+                str(occurrence_date) if normalized_basis == "occurrence" and has_occurrence_date
+                else capture_date
+            )
+            if after_text and effective_date < after_text:
+                continue
+            if before_text and effective_date > before_text:
+                continue
+            filtered.append({
+                **result,
+                "effective_date": effective_date,
+                "timeline_date_source": (
+                    "occurrence" if normalized_basis == "occurrence" and has_occurrence_date
+                    else "capture"
+                ),
+            })
+        filtered.sort(key=lambda item: (str(item["effective_date"]), int(item["id"])))
+        grouped: dict[str, list[dict[str, object]]] = {}
+        for result in filtered:
+            grouped.setdefault(str(result["effective_date"]), []).append(result)
+        return {
+            "query": query,
+            "basis": normalized_basis,
+            "count": len(filtered),
+            "groups": [
+                {"date": day, "results": items}
+                for day, items in sorted(grouped.items())
+            ],
+        }
+
     def _neighbors(self, note_id: int, count: int, query: str) -> list[dict[str, object]]:
         if count == 0:
             return []
@@ -611,8 +675,13 @@ class MemoryStore:
         tags: Iterable[str] | str | None = None,
         title: str | None = None,
         clear_title: bool = False,
+        occurrence_date: str | date | None = None,
+        clear_occurrence_date: bool = False,
     ) -> dict[str, object] | None:
         """Update supplied note fields and return the updated record."""
+        if occurrence_date is not None and clear_occurrence_date:
+            raise ValueError("provide an occurrence date or clear it, not both")
+        normalized_occurrence_date = self._date_filter(occurrence_date)
         note = self.get(note_id)
         if note is None:
             return None
@@ -629,6 +698,11 @@ class MemoryStore:
             parameters.append(title.strip() or None)
         elif clear_title:
             assignments.append("title = NULL")
+        if normalized_occurrence_date is not None:
+            assignments.append("occurrence_date = ?")
+            parameters.append(normalized_occurrence_date)
+        elif clear_occurrence_date:
+            assignments.append("occurrence_date = NULL")
         with self._connection() as connection:
             if assignments or tags is not None:
                 assignments.append("updated_at = ?")
@@ -640,6 +714,14 @@ class MemoryStore:
                 self._save_tags(connection, int(note_id), tags)
             row = connection.execute("SELECT * FROM notes WHERE id = ?", (int(note_id),)).fetchone()
             return self._note(row, connection)
+
+    def set_occurrence_date(
+        self, note_id: int | str, occurrence_date: str | date | None
+    ) -> dict[str, object] | None:
+        """Set or clear a memory's optional occurrence date without changing capture time."""
+        if occurrence_date is None:
+            return self.edit(note_id, clear_occurrence_date=True)
+        return self.edit(note_id, occurrence_date=occurrence_date)
 
     def delete(self, note_id: int | str) -> bool:
         """Delete a note, returning whether an identifier existed."""

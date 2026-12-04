@@ -46,7 +46,7 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 </style>
 <body>
 <h1>Memory Hub</h1>
-<p><a href="/people">People</a> · <a href="/inbox">Inbox</a></p>
+<p><a href="/timeline">Timeline</a> · <a href="/people">People</a> · <a href="/inbox">Inbox</a></p>
 <p class="muted">Search notes and inbox records, with their timeline and source context.</p>
 <section class="pack-controls" aria-labelledby="packs-title">
   <h2 id="packs-title">Context packs</h2>
@@ -206,10 +206,11 @@ async function search(event) {
   event?.preventDefault();
   const parameters = new URLSearchParams(new FormData(form));
   for (const [key, value] of [...parameters]) if (!value) parameters.delete(key);
+  parameters.set('timeline', '1');
   results.replaceChildren();
   status.textContent = 'Searching…';
   try {
-    const response = await fetch('/api/timeline?' + parameters);
+    const response = await fetch('/api/search?' + parameters);
     const timeline = await response.json();
     if (!response.ok) throw Error(timeline.error || 'Search failed');
     if (!timeline.groups.length) {
@@ -390,6 +391,7 @@ if (profileMatch) {
       metadata.className = 'muted';
       metadata.textContent = [
         record.created_at,
+        record.occurrence_date ? `Happened ${record.occurrence_date}` : '',
         record.record_type,
         ...(record.projects || (record.project ? [record.project] : [])).map(project => `Project: ${project}`),
         ...(record.people || []).map(person => `Person: ${person}`),
@@ -398,6 +400,34 @@ if (profileMatch) {
       content.textContent = record.content;
       article.append(heading, metadata, content);
       results.append(article);
+      const occurrenceForm = document.createElement('form');
+      occurrenceForm.innerHTML = '<label>When it happened (optional)<input name="occurrence_date" type="date"></label>' +
+        '<button>Save event date</button><span class="muted">Capture time stays unchanged.</span>';
+      occurrenceForm.elements.occurrence_date.value = record.occurrence_date || '';
+      occurrenceForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        try {
+          const response = await fetch(`/api/records/${record.id}/occurrence-date`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ occurrence_date: occurrenceForm.elements.occurrence_date.value || null }),
+          });
+          const updated = await response.json();
+          if (!response.ok) throw Error(updated.error || 'Could not save event date');
+          const occurrence = updated.occurrence_date ? `Happened ${updated.occurrence_date}` : '';
+          metadata.textContent = [
+            updated.created_at,
+            occurrence,
+            updated.record_type,
+            ...(updated.projects || (updated.project ? [updated.project] : [])).map(project => `Project: ${project}`),
+            ...(updated.people || []).map(person => `Person: ${person}`),
+          ].filter(Boolean).join(' · ');
+          status.textContent = updated.occurrence_date ? 'Event date saved.' : 'Event date cleared.';
+        } catch (error) {
+          status.textContent = error.message;
+        }
+      });
+      results.append(occurrenceForm);
       const back = document.createElement('a');
       back.href = '/';
       back.textContent = '← Back to search';
@@ -600,6 +630,126 @@ document.querySelector('#pack-download').addEventListener('click', () => {
   link.click(); URL.revokeObjectURL(link.href);
 });
 refreshPacks();
+</script>
+</body>
+</html>'''
+
+
+_TIMELINE_PAGE = r'''<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Timeline · Memory Hub</title>
+<style>
+body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
+form, article { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .7rem; }
+label { font-size: .9rem; }
+input, select { display: block; width: 100%; box-sizing: border-box; padding: .55rem; border: 1px solid #b9c2cc; border-radius: 5px; margin-top: .2rem; font: inherit; }
+button { padding: .6rem; background: #145fc0; color: white; border: 0; border-radius: 5px; cursor: pointer; align-self: end; }
+.muted { color: #65717e; font-size: .9rem; }
+.meta { display: flex; gap: .4rem; flex-wrap: wrap; }
+.pill { background: #edf2f7; padding: .2rem .5rem; border-radius: 1rem; font-size: .82rem; }
+.month { border-left: 3px solid #dce1e6; margin: 1.5rem 0; padding-left: 1rem; }
+a { color: #145fc0; }
+pre { white-space: pre-wrap; font: inherit; margin-bottom: 0; }
+</style>
+<body>
+<h1>Memory timeline</h1>
+<p><a href="/">Search</a> · <a href="/people">People</a> · <a href="/inbox">Inbox</a></p>
+<p class="muted">Browse memories by capture date or the date the event happened. Memories without an occurrence date appear in the capture-date timeline.</p>
+<form id="timeline-filters">
+  <label>Text<input name="q" placeholder="Search memories"></label>
+  <label>Tag<input name="tag" placeholder="travel"></label>
+  <label>Date basis<select name="basis"><option value="occurrence">When it happened</option><option value="capture">When it was saved</option></select></label>
+  <label>From<input name="after" type="date"></label>
+  <label>Through<input name="before" type="date"></label>
+  <button>Show timeline</button>
+</form>
+<div id="timeline-status" class="muted" aria-live="polite"></div>
+<main id="timeline-results"></main>
+<script>
+const form = document.querySelector('#timeline-filters');
+const status = document.querySelector('#timeline-status');
+const results = document.querySelector('#timeline-results');
+
+function appendEntry(group, item, groupDate) {
+  const article = document.createElement('article');
+  const heading = document.createElement('h3');
+  heading.textContent = item.title || `Memory #${item.id}`;
+  const timelineDate = document.createElement('div');
+  timelineDate.className = 'muted';
+  const effectiveDate = item.effective_date || groupDate;
+  const dateLabel = item.timeline_date_source === 'occurrence' ? 'Event date' : 'Capture date';
+  timelineDate.textContent = `${dateLabel} · ${effectiveDate}`;
+  const savedDate = document.createElement('div');
+  savedDate.className = 'muted';
+  savedDate.textContent = `Saved ${item.created_at}`;
+  const text = document.createElement('pre');
+  text.textContent = item.snippet || item.content || '';
+  const metadata = document.createElement('div');
+  metadata.className = 'meta';
+  for (const tag of item.tags || []) {
+    const pill = document.createElement('span');
+    pill.className = 'pill';
+    pill.textContent = `#${tag}`;
+    metadata.append(pill);
+  }
+  const open = document.createElement('a');
+  open.href = `/records/${item.id}`;
+  open.textContent = 'Open memory';
+  article.append(heading, timelineDate, savedDate, text, metadata, open);
+  group.append(article);
+}
+
+async function loadTimeline(event) {
+  event?.preventDefault();
+  const parameters = new URLSearchParams(new FormData(form));
+  for (const [key, value] of [...parameters]) if (!value) parameters.delete(key);
+  results.replaceChildren();
+  status.textContent = 'Loading timeline…';
+  try {
+    const response = await fetch('/api/timeline?' + parameters);
+    const timeline = await response.json();
+    if (!response.ok) throw Error(timeline.error || 'Could not load timeline');
+    if (!timeline.groups.length) {
+      status.textContent = 'No memories found for these filters.';
+      return;
+    }
+    status.textContent = `${timeline.count} memor${timeline.count === 1 ? 'y' : 'ies'}`;
+    let currentMonth = '';
+    let monthSection = null;
+    for (const group of timeline.groups) {
+      const date = new Date(`${group.date}T00:00:00`);
+      const month = Number.isNaN(date.valueOf()) ? group.date.slice(0, 7) :
+        date.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+      if (month !== currentMonth) {
+        currentMonth = month;
+        monthSection = document.createElement('section');
+        monthSection.className = 'month';
+        const monthHeading = document.createElement('h2');
+        monthHeading.textContent = month;
+        monthSection.append(monthHeading);
+        results.append(monthSection);
+      }
+      const dayHeading = document.createElement('h3');
+      dayHeading.textContent = date.toLocaleDateString(undefined, {
+        weekday: 'long', month: 'long', day: 'numeric', year: 'numeric',
+      });
+      monthSection.append(dayHeading);
+      for (const item of group.results) appendEntry(monthSection, item, group.date);
+    }
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
+form.addEventListener('submit', loadTimeline);
+for (const [key, value] of new URLSearchParams(location.search)) {
+  const field = form.elements.namedItem(key);
+  if (field) field.value = value;
+}
+loadTimeline();
 </script>
 </body>
 </html>'''
@@ -1054,6 +1204,9 @@ def create_handler(
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/timeline":
+                self._send(200, _TIMELINE_PAGE, "text/html; charset=utf-8")
+                return
             if parsed.path == "/inbox":
                 self._send(200, _INBOX_PAGE, "text/html; charset=utf-8")
                 return
@@ -1159,8 +1312,24 @@ def create_handler(
                 return
             if parsed.path in {"/api/search", "/api/timeline"}:
                 values = parse_qs(parsed.query)
-                query = values.get("q", values.get("query", [""]))[0]
+                query = values.get("q", values.get("query", values.get("text", [""])))[0]
                 try:
+                    if parsed.path == "/api/timeline":
+                        timeline = store.timeline(
+                            query,
+                            tags=values.get("tag", []),
+                            after=values.get("after", values.get("from", [None]))[0],
+                            before=values.get("before", values.get("to", [None]))[0],
+                            basis=values.get("basis", values.get("date_basis", ["capture"]))[0],
+                        )
+                        for group in timeline["groups"]:
+                            for record in group["results"]:
+                                record.setdefault(
+                                    "source_action",
+                                    {"label": "Open source record", "href": f"/records/{record['id']}"},
+                                )
+                        self._json(200, timeline)
+                        return
                     options = {
                         "limit": int(values.get("limit", ["20"])[0]),
                         "tags": values.get("tag", []),
@@ -1169,7 +1338,7 @@ def create_handler(
                         "person": values.get("person", [None])[0],
                         "project": values.get("project", [None])[0],
                     }
-                    if parsed.path == "/api/timeline" or values.get("timeline") == ["1"]:
+                    if values.get("timeline") == ["1"]:
                         self._json(200, store.search_timeline(query, **options))
                     else:
                         self._json(200, {"query": query, "results": store.search(query, **options)})
@@ -1353,6 +1522,24 @@ def create_handler(
                 except (json.JSONDecodeError, TypeError, ValueError) as error:
                     self._json(400, {"error": str(error) or "invalid JSON body"})
                 return
+            if parsed.path.startswith("/api/records/"):
+                parts = parsed.path.strip("/").split("/")
+                if len(parts) == 4 and parts[1] == "records" and parts[3] == "occurrence-date":
+                    try:
+                        payload = self._body_json()
+                        occurrence_date = payload.get("occurrence_date")
+                        if "occurrence_date" not in payload:
+                            raise ValueError("occurrence_date is required")
+                        if occurrence_date is not None and not isinstance(occurrence_date, str):
+                            raise ValueError("occurrence_date must be a date string or null")
+                        record = store.set_occurrence_date(unquote(parts[2]), occurrence_date)
+                        self._json(
+                            200 if record is not None else 404,
+                            record if record is not None else {"error": "Record not found"},
+                        )
+                    except (ValueError, TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                        self._json(400, {"error": str(error) or "invalid request"})
+                    return
             if parsed.path not in {"/api/context-packs", "/api/context-packs/preview"}:
                 self._json(404, {"error": "Not found"})
                 return

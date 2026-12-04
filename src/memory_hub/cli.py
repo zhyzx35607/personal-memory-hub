@@ -69,6 +69,18 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("--limit", type=int, default=20, help="maximum results (default: 20)")
     _add_common_options(search)
 
+    timeline = commands.add_parser("timeline", help="browse memories by capture or occurrence date")
+    timeline.add_argument("query", nargs="?", default="", help="text to find in memories")
+    timeline.add_argument("--tag", "-t", action="append", default=[], help="require this tag, repeatable")
+    timeline.add_argument("--after", "--from", dest="after", help="include dates on or after YYYY-MM-DD")
+    timeline.add_argument("--before", "--to", dest="before", help="include dates on or before YYYY-MM-DD")
+    timeline.add_argument("--basis", choices=("capture", "occurrence"), default="capture",
+                          help="group and filter by capture or occurrence date (default: capture)")
+    timeline.add_argument("--format", choices=("text", "markdown", "json"), default="text",
+                          help="output format (default: text)")
+    timeline.add_argument("--out", type=Path, help="write Markdown to this file")
+    _add_common_options(timeline)
+
     show = commands.add_parser("show", help="show a note by ID")
     show.add_argument("id", help="note ID")
     _add_common_options(show)
@@ -95,6 +107,10 @@ def build_parser() -> argparse.ArgumentParser:
     edit.add_argument("--text", "--content", dest="text", help="replacement note text")
     edit.add_argument("--title", help="replacement title")
     edit.add_argument("--clear-title", action="store_true", help="remove the title")
+    occurrence_date = edit.add_mutually_exclusive_group()
+    occurrence_date.add_argument("--occurrence-date", help="date the event happened (YYYY-MM-DD)")
+    occurrence_date.add_argument("--clear-occurrence-date", action="store_true",
+                                 help="remove the saved occurrence date")
     edit.add_argument("--tag", "-t", action="append", default=None,
                       help="replace tags with these tags, repeatable")
     edit.add_argument("--clear-tags", action="store_true", help="remove all tags")
@@ -263,6 +279,74 @@ def _print_search_result(value: object, json_output: bool, timeline: bool) -> No
         print("\n\n".join(_format_search_card(card) for card in value))
         return
     _print_result(value, False)
+
+
+def _timeline_markdown(
+    value: dict[str, object], after: str | None, before: str | None
+) -> str:
+    basis = str(value.get("basis", "capture"))
+    basis_label = "occurrence date" if basis == "occurrence" else "capture date"
+    lines = [f"# Personal Timeline by {basis_label}"]
+    if after or before:
+        lines.extend(["", f"Date range: {after or 'earliest'} through {before or 'latest'}"])
+    count = int(value.get("count", 0))
+    lines.extend(["", f"{count} memor{'y' if count == 1 else 'ies'}"])
+    for group in value.get("groups", []):
+        lines.extend(["", f"## {group.get('date', 'Undated')}"])
+        for record in group.get("results", []):
+            identifier = record.get("id")
+            title = str(record.get("title") or f"Memory #{identifier}")
+            link_title = title.replace("\\", "\\\\").replace("]", "\\]")
+            lines.extend(["", f"### [{link_title}](/records/{identifier})"])
+            captured = str(record.get("created_at", ""))[:10]
+            lines.append(f"Captured {captured}" if captured else "Capture date unavailable")
+            occurrence = record.get("occurrence_date")
+            if occurrence:
+                lines.append(f"Occurred {occurrence}")
+            elif basis == "occurrence":
+                lines.append("Occurrence date not set, shown by capture date")
+            tags = record.get("tags") or []
+            if tags:
+                lines.append(f"Tags: {', '.join(str(tag) for tag in tags)}")
+            content = str(record.get("content", "")).strip()
+            if content:
+                lines.extend(["", content])
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _run_timeline(
+    args: argparse.Namespace, store: MemoryStore, parser: argparse.ArgumentParser
+) -> int:
+    if args.out and args.format != "markdown":
+        parser.error("--out requires --format markdown")
+    if args.out and args.json_output:
+        parser.error("--out cannot be combined with --json")
+    timeline = store.timeline(
+        args.query,
+        tags=args.tag,
+        after=args.after,
+        before=args.before,
+        basis=args.basis,
+    )
+    if args.json_output or args.format == "json":
+        _print_json(timeline)
+    elif args.format == "markdown":
+        markdown = _timeline_markdown(timeline, args.after, args.before)
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(markdown, encoding="utf-8")
+            print(f"Wrote timeline Markdown to {args.out}.")
+        else:
+            print(markdown, end="")
+    else:
+        basis_label = "occurrence date" if args.basis == "occurrence" else "capture date"
+        print(f"Timeline by {basis_label}: {timeline['count']} memories")
+        for group in timeline["groups"]:
+            print(f"\n{group['date']}")
+            for record in group["results"]:
+                print(_format_note(record))
+                print(f"Open: /records/{record['id']}\n")
+    return 0
 
 
 def _format_chat_message(message: dict[str, object]) -> str:
@@ -728,6 +812,8 @@ def main(argv: list[str] | None = None) -> int:
 
     store = MemoryStore(db_path)
     try:
+        if args.command == "timeline":
+            return _run_timeline(args, store, parser)
         if args.command == "add":
             result = store.add(
                 args.content,
@@ -766,10 +852,13 @@ def main(argv: list[str] | None = None) -> int:
             if args.clear_tags and args.tag is not None:
                 parser.error("use either --tag or --clear-tags")
             tags = [] if args.clear_tags else args.tag
-            if content is None and args.title is None and not args.clear_title and tags is None:
-                parser.error("provide content, --title, --tag, --clear-tags, or --clear-title")
+            if (content is None and args.title is None and not args.clear_title and tags is None
+                    and args.occurrence_date is None and not args.clear_occurrence_date):
+                parser.error("provide content, --title, --tag, --clear-tags, --clear-title, or an occurrence-date option")
             result = store.edit(args.id, content=content, tags=tags, title=args.title,
-                                clear_title=args.clear_title)
+                                clear_title=args.clear_title,
+                                occurrence_date=args.occurrence_date,
+                                clear_occurrence_date=args.clear_occurrence_date)
             if result is None:
                 print(f"Note #{args.id} was not found.", file=sys.stderr)
                 return 1

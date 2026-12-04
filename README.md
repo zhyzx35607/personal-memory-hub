@@ -185,6 +185,22 @@ Use `--kind person` or `--kind project` when a name could refer to either type. 
 
 The CLI can export Markdown or JSON with `--format`. The browser opens profiles at `/profiles/person/Ada%20Chen` or `/profiles/project/Memory%20Profiles`. The API looks up profiles with `GET /api/profiles?name=Ada%20Chen&kind=person`, updates overrides with `POST /api/profiles` using a JSON body containing `name`, `kind`, and any of `aliases`, `pinned`, `hidden`, or `corrections`, and exports with `GET /api/profiles/export?name=Ada%20Chen&kind=person&format=markdown`. MCP exposes the same lookup and update through `profile` and Markdown/JSON export through `export_profile`.
 
+## Personal timeline
+
+Open **Timeline** in the browser to browse memories by capture date or by when an event happened. Open any memory and edit its occurrence date on the detail page, or use `memory-hub edit ID --occurrence-date YYYY-MM-DD`. Clear it with `memory-hub edit ID --clear-occurrence-date`. The occurrence date is optional and does not change when the memory was captured.
+
+The CLI accepts date ranges, repeatable tag filters, and a text query. Use Markdown output for a year-in-review document:
+
+```sh
+memory-hub timeline --basis occurrence --after 2025-01-01 --before 2025-12-31 --tag travel
+memory-hub timeline "launch" --basis occurrence --after 2025-01-01 --before 2025-12-31 \
+  --format markdown --out 2025-review.md
+```
+
+`--basis capture` uses the saved capture date. `--basis occurrence` uses the optional occurrence date and falls back to the capture date for memories without one. Timeline groups run in chronological order, and each Markdown entry links to `/records/{id}` when opened through the local web app.
+
+`GET /api/timeline` accepts `q`, repeatable `tag`, `after`, `before`, and `basis=capture|occurrence`. Each result includes its effective date and whether that date came from the occurrence or capture date. Set or clear a date with `POST /api/records/{id}/occurrence-date` and a JSON body such as `{"occurrence_date":"2020-04-12"}` or `{"occurrence_date":null}`.
+
 ## Browser and API
 
 Open the local search and daily review pages with:
