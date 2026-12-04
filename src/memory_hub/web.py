@@ -618,11 +618,12 @@ pre { white-space: pre-wrap; font: inherit; }
 </style>
 <body>
 <h1>Daily memory review</h1>
-<p><a href="/">Search memories</a> · <a href="/profiles/">Profiles</a></p>
+<p><a href="/">Search memories</a></p>
 <form id="capture">
   <label>Capture a thought, link, or decision<textarea name="content" required></textarea></label>
   <label>Tags (comma separated)<input name="tags"></label>
   <label>Source<input name="source" placeholder="meeting, browser, etc."></label>
+  <label>Source URL<input name="source_url" type="url" placeholder="https://example.com/article"></label>
   <button>Capture</button>
 </form>
 <div id="status" class="muted"></div>
@@ -647,10 +648,17 @@ function render(item) {
   heading.textContent = `Inbox #${item.id}`;
   const date = document.createElement('div');
   date.className = 'muted';
-  date.textContent = `${item.captured_at} · ${item.source || item.source_url || 'No source'}`;
+  date.textContent = `${item.captured_at} · ${item.source || 'No source'}`;
   const content = document.createElement('pre');
   content.textContent = item.content;
   article.append(heading, date, content);
+  if (item.source_url && /^https?:\/\//i.test(item.source_url)) {
+    const source = document.createElement('a');
+    source.href = item.source_url;
+    source.rel = 'noreferrer';
+    source.textContent = 'Open source URL';
+    article.append(source);
+  }
   for (const tag of item.tags || []) {
     const pill = document.createElement('span');
     pill.className = 'pill'; pill.textContent = `#${tag}`; article.append(pill);
@@ -658,7 +666,10 @@ function render(item) {
   for (const memory of item.related_memories || []) {
     const related = document.createElement('div');
     related.className = 'related';
-    related.textContent = `Related memory #${memory.id}: ${memory.title || memory.snippet || memory.content}`;
+    const link = document.createElement('a');
+    link.href = `/records/${memory.id}`;
+    link.textContent = `Memory #${memory.id}: ${memory.title || memory.snippet || memory.content}`;
+    related.append(link);
     article.append(related);
   }
   const actions = document.createElement('p');
@@ -686,7 +697,12 @@ async function load() {
 captureForm.addEventListener('submit', async event => {
   event.preventDefault(); const form = new FormData(captureForm);
   try {
-    await request('/api/inbox', { content: form.get('content'), tags: String(form.get('tags') || '').split(',').map(tag => tag.trim()).filter(Boolean), source: form.get('source') || null });
+    await request('/api/inbox', {
+      content: form.get('content'),
+      tags: String(form.get('tags') || '').split(',').map(tag => tag.trim()).filter(Boolean),
+      source: form.get('source') || null,
+      source_url: form.get('source_url') || null,
+    });
     captureForm.reset(); await load();
   } catch (error) { status.textContent = error.message; }
 });
