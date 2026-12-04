@@ -42,9 +42,15 @@ def test_inbox_http_capture_review_and_promote(tmp_path: Path) -> None:
         item = _json_request(
             base + "/api/inbox",
             "POST",
-            {"content": "Decide on the new backup policy", "tags": ["work"], "source": "meeting"},
+            {
+                "content": "Decide on the new backup policy",
+                "tags": ["work"],
+                "source": "meeting",
+                "source_url": "https://example.com/backup-policy",
+            },
         )
         assert item["source"] == "meeting"
+        assert item["source_url"] == "https://example.com/backup-policy"
         assert item["status"] == "open"
 
         review = _json_request(base + "/api/inbox?date=today")
@@ -61,6 +67,7 @@ def test_inbox_http_capture_review_and_promote(tmp_path: Path) -> None:
 
         memory = _json_request(base + f"/api/inbox/{item['id']}/promote", "POST", {})
         assert memory["content"] == edited["content"]
+        assert memory["source_url"] == "https://example.com/backup-policy"
         assert any(
             result["id"] == memory["id"]
             for result in _json_request(base + "/api/search?q=weekly+snapshots")["results"]
@@ -73,6 +80,7 @@ def test_inbox_http_capture_review_and_promote(tmp_path: Path) -> None:
         assert result["status"] == "archived"
         page = urlopen(base + "/inbox").read().decode("utf-8")
         assert "Daily memory review" in page
+        assert 'name="source_url"' in page
     finally:
         server.shutdown()
         server.server_close()

@@ -295,10 +295,11 @@ class InboxStore:
                 raise ValueError("memory content cannot be empty")
             clean_title = title.strip() if title and title.strip() else None
             now = _timestamp()
+            captured_at = str(item["captured_at"])
             cursor = connection.execute(
                 """INSERT INTO notes(title, content, created_at, updated_at, people_json, project,
                        record_type, source_url) VALUES (?, ?, ?, ?, '[]', NULL, 'note', ?)""",
-                (clean_title, content, now, now, item["source_url"]),
+                (clean_title, content, captured_at, now, item["source_url"]),
             )
             memory_id = int(cursor.lastrowid)
             self.memories._save_tags(

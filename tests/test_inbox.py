@@ -59,3 +59,21 @@ def test_capture_url_and_in_memory_database() -> None:
     assert item["source"] == "browser"
     assert inbox.review("today")[0]["id"] == item["id"]
     inbox.close()
+
+
+def test_promotion_preserves_capture_date_for_search() -> None:
+    inbox = InboxStore(":memory:")
+    item = inbox.capture(
+        "Decide on the backup policy",
+        tags=["work"],
+        captured_at="2024-02-03T09:30:00+00:00",
+    )
+
+    memory = inbox.promote(item["id"])
+
+    assert memory is not None
+    assert memory["created_at"] == "2024-02-03T09:30:00+00:00"
+    assert memory["tags"] == ["work"]
+    matches = inbox.memories.search("backup policy", after="2024-02-03", before="2024-02-03")
+    assert [result["id"] for result in matches] == [memory["id"]]
+    inbox.close()

@@ -32,13 +32,12 @@ memory-hub delete <note-id>
 Capture thoughts without choosing where they belong yet. Text, URLs, and standard input are accepted; repeat `--tag` to add tags and use `--source` or `--source-url` to keep source metadata.
 
 ```sh
-memory-hub capture "Decide on the new backup policy" --tag work
+memory-hub capture "Decide on the new backup policy" --tag work && memory-hub review --date today
 memory-hub capture https://example.com/backup-guide --tag reading
 printf 'Ask Maya about the migration plan\n' | memory-hub capture --tag work --source meeting
-memory-hub review --date today
 ```
 
-The review lists open items from the selected day with related memories and lets you edit, retag, archive, or promote each item. Promoting turns it into a searchable memory while preserving its tags and source URL. In the browser, open `/inbox` after starting `memory-hub serve`; inbox operations are also available through the JSON API and MCP tools.
+The review lists open items from the selected day with related memories and lets you edit, retag, archive, or promote each item. Promoting turns it into a searchable memory while preserving its capture date, tags, and source URL. In the browser, open `/inbox` after starting `memory-hub serve`; inbox operations are also available through the JSON API and MCP tools.
 
 Run the full capture, review, promote, and search flow in a temporary SQLite database:
 
