@@ -184,15 +184,16 @@ class PeopleStore:
         value = query.strip()
         if not value:
             return self.list()
+        pattern = "%" + value.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
         with self.memories._connection() as connection:
             rows = connection.execute(
                 """SELECT DISTINCT people.* FROM people
                    LEFT JOIN person_aliases ON person_aliases.person_id = people.id
-                   WHERE people.name LIKE ? COLLATE NOCASE
-                      OR people.display_name LIKE ? COLLATE NOCASE
-                      OR person_aliases.alias LIKE ? COLLATE NOCASE
+                   WHERE people.name LIKE ? COLLATE NOCASE ESCAPE '!'
+                      OR people.display_name LIKE ? COLLATE NOCASE ESCAPE '!'
+                      OR person_aliases.alias LIKE ? COLLATE NOCASE ESCAPE '!'
                    ORDER BY coalesce(people.display_name, people.name) COLLATE NOCASE, people.id""",
-                (f"%{value}%", f"%{value}%", f"%{value}%"),
+                (pattern, pattern, pattern),
             ).fetchall()
             return [self._person(row, connection) for row in rows]
 

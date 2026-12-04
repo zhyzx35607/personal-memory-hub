@@ -333,7 +333,19 @@ class MemoryStore:
                     "OR lower(person_aliases.alias) = lower(?))))"
                 )
                 person_parameters.extend((person.strip(), person.strip(), person.strip()))
-            if {"people", "person_notes", "person_note_memories"} <= tables:
+            if {"people", "person_notes", "person_note_memories", "person_aliases"} <= tables:
+                person_filter = (
+                    "(" + person_filter + " OR EXISTS (SELECT 1 FROM people "
+                    "JOIN person_notes ON person_notes.person_id = people.id "
+                    "JOIN person_note_memories ON person_note_memories.person_note_id = person_notes.id "
+                    "LEFT JOIN person_aliases ON person_aliases.person_id = people.id "
+                    "WHERE person_note_memories.memory_id = notes.id AND ("
+                    "lower(people.name) = lower(?) OR "
+                    "lower(coalesce(people.display_name, '')) = lower(?) OR "
+                    "lower(person_aliases.alias) = lower(?))))"
+                )
+                person_parameters.extend((person.strip(), person.strip(), person.strip()))
+            elif {"people", "person_notes", "person_note_memories"} <= tables:
                 person_filter = (
                     "(" + person_filter + " OR EXISTS (SELECT 1 FROM people "
                     "JOIN person_notes ON person_notes.person_id = people.id "

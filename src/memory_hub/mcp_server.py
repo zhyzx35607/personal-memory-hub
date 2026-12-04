@@ -194,6 +194,15 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
         return _json(people.find(query))
 
     @server.tool()
+    def people_add(
+        name: str,
+        display_name: str | None = None,
+        aliases: list[str] | None = None,
+    ) -> str:
+        """Create a person page with an optional display name and aliases."""
+        return _json(people.add(name, display_name=display_name, aliases=aliases))
+
+    @server.tool()
     def person_lookup(name: str) -> str:
         """Retrieve a person's page by canonical name, display name, or alias."""
         return _json(people.show(name))
@@ -233,10 +242,17 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
         content: str,
         memory_ids: list[int] | None = None,
         pinned: bool = False,
+        follow_up: str | None = None,
+        commitment: str | None = None,
     ) -> str:
-        """Save a meeting note as an attributed, source-linked memory."""
+        """Save an attributed meeting note, optionally linked to existing memories."""
         return _json(people.note(
-            person_id, content, memory_ids=memory_ids, pinned=pinned
+            person_id,
+            content,
+            memory_ids=memory_ids,
+            pinned=pinned,
+            follow_up=follow_up,
+            commitment=commitment,
         ))
 
     @server.tool()

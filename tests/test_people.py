@@ -50,7 +50,7 @@ def test_people_cli_persists_linked_notes_for_mcp_lookup(tmp_path: Path) -> None
     ada_memory = memory_store.add("Discussed launch timing with Ada")
     grace_memory = memory_store.add("Reviewed the draft with Grace")
 
-    ada = run_people(database, "add", "Ada Lovelace", "--json")
+    ada = run_people(database, "add", "Ada Lovelace", "--alias", "Lady Ada", "--json")
     grace = run_main_cli(database, "add", "Grace Hopper", "--json")
     assert ada.returncode == 0, ada.stderr
     assert grace.returncode == 0, grace.stderr
@@ -101,7 +101,14 @@ def test_people_cli_persists_linked_notes_for_mcp_lookup(tmp_path: Path) -> None
     assert json.loads(complete.stdout)["completed_at"] is not None
     show = run_people(database, "show", str(ada_id), "--json")
     assert show.returncode == 0, show.stderr
-    assert json.loads(show.stdout)["notes"][0]["memories"][0]["id"] == ada_memory["id"]
+    ada_page = json.loads(show.stdout)
+    assert ada_page["notes"][0]["memories"][0]["id"] == ada_memory["id"]
+    assert "Ada Lovelace" in ada_page["notes"][0]["source_memory"]["people"]
+    alias_search = memory_store.search("launch timing", person="Lady Ada")
+    assert [item["id"] for item in alias_search] == [ada_memory["id"]]
+    alias_show = run_people(database, "show", "Lady Ada", "--json")
+    assert alias_show.returncode == 0, alias_show.stderr
+    assert json.loads(alias_show.stdout)["id"] == ada_id
 
     mcp_env = os.environ.copy()
     mcp_env["MEMORY_HUB_DB"] = str(database)
@@ -125,6 +132,32 @@ def test_people_cli_persists_linked_notes_for_mcp_lookup(tmp_path: Path) -> None
                 )
                 remaining = json.loads(agenda_result.content[0].text)
                 assert [item["id"] for item in remaining] == [grace_follow_up["id"]]
+
+                added_result = await session.call_tool(
+                    "people_add",
+                    {"name": "Katherine Johnson", "aliases": ["KJ"]},
+                )
+                added_person = json.loads(added_result.content[0].text)
+                assert added_person["aliases"] == ["KJ"]
+                matches_result = await session.call_tool("people_find", {"query": "KJ"})
+                matches = json.loads(matches_result.content[0].text)
+                assert [person["id"] for person in matches] == [added_person["id"]]
+                note_result = await session.call_tool(
+                    "person_note",
+                    {
+                        "person_id": added_person["id"],
+                        "content": "Discussed next quarter's review",
+                        "memory_ids": [grace_memory["id"]],
+                    },
+                )
+                meeting_note = json.loads(note_result.content[0].text)["note"]
+                assert meeting_note["source_ref"]["href"].startswith("/records/")
+                lookup_result = await session.call_tool(
+                    "person_lookup", {"name": "KJ"}
+                )
+                page = json.loads(lookup_result.content[0].text)
+                assert page["notes"][0]["content"] == "Discussed next quarter's review"
+                assert page["linked_memories"][0]["id"] == meeting_note["source_memory"]["id"]
 
     asyncio.run(retrieve_person())
 

@@ -622,6 +622,8 @@ button { padding: .5rem .7rem; margin: .2rem; background: #145fc0; color: white;
 .pill { display: inline-block; background: #edf2f7; padding: .2rem .5rem; border-radius: 1rem; font-size: .82rem; margin: .15rem; }
 .source { margin-left: .4rem; }
 .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; }
+.memory-result { display: flex; align-items: start; justify-content: space-between; gap: 1rem; }
+.memory-result p { margin: .35rem 0; }
 a { color: #145fc0; }
 pre { white-space: pre-wrap; font: inherit; }
 </style>
@@ -784,15 +786,50 @@ async function loadPerson(identifier) {
 
     const linked = section('Linked memories');
     const linkForm = document.createElement('form');
-    linkForm.innerHTML = '<label>Memory ID<input name="memory_id" type="number" required></label><button>Link memory</button>';
+    linkForm.innerHTML = '<label>Find an existing memory<input name="query" required placeholder="Search a topic or phrase"></label><button>Search memories</button>';
+    const memoryResults = document.createElement('div');
     linkForm.addEventListener('submit', async event => {
       event.preventDefault();
       try {
-        await request(`/api/people/${person.id}/link`, { memory_id: Number(linkForm.elements.memory_id.value) });
-        await loadPerson(person.id);
+        const query = linkForm.elements.query.value.trim();
+        if (!query) return;
+        const found = await request('/api/search?' + new URLSearchParams({ q: query, limit: '30' }));
+        memoryResults.replaceChildren();
+        const linkedIds = new Set(person.linked_memories.map(memory => Number(memory.id)));
+        for (const memory of found.results || []) {
+          const card = document.createElement('article');
+          card.className = 'memory-result';
+          const details = document.createElement('div');
+          const heading = document.createElement('h3');
+          heading.textContent = memory.title || `Memory #${memory.id}`;
+          const excerpt = document.createElement('p');
+          excerpt.textContent = memory.snippet || '';
+          const source = document.createElement('a');
+          source.href = `/records/${memory.id}`;
+          source.textContent = 'Open memory';
+          details.append(heading, excerpt, source);
+          const add = document.createElement('button');
+          add.type = 'button';
+          add.textContent = linkedIds.has(Number(memory.id)) ? 'Linked' : 'Link memory';
+          add.disabled = linkedIds.has(Number(memory.id));
+          add.addEventListener('click', async () => {
+            try {
+              await request(`/api/people/${person.id}/link`, { memory_id: Number(memory.id) });
+              await loadPerson(person.id);
+            } catch (error) { status.textContent = error.message; }
+          });
+          card.append(details, add);
+          memoryResults.append(card);
+        }
+        if (!memoryResults.childElementCount) {
+          const empty = document.createElement('p');
+          empty.className = 'muted';
+          empty.textContent = 'No memories found.';
+          memoryResults.append(empty);
+        }
       } catch (error) { status.textContent = error.message; }
     });
-    linked.append(linkForm);
+    linked.append(linkForm, memoryResults);
     for (const memory of person.linked_memories) {
       const card = document.createElement('article');
       const heading = document.createElement('h3'); heading.textContent = memory.title || `Memory #${memory.id}`;
@@ -855,6 +892,12 @@ else if (queryName) {
     .then(person => { history.replaceState({}, '', `/people/${person.id}`); loadPerson(person.id); })
     .catch(() => loadList(queryName));
 } else loadList();
+
+window.addEventListener('popstate', () => {
+  const currentPerson = location.pathname.match(/^\/people\/(\d+)$/);
+  if (currentPerson) loadPerson(currentPerson[1]);
+  else loadList(new URLSearchParams(location.search).get('q') || '');
+});
 </script>
 </body>
 </html>'''

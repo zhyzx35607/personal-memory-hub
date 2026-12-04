@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -22,7 +23,8 @@ from memory_hub.store import MemoryStore
 from memory_hub.web import create_handler
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = Path(sys.executable).parent / "memory-hub"
+_sibling_cli = Path(sys.executable).with_name("memory-hub")
+CLI = _sibling_cli if _sibling_cli.is_file() else Path(shutil.which("memory-hub") or _sibling_cli)
 
 
 def run_cli(database: Path, *arguments: str) -> str:
@@ -141,7 +143,14 @@ def main() -> None:
             database, "people", "note", str(ada_id), "Agreed to send the outline.",
             "--memory-id", str(ada_memory["id"]), "--pin",
         )
+        assert ada_note["note"]["source_memory"]["record_type"] == "person"
         assert ada_note["note"]["source_ref"]["href"] == f"/records/{ada_note['note']['source_memory']['id']}"
+
+        alias_people = json_cli(database, "people", "find", "Countess")
+        assert [person["id"] for person in alias_people] == [ada_id]
+        ada_cli_page = json_cli(database, "people", "show", str(ada_id))
+        assert ada_memory["id"] in [item["id"] for item in ada_cli_page["linked_memories"]]
+        assert all(item["source_ref"]["href"] == f"/records/{item['id']}" for item in ada_cli_page["memories"])
 
         alias_results = json_cli(
             database, "search", "launch checklist", "--person", "Countess",
@@ -163,6 +172,7 @@ def main() -> None:
             )
             assert api_note["note"]["source_memory"]["record_type"] == "person"
             assert api_note["note"]["source_ref"]["href"].startswith("/records/")
+            assert api_note["note"]["memories"][0]["id"] == grace_memory["id"]
             assert grace_api["display_name"] == "Grace"
         finally:
             app.close()
@@ -179,6 +189,14 @@ def main() -> None:
             assert [item["id"] for item in ada_page["linked_memories"] if item["id"] == ada_memory["id"]]
             assert [item["id"] for item in grace_page["linked_memories"] if item["id"] == grace_memory["id"]]
             assert ada_page["pinned_notes"][0]["content"] == "Agreed to send the outline."
+            grace_api_note = next(
+                note for note in grace_page["notes"] if note["content"] == "Reviewed the migration plan together."
+            )
+            assert grace_api_note["source_memory"]["record_type"] == "person"
+            assert grace_api_note["source_ref"]["href"] == (
+                f"/records/{grace_api_note['source_memory']['id']}"
+            )
+            assert [item["id"] for item in grace_api_note["memories"]] == [grace_memory["id"]]
             assert all(item["source_ref"]["href"] == f"/records/{item['id']}" for item in ada_page["memories"])
             assert all(item["source_ref"]["href"] == f"/records/{item['id']}" for item in grace_page["memories"])
 
