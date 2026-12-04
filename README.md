@@ -131,9 +131,27 @@ Use `memory-hub --help` or `memory-hub <command> --help` to see all options. Dat
 
 ## People and follow-ups
 
-People notes share the memory database. Each person has a stable ID, and meeting notes can link to existing memory records. The example uses a fresh temporary SQLite database and creates two linked meetings.
+People pages share the memory database. Each person has a stable ID, a display name, aliases, explicitly linked memories, chronological meeting notes, and pinned notes you can edit. Meeting notes are attributed memory records, with a source link back to the ordinary memory detail page. Linking or unlinking a memory never edits or deletes its source record.
 
-The installed CLI exposes the same operations under `memory-hub people`.
+Create a page, link an existing memory, and look up the person by an alias before a meeting:
+
+```sh
+memory-hub people add "Ada Lovelace" --display-name "Ada" --alias Countess
+memory-hub people link 1 12
+memory-hub people note 1 "Agreed to send the launch outline" --memory-id 12 --pin
+memory-hub people show Countess
+memory-hub people edit 1 --display-name "Ada Lovelace" --alias "A. Lovelace"
+memory-hub people edit-note 1 "Agreed to send the revised launch outline"
+memory-hub people unlink 1 12
+```
+
+Use `memory-hub people find ALIAS` to search names and aliases. The memory search filter also accepts person aliases, for example `memory-hub search "launch outline" --person Countess`. Existing follow-up commands remain available through `people note --follow-up`, `agenda`, `complete`, and `reschedule`.
+
+In the web app, open `/people` to create and find people pages, edit display names and aliases, link or unlink memories, and edit or pin meeting notes. The API provides `GET /api/people?q=...`, `GET /api/people?name=...`, and `GET /api/people/{id}`. Use `POST /api/people` to create a page, `POST /api/people/{id}` to edit its display name and aliases, `POST /api/people/{id}/link` or `/unlink` to manage explicit links, and `POST /api/people/{id}/notes` to add a meeting note.
+
+MCP provides `people_find(query)`, `person_lookup(name)`, `person(person_id)`, `person_link_memory`, `person_unlink_memory`, `person_note`, and `person_note_edit` for the same linked page data and source records.
+
+The installed CLI exposes these operations under `memory-hub people`.
 
 ```sh
 DB=$(mktemp)
@@ -228,6 +246,8 @@ uv run pytest
 ```
 
 The bundled SQLite walkthrough exercises ranking, linked filters, timeline context, restart persistence, source navigation, and inbox review. It includes an open inbox item dated 2025-03-05; inspect it with `memory-hub --db examples/demo.sqlite3 review --date 2025-03-05`.
+
+Run the real installed CLI, HTTP API, people page, and MCP transport against a temporary SQLite database with `python scripts/smoke-people-pages.py` inside the synced project environment.
 
 ```sh
 MEMORY_HUB_DB=examples/demo.sqlite3 PYTHONPATH=src python3 -m memory_hub search "launch decision" --project demo --timeline

@@ -185,8 +185,68 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
 
     @server.tool()
     def person(person_id: int) -> str:
-        """Retrieve a person's notes, commitments, and linked memories."""
+        """Retrieve a person's notes, linked memories, and source links."""
         return _json(people.show(person_id))
+
+    @server.tool()
+    def people_find(query: str = "") -> str:
+        """Find people by canonical name, display name, or alias."""
+        return _json(people.find(query))
+
+    @server.tool()
+    def person_lookup(name: str) -> str:
+        """Retrieve a person's page by canonical name, display name, or alias."""
+        return _json(people.show(name))
+
+    @server.tool()
+    def people_update(
+        person_id: int,
+        display_name: str | None = None,
+        aliases: list[str] | None = None,
+        clear_display_name: bool = False,
+    ) -> str:
+        """Set a person's display name and aliases."""
+        return _json(people.update(
+            person_id,
+            display_name=display_name,
+            aliases=aliases,
+            clear_display_name=clear_display_name,
+        ))
+
+    @server.tool()
+    def person_link_memory(person_id: int, memory_id: int) -> str:
+        """Explicitly link an existing memory to a person."""
+        return _json(people.link_memory(person_id, memory_id))
+
+    @server.tool()
+    def person_unlink_memory(person_id: int, memory_id: int) -> str:
+        """Remove a person-memory link while keeping the memory."""
+        return _json({
+            "person_id": person_id,
+            "memory_id": memory_id,
+            "unlinked": people.unlink_memory(person_id, memory_id),
+        })
+
+    @server.tool()
+    def person_note(
+        person_id: int,
+        content: str,
+        memory_ids: list[int] | None = None,
+        pinned: bool = False,
+    ) -> str:
+        """Save a meeting note as an attributed, source-linked memory."""
+        return _json(people.note(
+            person_id, content, memory_ids=memory_ids, pinned=pinned
+        ))
+
+    @server.tool()
+    def person_note_edit(
+        note_id: int,
+        content: str | None = None,
+        pinned: bool | None = None,
+    ) -> str:
+        """Edit a person's note or change whether it is pinned."""
+        return _json(people.edit_note(note_id, content=content, pinned=pinned))
 
     @server.tool()
     def profile(

@@ -149,9 +149,22 @@ class ProfileStore:
     def _all_memories(self, kind: str, canonical: str, aliases: list[str]) -> list[dict[str, Any]]:
         names = {canonical.casefold(), *(alias.casefold() for alias in aliases)}
         with self.memories._connection() as connection:
+            tables = self._tables(connection)
+            person_note_memory_ids: set[int] = set()
+            if "person_notes" in tables and "memory_id" in {
+                row["name"] for row in connection.execute("PRAGMA table_info(person_notes)")
+            }:
+                person_note_memory_ids = {
+                    row["memory_id"]
+                    for row in connection.execute(
+                        "SELECT memory_id FROM person_notes WHERE memory_id IS NOT NULL"
+                    )
+                }
             rows = connection.execute("SELECT * FROM notes ORDER BY created_at, id").fetchall()
             records = []
             for row in rows:
+                if int(row["id"]) in person_note_memory_ids:
+                    continue
                 record = MemoryStore._note(row, connection)
                 linked_names = record["people"] if kind == "person" else record["projects"]
                 if any(

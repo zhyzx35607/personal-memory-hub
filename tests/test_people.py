@@ -159,3 +159,24 @@ def test_agenda_selects_overdue_and_excludes_completed_followups(tmp_path: Path)
         "status"
     ] == "today"
     store.close()
+
+
+def test_person_alias_search_uses_explicit_links_and_unlink_keeps_memory(tmp_path: Path) -> None:
+    database = tmp_path / "person-links.sqlite3"
+    memories = MemoryStore(database)
+    memory = memories.add("The renewal plan is ready for review.")
+    people = PeopleStore(database)
+    person = people.add("Morgan Chen", aliases=["Mo"])
+
+    linked = people.link_memory(person["id"], memory["id"])
+    found = memories.search("renewal plan", person="Mo")
+    page = people.show("Mo")
+
+    assert linked["id"] == memory["id"]
+    assert [item["id"] for item in found] == [memory["id"]]
+    assert page["linked_memories"][0]["source_ref"]["href"] == f"/records/{memory['id']}"
+    assert people.unlink_memory("Mo", memory["id"])
+    assert memories.get(memory["id"])["content"] == "The renewal plan is ready for review."
+    assert memories.search("renewal plan", person="Mo") == []
+    people.close()
+    memories.close()

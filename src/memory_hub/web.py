@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from memory_hub.context_packs import ContextPackStore
 from memory_hub.inbox import InboxStore
+from memory_hub.people import PeopleStore
 from memory_hub.store import MemoryStore
 
 _PAGE = r'''<!doctype html>
@@ -45,6 +46,7 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 </style>
 <body>
 <h1>Memory Hub</h1>
+<p><a href="/people">People</a> · <a href="/inbox">Inbox</a></p>
 <p class="muted">Search notes and inbox records, with their timeline and source context.</p>
 <section class="pack-controls" aria-labelledby="packs-title">
   <h2 id="packs-title">Context packs</h2>
@@ -159,6 +161,11 @@ function card(item, terms = [], isNeighbor = false) {
   for (const person of item.people || []) {
     metadata.append(linkedFilter('Person', person, 'person'));
     metadata.append(profileLink('Person', person, 'person'));
+    const page = document.createElement('a');
+    page.className = 'pill';
+    page.href = '/people?' + new URLSearchParams({ name: person });
+    page.textContent = 'People page';
+    metadata.append(page);
   }
   const linkedProjects = item.projects || (item.project ? [item.project] : []);
   for (const project of linkedProjects) {
@@ -598,6 +605,261 @@ refreshPacks();
 </html>'''
 
 
+_PEOPLE_PAGE = r'''<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>People · Memory Hub</title>
+<style>
+body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 920px; margin: 2rem auto; padding: 0 1rem; }
+form, article, .panel { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+label { display: block; margin: .6rem 0; }
+input, textarea { display: block; width: 100%; box-sizing: border-box; padding: .55rem; border: 1px solid #b9c2cc; border-radius: 5px; margin-top: .2rem; font: inherit; }
+textarea { min-height: 4rem; }
+button { padding: .5rem .7rem; margin: .2rem; background: #145fc0; color: white; border: 0; border-radius: 5px; cursor: pointer; }
+.secondary { background: #526171; }
+.muted { color: #65717e; font-size: .9rem; }
+.pill { display: inline-block; background: #edf2f7; padding: .2rem .5rem; border-radius: 1rem; font-size: .82rem; margin: .15rem; }
+.source { margin-left: .4rem; }
+.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; }
+a { color: #145fc0; }
+pre { white-space: pre-wrap; font: inherit; }
+</style>
+<body>
+<h1><a href="/people">People</a></h1>
+<p><a href="/">Search memories</a> · <a href="/inbox">Inbox</a></p>
+<div id="status" class="muted" aria-live="polite"></div>
+<main id="app"></main>
+<script>
+const app = document.querySelector('#app');
+const status = document.querySelector('#status');
+const pathPerson = location.pathname.match(/^\/people\/(\d+)$/);
+const queryName = new URLSearchParams(location.search).get('name');
+
+async function request(path, data) {
+  const response = await fetch(path, {
+    method: data ? 'POST' : 'GET',
+    headers: data ? { 'Content-Type': 'application/json' } : {},
+    body: data ? JSON.stringify(data) : undefined,
+  });
+  const value = await response.json();
+  if (!response.ok) throw Error(value.error || 'Request failed');
+  return value;
+}
+
+function aliasesFrom(value) {
+  return value.split(',').map(alias => alias.trim()).filter(Boolean);
+}
+
+function sourceLink(record, label = 'Open source memory') {
+  if (!record?.source_ref?.href) return null;
+  const link = document.createElement('a');
+  link.className = 'source'; link.href = record.source_ref.href; link.textContent = label;
+  return link;
+}
+
+function section(title) {
+  const area = document.createElement('section');
+  const heading = document.createElement('h2'); heading.textContent = title; area.append(heading);
+  return area;
+}
+
+async function loadList(query = '') {
+  app.replaceChildren();
+  const find = document.createElement('form');
+  find.innerHTML = '<label>Find a person by name or alias<input name="query"></label><button>Find</button>';
+  find.elements.query.value = query;
+  find.addEventListener('submit', event => {
+    event.preventDefault(); loadList(find.elements.query.value.trim());
+  });
+  app.append(find);
+
+  const create = document.createElement('form');
+  create.innerHTML = '<h2>Create a person</h2><label>Name<input name="name" required></label>' +
+    '<label>Display name<input name="display_name"></label>' +
+    '<label>Aliases<input name="aliases" placeholder="Nickname, alternate spelling"></label>' +
+    '<button>Create page</button>';
+  create.addEventListener('submit', async event => {
+    event.preventDefault();
+    try {
+      const form = new FormData(create);
+      const person = await request('/api/people', {
+        name: form.get('name'), display_name: form.get('display_name'),
+        aliases: aliasesFrom(String(form.get('aliases') || '')),
+      });
+      history.pushState({}, '', `/people/${person.id}`); await loadPerson(person.id);
+    } catch (error) { status.textContent = error.message; }
+  });
+  app.append(create);
+
+  try {
+    const people = await request('/api/people' + (query ? '?' + new URLSearchParams({ q: query }) : ''));
+    const list = section(query ? `Matches for “${query}”` : 'People');
+    if (!people.length) {
+      const empty = document.createElement('p'); empty.className = 'muted';
+      empty.textContent = 'No people found.'; list.append(empty);
+    }
+    for (const person of people) {
+      const item = document.createElement('article');
+      const link = document.createElement('a'); link.href = `/people/${person.id}`;
+      link.textContent = person.display_name;
+      const canonical = document.createElement('div'); canonical.className = 'muted';
+      canonical.textContent = person.display_name === person.name ? '' : person.name;
+      const aliases = document.createElement('div'); aliases.className = 'muted';
+      aliases.textContent = person.aliases.length ? `Also known as ${person.aliases.join(', ')}` : '';
+      item.append(link, canonical, aliases); list.append(item);
+    }
+    app.append(list);
+    status.textContent = `${people.length} ${people.length === 1 ? 'person' : 'people'}`;
+  } catch (error) { status.textContent = error.message; }
+}
+
+async function loadPerson(identifier) {
+  app.replaceChildren();
+  try {
+    const person = await request(`/api/people/${encodeURIComponent(identifier)}`);
+    status.textContent = '';
+    const title = document.createElement('h2'); title.textContent = person.display_name; app.append(title);
+    if (person.display_name !== person.name) {
+      const canonical = document.createElement('p'); canonical.className = 'muted';
+      canonical.textContent = `Name: ${person.name}`; app.append(canonical);
+    }
+    if (person.aliases.length) {
+      const aliases = document.createElement('p'); aliases.className = 'muted';
+      aliases.textContent = `Also known as ${person.aliases.join(', ')}`; app.append(aliases);
+    }
+
+    const details = document.createElement('details');
+    const summary = document.createElement('summary'); summary.textContent = 'Edit name and aliases';
+    const edit = document.createElement('form');
+    edit.innerHTML = '<label>Display name<input name="display_name"></label>' +
+      '<label>Aliases<input name="aliases"></label><button>Save details</button>';
+    edit.elements.display_name.value = person.display_name;
+    edit.elements.aliases.value = person.aliases.join(', ');
+    edit.addEventListener('submit', async event => {
+      event.preventDefault();
+      try {
+        await request(`/api/people/${person.id}`, {
+          display_name: edit.elements.display_name.value,
+          aliases: aliasesFrom(edit.elements.aliases.value),
+        });
+        await loadPerson(person.id);
+      } catch (error) { status.textContent = error.message; }
+    });
+    details.append(summary, edit); app.append(details);
+
+    const columns = document.createElement('div'); columns.className = 'columns';
+    const pinned = section('Pinned notes');
+    if (!person.pinned_notes.length) {
+      const empty = document.createElement('p'); empty.className = 'muted';
+      empty.textContent = 'No pinned notes.'; pinned.append(empty);
+    }
+    for (const note of person.pinned_notes) {
+      const card = document.createElement('article');
+      const text = document.createElement('pre'); text.textContent = note.content; card.append(text);
+      const source = sourceLink(note); if (source) card.append(source);
+      const editLink = document.createElement('a');
+      editLink.className = 'source'; editLink.href = `#conversation-${note.id}`;
+      editLink.textContent = 'Edit note'; card.append(editLink);
+      pinned.append(card);
+    }
+    columns.append(pinned);
+
+    const noteForm = document.createElement('form');
+    noteForm.innerHTML = '<h2>Add a meeting note</h2><label>What happened<textarea name="content" required></textarea></label>' +
+      '<label>Link existing memory IDs<input name="memory_ids" placeholder="12, 18"></label>' +
+      '<label><input type="checkbox" name="pinned"> Pin this note</label><button>Save meeting note</button>';
+    noteForm.addEventListener('submit', async event => {
+      event.preventDefault();
+      try {
+        const form = new FormData(noteForm);
+        const memoryIds = String(form.get('memory_ids') || '').split(',').map(value => value.trim()).filter(Boolean).map(Number);
+        await request(`/api/people/${person.id}/notes`, {
+          content: form.get('content'), memory_ids: memoryIds, pinned: form.has('pinned'),
+        });
+        await loadPerson(person.id);
+      } catch (error) { status.textContent = error.message; }
+    });
+    columns.append(noteForm); app.append(columns);
+
+    const linked = section('Linked memories');
+    const linkForm = document.createElement('form');
+    linkForm.innerHTML = '<label>Memory ID<input name="memory_id" type="number" required></label><button>Link memory</button>';
+    linkForm.addEventListener('submit', async event => {
+      event.preventDefault();
+      try {
+        await request(`/api/people/${person.id}/link`, { memory_id: Number(linkForm.elements.memory_id.value) });
+        await loadPerson(person.id);
+      } catch (error) { status.textContent = error.message; }
+    });
+    linked.append(linkForm);
+    for (const memory of person.linked_memories) {
+      const card = document.createElement('article');
+      const heading = document.createElement('h3'); heading.textContent = memory.title || `Memory #${memory.id}`;
+      const content = document.createElement('pre'); content.textContent = memory.content;
+      const source = sourceLink(memory);
+      const unlink = document.createElement('button'); unlink.className = 'secondary'; unlink.textContent = 'Unlink';
+      unlink.addEventListener('click', async () => {
+        try {
+          await request(`/api/people/${person.id}/unlink`, { memory_id: memory.id });
+          await loadPerson(person.id);
+        } catch (error) { status.textContent = error.message; }
+      });
+      card.append(heading, content); if (source) card.append(source); card.append(unlink); linked.append(card);
+    }
+    app.append(linked);
+
+    const conversations = section('Conversations');
+    const notes = [...person.conversations].sort((left, right) => left.created_at.localeCompare(right.created_at) || left.id - right.id);
+    if (!notes.length) {
+      const empty = document.createElement('p'); empty.className = 'muted';
+      empty.textContent = 'No conversation notes yet.'; conversations.append(empty);
+    }
+    for (const note of notes) {
+      const card = document.createElement('article');
+      card.id = `conversation-${note.id}`;
+      const date = document.createElement('div'); date.className = 'muted'; date.textContent = note.created_at;
+      const text = document.createElement('textarea'); text.value = note.content;
+      const save = document.createElement('button'); save.textContent = 'Save note';
+      save.addEventListener('click', async () => {
+        try {
+          await request(`/api/people/${person.id}/notes/${note.id}`, { content: text.value });
+          await loadPerson(person.id);
+        } catch (error) { status.textContent = error.message; }
+      });
+      const toggle = document.createElement('button'); toggle.className = 'secondary';
+      toggle.textContent = note.pinned ? 'Unpin' : 'Pin';
+      toggle.addEventListener('click', async () => {
+        try {
+          await request(`/api/people/${person.id}/notes/${note.id}`, { pinned: !note.pinned });
+          await loadPerson(person.id);
+        } catch (error) { status.textContent = error.message; }
+      });
+      card.append(date, text); const source = sourceLink(note); if (source) card.append(source);
+      for (const memory of note.memories) {
+        const context = document.createElement('div'); context.className = 'muted';
+        context.textContent = `Linked memory #${memory.id}: ${memory.title || memory.content}`;
+        const contextSource = sourceLink(memory);
+        if (contextSource) context.append(contextSource);
+        card.append(context);
+      }
+      card.append(save, toggle); conversations.append(card);
+    }
+    app.append(conversations);
+  } catch (error) { status.textContent = error.message; }
+}
+
+if (pathPerson) loadPerson(pathPerson[1]);
+else if (queryName) {
+  request('/api/people?name=' + encodeURIComponent(queryName))
+    .then(person => { history.replaceState({}, '', `/people/${person.id}`); loadPerson(person.id); })
+    .catch(() => loadList(queryName));
+} else loadList();
+</script>
+</body>
+</html>'''
+
+
 _INBOX_PAGE = r'''<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
@@ -618,7 +880,7 @@ pre { white-space: pre-wrap; font: inherit; }
 </style>
 <body>
 <h1>Daily memory review</h1>
-<p><a href="/">Search memories</a> · <a href="/profiles/">Profiles</a></p>
+<p><a href="/">Search memories</a> · <a href="/people">People</a> · <a href="/profiles/">Profiles</a></p>
 <form id="capture">
   <label>Capture a thought, link, or decision<textarea name="content" required></textarea></label>
   <label>Tags (comma separated)<input name="tags"></label>
@@ -700,6 +962,7 @@ def create_handler(
     store: MemoryStore,
     profile_store: object | None = None,
     inbox: InboxStore | None = None,
+    people_store: PeopleStore | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     """Bind the local HTTP routes to a store."""
     if profile_store is None:
@@ -708,6 +971,7 @@ def create_handler(
         profile_store = ProfileStore(store.db_path)
     packs = ContextPackStore(store.db_path)
     inbox_store = inbox or InboxStore(store.db_path)
+    people_data = people_store or PeopleStore(store.db_path)
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status: int, body: str, content_type: str) -> None:
@@ -734,6 +998,37 @@ def create_handler(
             if parsed.path == "/inbox":
                 self._send(200, _INBOX_PAGE, "text/html; charset=utf-8")
                 return
+            if parsed.path == "/people" or (
+                parsed.path.startswith("/people/")
+                and parsed.path.removeprefix("/people/").isdigit()
+            ):
+                self._send(200, _PEOPLE_PAGE, "text/html; charset=utf-8")
+                return
+            if parsed.path == "/api/people":
+                values = parse_qs(parsed.query)
+                name = values.get("name", [None])[0]
+                query = values.get("q", [None])[0]
+                try:
+                    if name is not None:
+                        person = people_data.show(name)
+                        self._json(
+                            200 if person is not None else 404,
+                            person if person is not None else {"error": "Person not found"},
+                        )
+                    else:
+                        self._json(200, people_data.find(query or ""))
+                except ValueError as error:
+                    self._json(400, {"error": str(error)})
+                return
+            if parsed.path.startswith("/api/people/"):
+                parts = parsed.path.strip("/").split("/")
+                if len(parts) == 3:
+                    person = people_data.show(unquote(parts[2]))
+                    self._json(
+                        200 if person is not None else 404,
+                        person if person is not None else {"error": "Person not found"},
+                    )
+                    return
             if parsed.path in {"/api/inbox", "/api/inbox/review"}:
                 values = parse_qs(parsed.query)
                 try:
@@ -830,6 +1125,97 @@ def create_handler(
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/api/people" or parsed.path.startswith("/api/people/"):
+                try:
+                    payload = self._body_json()
+                    if parsed.path == "/api/people":
+                        name = payload.get("name")
+                        display_name = payload.get("display_name")
+                        aliases = payload.get("aliases", [])
+                        if not isinstance(name, str):
+                            raise ValueError("name is required")
+                        if display_name is not None and not isinstance(display_name, str):
+                            raise ValueError("display_name must be a string")
+                        if not isinstance(aliases, list) or not all(
+                            isinstance(alias, str) for alias in aliases
+                        ):
+                            raise ValueError("aliases must be a list of strings")
+                        self._json(201, people_data.add(
+                            name, display_name=display_name, aliases=aliases
+                        ))
+                        return
+
+                    parts = parsed.path.strip("/").split("/")
+                    if len(parts) == 3:
+                        person_id = unquote(parts[2])
+                        display_name = payload.get("display_name")
+                        aliases = payload.get("aliases")
+                        if display_name is not None and not isinstance(display_name, str):
+                            raise ValueError("display_name must be a string")
+                        if aliases is not None and (
+                            not isinstance(aliases, list)
+                            or not all(isinstance(alias, str) for alias in aliases)
+                        ):
+                            raise ValueError("aliases must be a list of strings")
+                        person = people_data.update(
+                            person_id,
+                            display_name=display_name,
+                            aliases=aliases,
+                        )
+                    elif len(parts) == 4 and parts[3] in {"link", "unlink"}:
+                        memory_id = payload.get("memory_id")
+                        if not isinstance(memory_id, int) or isinstance(memory_id, bool):
+                            raise ValueError("memory_id must be an integer")
+                        if parts[3] == "link":
+                            person = people_data.link_memory(unquote(parts[2]), memory_id)
+                        else:
+                            result = people_data.unlink_memory(unquote(parts[2]), memory_id)
+                            person = (
+                                None if result is None else
+                                {"person_id": unquote(parts[2]), "memory_id": memory_id, "unlinked": result}
+                            )
+                    elif len(parts) == 4 and parts[3] == "notes":
+                        content = payload.get("content")
+                        memory_ids = payload.get("memory_ids", [])
+                        pinned = payload.get("pinned", False)
+                        if not isinstance(content, str):
+                            raise ValueError("content is required")
+                        if not isinstance(memory_ids, list) or not all(
+                            isinstance(memory_id, int) and not isinstance(memory_id, bool)
+                            for memory_id in memory_ids
+                        ):
+                            raise ValueError("memory_ids must be a list of integers")
+                        if not isinstance(pinned, bool):
+                            raise ValueError("pinned must be a boolean")
+                        person = people_data.note(
+                            unquote(parts[2]), content, memory_ids=memory_ids,
+                            follow_up=payload.get("follow_up"),
+                            commitment=payload.get("commitment"), pinned=pinned,
+                        )
+                        if person is not None:
+                            self._json(201, person)
+                            return
+                    elif len(parts) == 5 and parts[3] == "notes":
+                        note_id = parts[4]
+                        content = payload.get("content")
+                        pinned = payload.get("pinned")
+                        if content is not None and not isinstance(content, str):
+                            raise ValueError("content must be a string")
+                        if pinned is not None and not isinstance(pinned, bool):
+                            raise ValueError("pinned must be a boolean")
+                        person = people_data.edit_note(
+                            note_id, content=content, pinned=pinned, person_id=unquote(parts[2])
+                        )
+                    else:
+                        self._json(404, {"error": "Not found"})
+                        return
+                    self._json(
+                        200 if person is not None else 404,
+                        person if person is not None else {"error": "Person or note not found"},
+                    )
+                except (ValueError, TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "invalid request"})
+                return
             if parsed.path == "/api/inbox" or parsed.path.startswith("/api/inbox/"):
                 try:
                     payload = self._body_json()
@@ -949,7 +1335,8 @@ def run_server(db_path: str, host: str = "127.0.0.1", port: int = 8765) -> None:
     store = MemoryStore(db_path)
     profiles = ProfileStore(db_path)
     inbox = InboxStore(db_path)
-    server = HTTPServer((host, port), create_handler(store, profiles, inbox))
+    people = PeopleStore(db_path)
+    server = HTTPServer((host, port), create_handler(store, profiles, inbox, people))
     print(f"Memory Hub search: http://{host}:{server.server_port}")
     try:
         server.serve_forever()
@@ -959,4 +1346,5 @@ def run_server(db_path: str, host: str = "127.0.0.1", port: int = 8765) -> None:
         server.server_close()
         profiles.close()
         inbox.close()
+        people.close()
         store.close()
