@@ -108,14 +108,34 @@ def test_inbox_mcp_capture_review_and_promote(tmp_path: Path) -> None:
                 )
                 review = _tool_json(await session.call_tool("review_inbox", {"on": "today"}))
                 assert any(value["id"] == item["id"] for value in review)
+                edited = _tool_json(
+                    await session.call_tool(
+                        "edit_inbox",
+                        {"item_id": item["id"], "content": "Capture an edited MCP review action"},
+                    )
+                )
+                assert edited["content"] == "Capture an edited MCP review action"
+                tagged = _tool_json(
+                    await session.call_tool(
+                        "tag_inbox", {"item_id": item["id"], "tags": ["mcp", "work"]}
+                    )
+                )
+                assert tagged["tags"] == ["mcp", "work"]
                 memory = _tool_json(
                     await session.call_tool("promote_inbox", {"item_id": item["id"]})
                 )
-                assert memory["content"] == "Capture MCP review action"
+                assert memory["content"] == edited["content"]
                 matches = _tool_json(
                     await session.call_tool("search", {"query": "MCP review action"})
                 )
                 assert any(value["id"] == memory["id"] for value in matches)
+                archived_item = _tool_json(
+                    await session.call_tool("capture", {"content": "Archive MCP review action"})
+                )
+                archived = _tool_json(
+                    await session.call_tool("archive_inbox", {"item_id": archived_item["id"]})
+                )
+                assert archived["status"] == "archived"
 
     asyncio.run(exercise_tools())
     assert database.is_file()

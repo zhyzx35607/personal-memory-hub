@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import contextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from pathlib import Path
 from typing import Iterable, Iterator
 from urllib.parse import urlparse
 
-from memory_hub.store import MemoryStore, default_db_path
+from memory_hub.store import MemoryStore, _search_terms, default_db_path
 
 
 def _timestamp() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
 def _tags(tags: Iterable[str] | str | None) -> list[str]:
@@ -184,43 +184,73 @@ class InboxStore:
             items = [self._serialize(row, connection) for row in rows]
 
         for item in items:
-            matches = self.memories.search(str(item["content"]), limit=20)
-            item["related_memories"] = [
-                match for match in matches if match.get("record_type") != "inbox"
-            ][:5]
+            item["related_memories"] = self._related_memories(str(item["content"]))
         return items
+
+    def _related_memories(self, content: str, limit: int = 5) -> list[dict[str, object]]:
+        terms = list(dict.fromkeys(_search_terms(content)))[:8]
+        if not terms:
+            return []
+
+        suggestions: dict[int, tuple[dict[str, object], int]] = {}
+        for match in self.memories.search(content, limit=20):
+            if match.get("record_type") != "inbox":
+                suggestions[int(match["id"])] = (match, len(terms))
+        for term in terms:
+            for match in self.memories.search(term, limit=20):
+                if match.get("record_type") == "inbox":
+                    continue
+                identifier = int(match["id"])
+                previous = suggestions.get(identifier)
+                if previous is None:
+                    suggestions[identifier] = (match, 1)
+                else:
+                    suggestions[identifier] = (previous[0], previous[1] + 1)
+
+        ranked = sorted(suggestions.values(), key=lambda value: -value[1])
+        return [match for match, _ in ranked[:limit]]
 
     def _change_open(self, item_id: int | str, *, content: str | None = None,
                      tags: Iterable[str] | str | None = None, status: str | None = None
                      ) -> dict[str, object] | None:
-        item = self.get(item_id)
-        if item is None:
-            return None
-        if item["status"] != "open":
-            raise ValueError("only open inbox items can be changed")
-        assignments = ["updated_at = ?"]
-        parameters: list[object] = [_timestamp()]
-        if content is not None:
-            cleaned = content.strip()
-            if not cleaned:
-                raise ValueError("inbox content cannot be empty")
-            assignments.append("content = ?")
-            parameters.append(cleaned)
-        if status is not None:
-            assignments.append("status = ?")
-            parameters.append(status)
         try:
             identifier = int(item_id)
         except (TypeError, ValueError):
             return None
-        parameters.append(identifier)
+        if content is not None:
+            cleaned = content.strip()
+            if not cleaned:
+                raise ValueError("inbox content cannot be empty")
         with self._connection() as connection:
-            connection.execute(
-                f"UPDATE inbox_items SET {', '.join(assignments)} WHERE id = ?", parameters
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM inbox_items WHERE id = ?", (identifier,)
+            ).fetchone()
+            if row is None:
+                return None
+            if row["status"] != "open":
+                raise ValueError("only open inbox items can be changed")
+            assignments = ["updated_at = ?"]
+            parameters: list[object] = [_timestamp()]
+            if content is not None:
+                assignments.append("content = ?")
+                parameters.append(cleaned)
+            if status is not None:
+                assignments.append("status = ?")
+                parameters.append(status)
+            parameters.append(identifier)
+            updated = connection.execute(
+                f"UPDATE inbox_items SET {', '.join(assignments)} WHERE id = ? AND status = 'open'",
+                parameters,
             )
+            if updated.rowcount == 0:
+                return None
             if tags is not None:
                 self._save_tags(connection, identifier, tags)
-        return self.get(identifier)
+            row = connection.execute(
+                "SELECT * FROM inbox_items WHERE id = ?", (identifier,)
+            ).fetchone()
+            return self._serialize(row, connection)
 
     def edit(self, item_id: int | str, content: str) -> dict[str, object] | None:
         """Replace the text of an open inbox item."""
@@ -241,21 +271,47 @@ class InboxStore:
         tags: Iterable[str] | str | None = None,
     ) -> dict[str, object] | None:
         """Turn an open capture into a searchable memory and retain its link."""
-        item = self.get(item_id)
-        if item is None:
+        try:
+            identifier = int(item_id)
+        except (TypeError, ValueError):
             return None
-        if item["status"] != "open":
-            raise ValueError("only open inbox items can be promoted")
-        memory = self.memories.add(
-            str(item["content"]),
-            tags=item["tags"] if tags is None else tags,
-            title=title,
-            source_url=item["source_url"],
-        )
         with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            item = connection.execute(
+                "SELECT * FROM inbox_items WHERE id = ?", (identifier,)
+            ).fetchone()
+            if item is None:
+                return None
+            if item["status"] == "promoted":
+                memory_row = connection.execute(
+                    "SELECT * FROM notes WHERE id = ?", (item["memory_id"],)
+                ).fetchone()
+                return self.memories._note(memory_row, connection) if memory_row is not None else None
+            if item["status"] != "open":
+                raise ValueError("only open inbox items can be promoted")
+
+            content = str(item["content"]).strip()
+            if not content:
+                raise ValueError("memory content cannot be empty")
+            clean_title = title.strip() if title and title.strip() else None
+            now = _timestamp()
+            cursor = connection.execute(
+                """INSERT INTO notes(title, content, created_at, updated_at, people_json, project,
+                       record_type, source_url) VALUES (?, ?, ?, ?, '[]', NULL, 'note', ?)""",
+                (clean_title, content, now, now, item["source_url"]),
+            )
+            memory_id = int(cursor.lastrowid)
+            self.memories._save_tags(
+                connection,
+                memory_id,
+                self._serialize(item, connection)["tags"] if tags is None else tags,
+            )
             connection.execute(
                 """UPDATE inbox_items SET status = 'promoted', memory_id = ?, updated_at = ?
                    WHERE id = ? AND status = 'open'""",
-                (memory["id"], _timestamp(), int(item_id)),
+                (memory_id, now, identifier),
             )
-        return memory
+            memory_row = connection.execute(
+                "SELECT * FROM notes WHERE id = ?", (memory_id,)
+            ).fetchone()
+            return self.memories._note(memory_row, connection)

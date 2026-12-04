@@ -157,3 +157,30 @@ def test_capture_reads_stdin_and_keeps_source_metadata(tmp_path: Path) -> None:
     assert item["content"] == "Ask Morgan about the migration plan"
     assert item["source"] == "meeting"
     assert item["source_url"] == "https://example.com/notes"
+
+
+def test_cli_review_edits_tags_archives_and_captures_urls(tmp_path: Path) -> None:
+    database = tmp_path / "review-actions.sqlite3"
+    captured = run_cli(
+        database, "capture", "https://example.com/backup-guide", "--tag", "reading", "--json"
+    )
+    assert captured.returncode == 0, captured.stderr
+    item = json.loads(captured.stdout)
+    assert item["source_url"] == "https://example.com/backup-guide"
+
+    edited = run_cli(
+        database, "review", "--date", "today", "--edit", str(item["id"]), "Keep this backup guide"
+    )
+    assert edited.returncode == 0, edited.stderr
+    tagged = run_cli(
+        database, "review", "--date", "today", "--tag", str(item["id"]), "reading", "work", "--json"
+    )
+    assert tagged.returncode == 0, tagged.stderr
+    assert json.loads(tagged.stdout)["tags"] == ["reading", "work"]
+
+    archived = run_cli(database, "review", "--date", "today", "--archive", str(item["id"]), "--json")
+    assert archived.returncode == 0, archived.stderr
+    assert json.loads(archived.stdout)["status"] == "archived"
+    remaining = run_cli(database, "review", "--date", "today", "--json")
+    assert remaining.returncode == 0, remaining.stderr
+    assert json.loads(remaining.stdout) == []

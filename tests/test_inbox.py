@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
 from memory_hub.inbox import InboxStore
@@ -22,8 +23,11 @@ def test_capture_review_promote_and_archive_share_searchable_sqlite(tmp_path) ->
     assert review[0]["tags"] == ["decision", "work"]
     assert [item["id"] for item in review[0]["related_memories"]] == [regular_memory["id"]]
 
-    promoted = inbox.promote(captured["id"])
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda _: inbox.promote(captured["id"]), range(2)))
+    promoted = results[0]
     assert promoted is not None
+    assert results[1]["id"] == promoted["id"]
     assert promoted["tags"] == ["decision", "work"]
     assert inbox.get(captured["id"])["status"] == "promoted"
     assert inbox.get(captured["id"])["memory_id"] == promoted["id"]
@@ -33,6 +37,18 @@ def test_capture_review_promote_and_archive_share_searchable_sqlite(tmp_path) ->
     inbox.archive(archived["id"])
     assert inbox.get(archived["id"])["status"] == "archived"
     assert archived["id"] not in [item["id"] for item in inbox.review("today")]
+    inbox.close()
+
+
+def test_related_memories_match_shared_terms(tmp_path) -> None:
+    inbox = InboxStore(tmp_path / "related.sqlite3")
+    memory = inbox.memories.add("Backup schedule approved by finance.")
+    inbox.capture("Should we revise the backup schedule?")
+
+    review = inbox.review("today")
+
+    suggestions = review[0]["related_memories"]
+    assert any(item["id"] == memory["id"] for item in suggestions)
     inbox.close()
 
 
