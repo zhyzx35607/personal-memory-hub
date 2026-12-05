@@ -159,6 +159,28 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
         return _json(inbox.capture(content, tags=tags, source_url=source_url, source=source))
 
     @server.tool()
+    def capture_url(
+        url: str,
+        note: str = "",
+        tags: list[str] | None = None,
+        save: bool = False,
+        development_mode: bool = False,
+    ) -> str:
+        """Preview a public article, then fetch and save it as a searchable snapshot.
+
+        Call with save=False to inspect the extracted title and readable text. Call
+        again with save=True to fetch the URL and save the current snapshot.
+        development_mode permits local HTTP fixture URLs for development only.
+        """
+        from memory_hub.web_capture import capture_url as fetch_page
+        from memory_hub.web_capture import save_page
+
+        page = fetch_page(url, allow_local=development_mode)
+        if not save:
+            return _json({"saved": False, **page})
+        return _json({"saved": True, **save_page(store, page, note=note, tags=tags)})
+
+    @server.tool()
     def review_inbox(on: str = "today", limit: int = 100) -> str:
         """List unprocessed inbox items for a date with related memory suggestions."""
         return _json(inbox.review(on=on, limit=limit))

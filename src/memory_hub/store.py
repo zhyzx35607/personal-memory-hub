@@ -257,6 +257,7 @@ class MemoryStore:
         project: str | None = None,
         record_type: str = "note",
         source_url: str | None = None,
+        created_at: str | None = None,
     ) -> dict[str, object]:
         """Add a note and return its serialized record."""
         content = content.strip()
@@ -269,7 +270,7 @@ class MemoryStore:
         if record_type not in {"note", "inbox", "person", "project"}:
             raise ValueError("record type must be note, inbox, person, or project")
         source_url = source_url.strip() if source_url and source_url.strip() else None
-        now = _timestamp()
+        now = created_at or _timestamp()
         with self._connection() as connection:
             cursor = connection.execute(
                 """INSERT INTO notes(title, content, created_at, updated_at, people_json, project,

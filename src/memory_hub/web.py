@@ -46,7 +46,7 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 </style>
 <body>
 <h1>Memory Hub</h1>
-<p><a href="/timeline">Timeline</a> · <a href="/people">People</a> · <a href="/inbox">Inbox</a></p>
+<p><a href="/capture">Capture page</a> · <a href="/timeline">Timeline</a> · <a href="/people">People</a> · <a href="/inbox">Inbox</a></p>
 <p class="muted">Search notes and inbox records, with their timeline and source context.</p>
 <section class="pack-controls" aria-labelledby="packs-title">
   <h2 id="packs-title">Context packs</h2>
@@ -635,6 +635,115 @@ refreshPacks();
 </html>'''
 
 
+_CAPTURE_PAGE = r'''<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Capture page · Memory Hub</title>
+<style>
+body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
+form, article { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+label { display: block; margin: .7rem 0; }
+input, textarea { display: block; width: 100%; box-sizing: border-box; padding: .55rem; border: 1px solid #b9c2cc; border-radius: 5px; margin-top: .2rem; font: inherit; }
+textarea { min-height: 5rem; }
+button { padding: .6rem .8rem; background: #145fc0; color: white; border: 0; border-radius: 5px; cursor: pointer; margin-right: .4rem; }
+button:disabled { opacity: .55; cursor: default; }
+.secondary { background: #526171; }
+.muted { color: #65717e; font-size: .9rem; }
+a { color: #145fc0; }
+pre { white-space: pre-wrap; font: inherit; }
+</style>
+<body>
+<h1>Capture a web page</h1>
+<p><a href="/">Search memories</a> · <a href="/timeline">Timeline</a> · <a href="/inbox">Inbox</a></p>
+<p class="muted">Fetch a public article, review its readable text, then save a searchable snapshot. This does not access sign-ins, bypass paywalls, or read browser profiles.</p>
+<form id="capture-form">
+  <label>Public page URL<input name="url" type="url" placeholder="https://example.com/article" required></label>
+  <label>Your note<textarea name="note" placeholder="Why this is useful to you"></textarea></label>
+  <label>Tags, comma separated<input name="tags" placeholder="reading, research"></label>
+  <div><button id="preview-button">Preview page</button><button id="save-button" type="button" disabled>Save snapshot</button></div>
+</form>
+<div id="capture-status" class="muted" aria-live="polite"></div>
+<article id="capture-preview" hidden>
+  <h2>Snapshot preview</h2>
+  <h3 id="preview-title"></h3>
+  <div class="muted" id="preview-metadata"></div>
+  <pre id="preview-text"></pre>
+</article>
+<script>
+const form = document.querySelector('#capture-form');
+const status = document.querySelector('#capture-status');
+const preview = document.querySelector('#capture-preview');
+const previewTitle = document.querySelector('#preview-title');
+const previewMetadata = document.querySelector('#preview-metadata');
+const previewText = document.querySelector('#preview-text');
+const saveButton = document.querySelector('#save-button');
+let hasPreview = false;
+
+async function post(path, value) {
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(value),
+  });
+  const result = await response.json();
+  if (!response.ok) throw Error(result.error || 'Capture failed');
+  return result;
+}
+
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  hasPreview = false;
+  saveButton.disabled = true;
+  preview.hidden = true;
+  status.textContent = 'Fetching page…';
+  try {
+    const values = new FormData(form);
+    const page = await post('/api/capture-url/preview', { url: values.get('url') });
+    previewTitle.textContent = page.title;
+    previewMetadata.textContent = `${page.source_url} · captured ${page.captured_at}`;
+    previewText.textContent = page.text;
+    preview.hidden = false;
+    hasPreview = true;
+    saveButton.disabled = false;
+    status.textContent = 'Review this snapshot, note, and tags before saving.';
+  } catch (error) {
+    status.textContent = error.message;
+  }
+});
+
+form.elements.url.addEventListener('input', () => {
+  hasPreview = false;
+  saveButton.disabled = true;
+  preview.hidden = true;
+});
+
+saveButton.addEventListener('click', async () => {
+  if (!hasPreview) return;
+  saveButton.disabled = true;
+  status.textContent = 'Saving snapshot…';
+  try {
+    const values = new FormData(form);
+    const memory = await post('/api/capture-url', {
+      url: values.get('url'),
+      note: values.get('note'),
+      tags: String(values.get('tags') || '').split(',').map(tag => tag.trim()).filter(Boolean),
+    });
+    status.textContent = `Saved snapshot as memory #${memory.id}. `;
+    const link = document.createElement('a');
+    link.href = `/records/${memory.id}`;
+    link.textContent = 'Open saved memory';
+    status.append(link);
+  } catch (error) {
+    status.textContent = error.message;
+    saveButton.disabled = false;
+  }
+});
+</script>
+</body>
+</html>'''
+
+
 _TIMELINE_PAGE = r'''<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
@@ -656,7 +765,7 @@ pre { white-space: pre-wrap; font: inherit; margin-bottom: 0; }
 </style>
 <body>
 <h1>Memory timeline</h1>
-<p><a href="/">Search</a> · <a href="/people">People</a> · <a href="/inbox">Inbox</a></p>
+<p><a href="/">Search</a> · <a href="/capture">Capture page</a> · <a href="/people">People</a> · <a href="/inbox">Inbox</a></p>
 <p class="muted">Browse memories by capture date or the date the event happened. Memories without an occurrence date appear in the capture-date timeline.</p>
 <form id="timeline-filters">
   <label>Text<input name="q" placeholder="Search memories"></label>
@@ -779,7 +888,7 @@ pre { white-space: pre-wrap; font: inherit; }
 </style>
 <body>
 <h1><a href="/people">People</a></h1>
-<p><a href="/">Search memories</a> · <a href="/inbox">Inbox</a></p>
+<p><a href="/">Search memories</a> · <a href="/capture">Capture page</a> · <a href="/inbox">Inbox</a></p>
 <div id="status" class="muted" aria-live="polite"></div>
 <main id="app"></main>
 <script>
@@ -1073,7 +1182,7 @@ pre { white-space: pre-wrap; font: inherit; }
 </style>
 <body>
 <h1>Daily memory review</h1>
-<p><a href="/">Search memories</a> · <a href="/people">People</a> · <a href="/profiles/">Profiles</a></p>
+<p><a href="/">Search memories</a> · <a href="/capture">Capture page</a> · <a href="/people">People</a> · <a href="/profiles/">Profiles</a></p>
 <form id="capture">
   <label>Capture a thought, link, or decision<textarea name="content" required></textarea></label>
   <label>Tags (comma separated)<input name="tags"></label>
@@ -1204,6 +1313,9 @@ def create_handler(
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/capture":
+                self._send(200, _CAPTURE_PAGE, "text/html; charset=utf-8")
+                return
             if parsed.path == "/timeline":
                 self._send(200, _TIMELINE_PAGE, "text/html; charset=utf-8")
                 return
@@ -1353,6 +1465,31 @@ def create_handler(
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path in {"/api/capture-url/preview", "/api/capture-url"}:
+                try:
+                    from memory_hub.web_capture import capture_url, save_page
+
+                    payload = self._body_json()
+                    url = payload.get("url")
+                    note = payload.get("note", "")
+                    tags = payload.get("tags", [])
+                    development_mode = payload.get("development_mode", False)
+                    if not isinstance(url, str) or not url.strip():
+                        raise ValueError("url is required")
+                    if not isinstance(note, str):
+                        raise ValueError("note must be a string")
+                    if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+                        raise ValueError("tags must be a list of strings")
+                    if not isinstance(development_mode, bool):
+                        raise ValueError("development_mode must be a boolean")
+                    page = capture_url(url, allow_local=development_mode)
+                    if parsed.path.endswith("/preview"):
+                        self._json(200, page)
+                    else:
+                        self._json(201, save_page(store, page, note=note, tags=tags))
+                except (ValueError, TypeError, OSError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "invalid capture request"})
+                return
             if parsed.path == "/api/people" or parsed.path.startswith("/api/people/"):
                 try:
                     payload = self._body_json()

@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -122,3 +124,73 @@ def test_mcp_returns_the_saved_context_pack_markdown(tmp_path: Path) -> None:
                 assert rendered.content[0].text == saved["markdown"]
 
     asyncio.run(exercise_tools())
+
+
+def test_mcp_previews_and_saves_a_local_web_page(tmp_path: Path) -> None:
+    body_text = (
+        "The aurora quartz notebook keeps field observations available during remote research. "
+        "This article is long enough for readable snapshot extraction."
+    )
+
+    class ArticleHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            body = (
+                "<html><head><title>Aurora notebook</title></head><body><main><article><p>"
+                f"{body_text}</p></article></main></body></html>"
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    article_server = HTTPServer(("127.0.0.1", 0), ArticleHandler)
+    article_thread = Thread(target=article_server.serve_forever, daemon=True)
+    article_thread.start()
+    article_url = f"http://127.0.0.1:{article_server.server_port}/article"
+    db_path = tmp_path / "mcp-web-capture.sqlite3"
+    env = os.environ.copy()
+    env["MEMORY_HUB_DB"] = str(db_path)
+    params = StdioServerParameters(
+        command="uv",
+        args=["run", "--project", str(ROOT), "memory-hub", "mcp"],
+        env=env,
+    )
+
+    async def exercise_tools() -> None:
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                preview = _tool_json(await session.call_tool("capture_url", {
+                    "url": article_url,
+                    "development_mode": True,
+                }))
+                assert preview["saved"] is False
+                assert preview["title"] == "Aurora notebook"
+                assert body_text in preview["text"]
+
+                note = "Compare with my expedition log"
+                saved = _tool_json(await session.call_tool("capture_url", {
+                    "url": article_url,
+                    "note": note,
+                    "tags": ["research"],
+                    "save": True,
+                    "development_mode": True,
+                }))
+                assert saved["source_url"] == article_url
+                assert note in saved["content"]
+                assert saved["tags"] == ["research"]
+                records = _tool_json(await session.call_tool("search", {
+                    "query": "aurora quartz notebook",
+                }))
+                assert any(item["id"] == saved["id"] for item in records)
+
+    try:
+        asyncio.run(exercise_tools())
+    finally:
+        article_server.shutdown()
+        article_server.server_close()
+        article_thread.join(timeout=2)
