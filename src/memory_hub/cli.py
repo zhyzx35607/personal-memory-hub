@@ -795,6 +795,50 @@ def _run_inbox_command(args: argparse.Namespace, db_path: str) -> int:
         return 2
 
 
+def _run_capture_url(args: argparse.Namespace, db_path: str) -> int:
+    from memory_hub.web_capture import capture_url, save_page
+
+    try:
+        page = capture_url(args.url, allow_local=args.development_mode)
+        preview = {
+            "title": page["title"],
+            "text": page["text"],
+            "source_url": page["source_url"],
+            "captured_at": page["captured_at"],
+        }
+        if args.json_output:
+            print(f"Preview before saving:\n{page['title']}\n\n{page['text']}", file=sys.stderr)
+        else:
+            print(f"Preview: {page['title']}\nSource: {page['source_url']}\n"
+                  f"Captured: {page['captured_at']}\n\n{page['text']}\n")
+
+        should_save = args.yes
+        if not should_save and not args.json_output and sys.stdin.isatty():
+            should_save = input("Save this page snapshot? [y/N] ").strip().casefold() in {"y", "yes"}
+        if not should_save:
+            result = {"preview": preview, "saved": False}
+            if args.json_output:
+                _print_json(result)
+            else:
+                print("Preview only; re-run with --yes to save.")
+            return 0
+
+        store = MemoryStore(db_path)
+        try:
+            memory = save_page(store, page, note=args.note, tags=args.tag)
+        finally:
+            store.close()
+        result = {"preview": preview, "saved": True, "memory": memory}
+        if args.json_output:
+            _print_json(result)
+        else:
+            print(f"Saved memory #{memory['id']} as a web page snapshot.")
+        return 0
+    except (OSError, ValueError, sqlite3.Error) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+
+
 def _run_context_pack(args: argparse.Namespace, db_path: str | Path, parser: argparse.ArgumentParser) -> int:
     from memory_hub.context_packs import ContextPackStore
 
@@ -877,6 +921,8 @@ def main(argv: list[str] | None = None) -> int:
             people_args.insert(0, "--json")
         return people_main(people_args)
     db_path = getattr(args, "db_path", None) or default_db_path()
+    if args.command == "capture-url":
+        return _run_capture_url(args, str(db_path))
     if args.command in {"capture", "review"}:
         return _run_inbox_command(args, str(db_path))
     if args.command == "profile":
