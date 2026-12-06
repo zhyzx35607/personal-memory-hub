@@ -480,6 +480,11 @@ if (profileMatch) {
       const cardsSection = document.createElement('section');
       const cardsHeading = document.createElement('h3');
       cardsHeading.textContent = '复习卡';
+      const cardsRule = document.createElement('p');
+      cardsRule.className = 'muted';
+      cardsRule.textContent = '固定间隔：选择“记住了”后，复习间隔依次为 1、3、7、14、30 天，之后每隔 30 天；' +
+        '选择“再看一次”会重置进度并安排在次日复习。新卡会在创建当天进入今日队列，' +
+        '暂停的卡片不会进入到期队列。';
       const cardsStatus = document.createElement('p');
       cardsStatus.className = 'muted';
       const createForm = document.createElement('form');
@@ -525,7 +530,7 @@ if (profileMatch) {
         }
       });
       const cardsList = document.createElement('div');
-      cardsSection.append(cardsHeading, cardsStatus, createForm, createStatus, cardsList);
+      cardsSection.append(cardsHeading, cardsRule, cardsStatus, createForm, createStatus, cardsList);
       results.append(cardsSection);
 
       function renderRecordCard(card) {
@@ -880,6 +885,9 @@ a { color: #145fc0; }
 <body>
 <h1>今日复习</h1>
 <p><a href="/">返回记忆库</a></p>
+<p class="muted">固定间隔：选择“记住了”后，复习间隔依次为 1、3、7、14、30 天，之后每隔 30 天；
+选择“再看一次”会重置进度并安排在次日复习。新卡会在创建当天进入今日队列，
+暂停的卡片不会进入到期队列。</p>
 <p id="summary" class="muted">正在读取到期卡片…</p>
 <main id="queue"></main>
 <script>

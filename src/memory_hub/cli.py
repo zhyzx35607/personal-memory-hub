@@ -198,9 +198,18 @@ def build_parser() -> argparse.ArgumentParser:
     for command_parser in (context_commands.choices["list"], context_show, context_save, context_export):
         _add_common_options(command_parser)
 
-    cards = commands.add_parser("cards", help="查看复习卡和今日到期内容")
+    interval_help = (
+        "固定间隔规则：选择“记住了”后，复习间隔依次为 1、3、7、14、30 天，之后每隔 30 天；"
+        "选择“再看一次”会重置进度并安排在次日复习。新卡会在创建当天进入今日队列，"
+        "暂停的卡片不会进入到期队列。"
+    )
+    cards = commands.add_parser(
+        "cards", help="查看复习卡和今日到期内容", epilog=interval_help
+    )
     card_commands = cards.add_subparsers(dest="cards_command", required=True)
-    cards_today = card_commands.add_parser("today", help="查看今日到期的复习卡")
+    cards_today = card_commands.add_parser(
+        "today", help="查看今日到期的复习卡", epilog=interval_help
+    )
     cards_today.add_argument("--date", help="查看指定日期到期的卡片（YYYY-MM-DD，默认今天）")
     _add_common_options(cards_today)
 
