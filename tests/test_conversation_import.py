@@ -111,7 +111,7 @@ def test_chatgpt_branch_preview_apply_search_and_open_context(tmp_path: Path) ->
     opened = run_cli(database, "show", str(memory_id), "--json")
     assert opened.returncode == 0, opened.stderr
     content = json.loads(opened.stdout)["content"]
-    assert "Branch: assistant-alternative" in content
+    assert "所选分支：assistant-alternative" in content
     assert "[2025-03-01T08:05:00+00:00] assistant" in content
     assert "Choose the Rainmark sensor" in content
     assert "Choose the Fieldnote sensor" not in content

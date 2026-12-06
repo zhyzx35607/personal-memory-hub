@@ -692,7 +692,7 @@ class MemoryStore:
             ).fetchall()
             neighbors = [self._note(row, connection) for row in (*before, *after)]
         neighbors.sort(key=lambda item: (str(item["created_at"]), int(item["id"])))
-        return [self._search_card(item, query) for item in neighbors]
+        return [self._search_card(item, "") for item in neighbors]
 
     @staticmethod
     def _date_filter(value: str | date | None) -> str | None:

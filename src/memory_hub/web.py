@@ -147,9 +147,13 @@ function isConversation(record) {
 
 function messageLabel(message) {
   const role = message.role || message.speaker || '未知角色';
+  const roleLabels = {
+    user: '用户', assistant: '助手', system: '系统', developer: '开发者', tool: '工具',
+  };
+  const roleLabel = roleLabels[role] || role;
   const speaker = message.speaker && message.speaker !== role ? `（${message.speaker}）` : '';
   const timestamp = message.create_time || message.timestamp || '';
-  return timestamp ? `${role}${speaker} · ${timestamp}` : `${role}${speaker}`;
+  return timestamp ? `${roleLabel}${speaker} · ${timestamp}` : `${roleLabel}${speaker}`;
 }
 
 function appendTranscript(target, messages, terms = [], asPre = false) {
