@@ -81,9 +81,9 @@ def test_profile_browser_lookup_update_and_export(tmp_path: Path) -> None:
         with urlopen(base + "/") as response:
             page = response.read().decode("utf-8")
         assert "profileLink" in page
-        assert "Correct profile details" in page
-        assert "Also known as" in page
-        assert "Pinned fact" in page
+        assert "更正资料信息" in page
+        assert "别名" in page
+        assert "置顶记忆编号" in page
         with urlopen(base + "/profiles/person/Ada%20Chen") as response:
             assert "profileMatch" in response.read().decode("utf-8")
 

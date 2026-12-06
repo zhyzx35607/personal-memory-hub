@@ -269,6 +269,7 @@ class MemoryStore:
         project: str | None = None,
         record_type: str = "note",
         source_url: str | None = None,
+        created_at: str | None = None,
         source_conversation_id: str | None = None,
         source_conversation_branch: str | None = None,
         source_file: str | None = None,
@@ -296,13 +297,14 @@ class MemoryStore:
         source_file = source_file.strip() if source_file and source_file.strip() else None
         messages_json = json.dumps(list(conversation_messages or []), ensure_ascii=False)
         now = _timestamp()
+        created_at = created_at.strip() if created_at and created_at.strip() else now
         with self._connection() as connection:
             cursor = connection.execute(
                 """INSERT INTO notes(title, content, created_at, updated_at, people_json, project,
                        record_type, source_url, source_conversation_id, source_conversation_branch,
                        source_file, conversation_messages)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (title, content, now, now, json.dumps(selected_people, ensure_ascii=False), project,
+                (title, content, created_at, now, json.dumps(selected_people, ensure_ascii=False), project,
                  record_type, source_url, source_conversation_id, source_conversation_branch,
                  source_file, messages_json),
             )

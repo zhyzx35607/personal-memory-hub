@@ -79,7 +79,7 @@ def test_inbox_http_capture_review_and_promote(tmp_path: Path) -> None:
         result = _json_request(base + f"/api/inbox/{archived['id']}/archive", "POST", {})
         assert result["status"] == "archived"
         page = urlopen(base + "/inbox").read().decode("utf-8")
-        assert "Daily memory review" in page
+        assert "每日记忆复盘" in page
         assert 'name="source_url"' in page
     finally:
         server.shutdown()
