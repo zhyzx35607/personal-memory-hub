@@ -297,14 +297,27 @@ class MemoryStore:
         source_file = source_file.strip() if source_file and source_file.strip() else None
         messages_json = json.dumps(list(conversation_messages or []), ensure_ascii=False)
         now = _timestamp()
-        created_at = created_at.strip() if created_at and created_at.strip() else now
+        if created_at is None:
+            captured_at = now
+        else:
+            if not isinstance(created_at, str):
+                raise TypeError("created_at must be an ISO-8601 string")
+            created_at = created_at.strip()
+            if not created_at:
+                captured_at = now
+            else:
+                try:
+                    datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+                except ValueError as error:
+                    raise ValueError("created_at must be an ISO-8601 timestamp") from error
+                captured_at = created_at
         with self._connection() as connection:
             cursor = connection.execute(
                 """INSERT INTO notes(title, content, created_at, updated_at, people_json, project,
                        record_type, source_url, source_conversation_id, source_conversation_branch,
                        source_file, conversation_messages)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (title, content, created_at, now, json.dumps(selected_people, ensure_ascii=False), project,
+                (title, content, captured_at, now, json.dumps(selected_people, ensure_ascii=False), project,
                  record_type, source_url, source_conversation_id, source_conversation_branch,
                  source_file, messages_json),
             )

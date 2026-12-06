@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from memory_hub.context_packs import ContextPackStore
 from memory_hub.inbox import InboxStore
 from memory_hub.people import PeopleStore
+from memory_hub.review_cards import ReviewCardStore
 from memory_hub.store import MemoryStore
 
 _PAGE = r'''<!doctype html>
@@ -50,7 +51,7 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 </style>
 <body>
 <h1>个人记忆库</h1>
-<p><a href="/timeline">时间线</a> · <a href="/people">人物</a> · <a href="/inbox">收件箱</a></p>
+<p><a href="/review" id="review-link">今日复习</a> · <a href="/timeline">时间线</a> · <a href="/people">人物</a> · <a href="/inbox">收件箱</a></p>
 <p class="muted">搜索笔记与收件箱记录，并查看时间线和来源上下文。</p>
 <section class="pack-controls" aria-labelledby="packs-title">
   <h2 id="packs-title">上下文包</h2>
@@ -475,6 +476,143 @@ if (profileMatch) {
         article.append(heading, metadata, content);
       }
       results.append(article);
+
+      const cardsSection = document.createElement('section');
+      const cardsHeading = document.createElement('h3');
+      cardsHeading.textContent = '复习卡';
+      const cardsStatus = document.createElement('p');
+      cardsStatus.className = 'muted';
+      const createForm = document.createElement('form');
+      createForm.innerHTML = '<label>问题<input name="question" required placeholder="写下要回忆的问题"></label>' +
+        '<label>答案<textarea name="answer" required placeholder="记忆摘录会作为答案"></textarea></label>' +
+        '<div class="pack-actions"><button type="button" class="secondary" name="selection">填入所选内容</button>' +
+        '<button>创建复习卡</button></div>';
+      const createStatus = document.createElement('p');
+      createStatus.className = 'muted';
+      let selectedExcerpt = '';
+      createForm.elements.selection.addEventListener('mousedown', event => event.preventDefault());
+      createForm.elements.selection.addEventListener('click', () => {
+        const selected = String(window.getSelection() || '').trim();
+        if (selected) {
+          selectedExcerpt = selected;
+          createForm.elements.answer.value = selected;
+          createStatus.textContent = '已将所选内容填入答案。';
+        } else {
+          selectedExcerpt = '';
+          createStatus.textContent = '请先选中记忆正文中的一段内容。';
+        }
+      });
+      createForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        const answer = createForm.elements.answer.value.trim();
+        try {
+          const response = await fetch('/api/review-cards', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              note_id: record.id, excerpt: selectedExcerpt || answer,
+              question: createForm.elements.question.value,
+              answer,
+            }),
+          });
+          const result = await response.json();
+          if (!response.ok) throw Error(result.error || '无法创建复习卡');
+          createForm.reset();
+          selectedExcerpt = '';
+          createStatus.textContent = '复习卡已创建，来源已关联到这条记忆。';
+          await loadRecordCards();
+        } catch (error) {
+          createStatus.textContent = error.message;
+        }
+      });
+      const cardsList = document.createElement('div');
+      cardsSection.append(cardsHeading, cardsStatus, createForm, createStatus, cardsList);
+      results.append(cardsSection);
+
+      function renderRecordCard(card) {
+        const item = document.createElement('article');
+        const source = document.createElement('a');
+        source.href = `/records/${card.note_id}`;
+        source.textContent = '打开来源记忆';
+        const excerpt = document.createElement('p');
+        excerpt.className = 'muted';
+        excerpt.textContent = `摘录：${card.excerpt} · 下次复习：${card.due_on}`;
+        const editForm = document.createElement('form');
+        editForm.innerHTML = '<label>问题<input name="question" required></label>' +
+          '<label>答案<textarea name="answer" required></textarea></label>' +
+          '<button>保存修改</button>';
+        editForm.elements.question.value = card.question;
+        editForm.elements.answer.value = card.answer;
+        editForm.addEventListener('submit', async event => {
+          event.preventDefault();
+          try {
+            const response = await fetch(`/api/review-cards/${card.id}`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ question: editForm.elements.question.value, answer: editForm.elements.answer.value }),
+            });
+            const value = await response.json();
+            if (!response.ok) throw Error(value.error || '无法保存复习卡');
+            createStatus.textContent = '复习卡已更新。';
+            await loadRecordCards();
+          } catch (error) { createStatus.textContent = error.message; }
+        });
+        const actions = document.createElement('div');
+        actions.className = 'pack-actions';
+        const pause = document.createElement('button');
+        pause.type = 'button';
+        pause.className = 'secondary';
+        pause.textContent = card.paused ? '恢复复习' : '暂停复习';
+        pause.addEventListener('click', async () => {
+          try {
+            await cardRequest(`/api/review-cards/${card.id}/pause`, { paused: !card.paused });
+            await loadRecordCards();
+          } catch (error) {
+            createStatus.textContent = error.message;
+          }
+        });
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'secondary';
+        remove.textContent = '删除卡片';
+        remove.addEventListener('click', async () => {
+          if (!confirm('删除这张复习卡？')) return;
+          try {
+            const response = await fetch(`/api/review-cards/${card.id}`, { method: 'DELETE' });
+            const value = await response.json();
+            if (!response.ok) throw Error(value.error || '无法删除复习卡');
+            await loadRecordCards();
+          } catch (error) { createStatus.textContent = error.message; }
+        });
+        actions.append(pause, remove);
+        item.append(source, excerpt, editForm, actions);
+        return item;
+      }
+
+      async function cardRequest(path, payload) {
+        try {
+          const response = await fetch(path, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          const value = await response.json();
+          if (!response.ok) throw Error(value.error || '复习卡操作失败');
+          return value;
+        } catch (error) {
+          createStatus.textContent = error.message;
+          throw error;
+        }
+      }
+
+      async function loadRecordCards() {
+        try {
+          const response = await fetch(`/api/review-cards?note_id=${record.id}`);
+          const cards = await response.json();
+          if (!response.ok) throw Error(cards.error || '无法读取复习卡');
+          cardsList.replaceChildren(...cards.map(renderRecordCard));
+          cardsStatus.textContent = cards.length ? `已创建 ${cards.length} 张卡片` : '尚无复习卡';
+        } catch (error) { cardsStatus.textContent = error.message; }
+      }
+
+      loadRecordCards();
       if (conversation) {
         const back = document.createElement('a');
         back.href = '/';
@@ -712,6 +850,117 @@ document.querySelector('#pack-download').addEventListener('click', () => {
   link.click(); URL.revokeObjectURL(link.href);
 });
 refreshPacks();
+fetch('/api/review-cards/today').then(response => {
+  if (!response.ok) return null;
+  return response.json();
+}).then(value => {
+  if (!value) return;
+  const link = document.querySelector('#review-link');
+  if (link) link.textContent = `今日复习（${value.due_count}）`;
+}).catch(() => {});
+</script>
+</body>
+</html>'''
+
+_REVIEW_PAGE = r'''<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>今日复习 · 个人记忆库</title>
+<style>
+body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 760px; margin: 2rem auto; padding: 0 1rem; }
+article { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+button { padding: .6rem .85rem; background: #145fc0; color: white; border: 0; border-radius: 5px; cursor: pointer; }
+button.secondary { background: #526171; }
+.actions { display: flex; gap: .6rem; flex-wrap: wrap; margin: 1rem 0; }
+.muted { color: #65717e; font-size: .9rem; }
+.answer { border-left: 3px solid #9eb6d0; padding: .5rem .75rem; white-space: pre-wrap; }
+a { color: #145fc0; }
+</style>
+<body>
+<h1>今日复习</h1>
+<p><a href="/">返回记忆库</a></p>
+<p id="summary" class="muted">正在读取到期卡片…</p>
+<main id="queue"></main>
+<script>
+const summary = document.querySelector('#summary');
+const queue = document.querySelector('#queue');
+
+async function request(path, options = {}) {
+  const response = await fetch(path, options);
+  const value = await response.json();
+  if (!response.ok) throw Error(value.error || '复习请求失败');
+  return value;
+}
+
+function renderCard(card) {
+  const article = document.createElement('article');
+  const source = document.createElement('a');
+  source.href = `/records/${card.note_id}`;
+  source.textContent = `打开来源记忆 #${card.note_id}${card.title ? ` · ${card.title}` : ''}`;
+  const question = document.createElement('h2');
+  question.textContent = card.question;
+  const answer = document.createElement('div');
+  answer.className = 'answer';
+  answer.hidden = true;
+  answer.textContent = card.answer;
+  const reveal = document.createElement('button');
+  reveal.type = 'button';
+  reveal.textContent = '翻面查看答案';
+  reveal.addEventListener('click', () => {
+    answer.hidden = false;
+    reveal.disabled = true;
+  });
+  const actions = document.createElement('div');
+  actions.className = 'actions';
+  for (const [label, remembered, style] of [['记住了', true, ''], ['再看一次', false, 'secondary']]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = style;
+    button.textContent = label;
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      try {
+        const result = await request(`/api/review-cards/${card.id}/answer`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ remembered }),
+        });
+        article.replaceChildren(source, question);
+        const next = document.createElement('p');
+        next.className = 'muted';
+        next.textContent = `${label}。下次出现：${result.card.due_on}`;
+        article.append(next);
+        await loadQueue();
+      } catch (error) {
+        summary.textContent = error.message;
+        button.disabled = false;
+      }
+    });
+    actions.append(button);
+  }
+  article.append(source, question, reveal, answer, actions);
+  return article;
+}
+
+async function loadQueue() {
+  try {
+    const result = await request('/api/review-cards/today');
+    summary.textContent = result.due_count
+      ? `待复习 ${result.due_count} 张卡片${result.next_due_on ? ` · 后续日期：${result.next_due_on}` : ''}`
+      : `今天没有到期卡片${result.next_due_on ? ` · 下次复习：${result.next_due_on}` : ''}`;
+    queue.replaceChildren();
+    if (!result.cards.length) {
+      const empty = document.createElement('p');
+      empty.textContent = '到期卡片已全部完成。';
+      queue.append(empty);
+    }
+    for (const card of result.cards) queue.append(renderCard(card));
+  } catch (error) {
+    summary.textContent = error.message;
+  }
+}
+
+loadQueue();
 </script>
 </body>
 </html>'''
@@ -1372,6 +1621,7 @@ def create_handler(
     packs = ContextPackStore(store.db_path)
     inbox_store = inbox or InboxStore(store.db_path)
     people_data = people_store or PeopleStore(store.db_path)
+    review_cards = ReviewCardStore(memory_store=store)
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status: int, body: str, content_type: str) -> None:
@@ -1403,6 +1653,9 @@ def create_handler(
                 return
             if parsed.path == "/inbox":
                 self._send(200, _INBOX_PAGE, "text/html; charset=utf-8")
+                return
+            if parsed.path == "/review":
+                self._send(200, _REVIEW_PAGE, "text/html; charset=utf-8")
                 return
             if parsed.path == "/people" or (
                 parsed.path.startswith("/people/")
@@ -1451,6 +1704,35 @@ def create_handler(
                 item = inbox_store.get(item_id)
                 self._json(200 if item is not None else 404, item or {"error": "Inbox item not found"})
                 return
+            if parsed.path == "/api/review-cards/today":
+                try:
+                    self._json(200, {
+                        "cards": review_cards.due(),
+                        "due_count": review_cards.count_due(),
+                        "next_due_on": review_cards.next_due_on(),
+                    })
+                except (ValueError, TypeError) as error:
+                    self._json(400, {"error": str(error)})
+                return
+            if parsed.path == "/api/review-cards":
+                values = parse_qs(parsed.query)
+                note_id = values.get("note_id", [None])[0]
+                if note_id is None:
+                    self._json(400, {"error": "note_id is required"})
+                    return
+                try:
+                    cards = review_cards.for_note(int(note_id))
+                    self._json(200, cards)
+                except (ValueError, TypeError) as error:
+                    self._json(400, {"error": str(error)})
+                return
+            if parsed.path.startswith("/api/review-cards/"):
+                card_id = parsed.path.removeprefix("/api/review-cards/")
+                if card_id.isdigit():
+                    card = review_cards.get(int(card_id))
+                    self._json(200 if card is not None else 404,
+                               card if card is not None else {"error": "找不到复习卡"})
+                    return
             if (parsed.path == "/" or (parsed.path.startswith("/records/") and parsed.path[9:].isdigit())
                     or parsed.path.startswith("/profiles/")):
                 self._send(200, _PAGE, "text/html; charset=utf-8")
@@ -1547,6 +1829,53 @@ def create_handler(
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/api/review-cards" or parsed.path.startswith("/api/review-cards/"):
+                try:
+                    payload = self._body_json()
+                    if parsed.path == "/api/review-cards":
+                        note_id = payload.get("note_id")
+                        if not isinstance(note_id, int) or isinstance(note_id, bool):
+                            raise ValueError("note_id 必须是整数")
+                        card = review_cards.create(
+                            note_id,
+                            payload.get("excerpt"),
+                            payload.get("question"),
+                            payload.get("answer"),
+                        )
+                        self._json(201, {"card": card})
+                        return
+
+                    parts = parsed.path.strip("/").split("/")
+                    if len(parts) not in {3, 4} or not parts[2].isdigit():
+                        self._json(404, {"error": "找不到复习卡"})
+                        return
+                    card_id = int(parts[2])
+                    if len(parts) == 4 and parts[3] == "answer":
+                        remembered = payload.get("remembered")
+                        if not isinstance(remembered, bool):
+                            raise ValueError("remembered 必须是布尔值")
+                        card = review_cards.answer(card_id, remembered)
+                    elif len(parts) == 4 and parts[3] == "pause":
+                        paused = payload.get("paused")
+                        if not isinstance(paused, bool):
+                            raise ValueError("paused 必须是布尔值")
+                        card = review_cards.set_paused(card_id, paused)
+                    elif len(parts) == 3:
+                        card = review_cards.update(
+                            card_id,
+                            question=payload.get("question"),
+                            answer=payload.get("answer"),
+                            excerpt=payload.get("excerpt"),
+                        )
+                    else:
+                        self._json(404, {"error": "找不到复习卡"})
+                        return
+                    self._json(200, {"card": card})
+                except LookupError as error:
+                    self._json(404, {"error": str(error)})
+                except (ValueError, TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "无效的复习卡请求"})
+                return
             if parsed.path in {"/api/capture-url/preview", "/api/capture-url"}:
                 try:
                     from memory_hub.web_capture import capture_url, save_page
@@ -1786,6 +2115,17 @@ def create_handler(
                 self._json(200, pack)
             except (ValueError, TypeError, KeyError, sqlite3.Error, json.JSONDecodeError) as error:
                 self._json(400, {"error": str(error)})
+
+        def do_DELETE(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            prefix = "/api/review-cards/"
+            card_id = parsed.path.removeprefix(prefix)
+            if parsed.path.startswith(prefix) and card_id.isdigit():
+                deleted = review_cards.delete(int(card_id))
+                self._json(200 if deleted else 404,
+                           {"deleted": deleted} if deleted else {"error": "找不到复习卡"})
+                return
+            self._json(404, {"error": "Not found"})
 
         def log_message(self, format: str, *args: object) -> None:
             return

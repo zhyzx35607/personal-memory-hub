@@ -198,6 +198,12 @@ def build_parser() -> argparse.ArgumentParser:
     for command_parser in (context_commands.choices["list"], context_show, context_save, context_export):
         _add_common_options(command_parser)
 
+    cards = commands.add_parser("cards", help="查看复习卡和今日到期内容")
+    card_commands = cards.add_subparsers(dest="cards_command", required=True)
+    cards_today = card_commands.add_parser("today", help="查看今日到期的复习卡")
+    cards_today.add_argument("--date", help="查看指定日期到期的卡片（YYYY-MM-DD，默认今天）")
+    _add_common_options(cards_today)
+
     mcp = commands.add_parser("mcp", help="通过 MCP 标准输入/输出提供记忆工具")
     mcp.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite 数据库路径")
 
@@ -899,6 +905,38 @@ def _run_context_pack(args: argparse.Namespace, db_path: str | Path, parser: arg
         return 2
 
 
+def _run_review_cards_today(args: argparse.Namespace, db_path: str | Path) -> int:
+    from datetime import date
+
+    from memory_hub.review_cards import ReviewCardStore
+
+    try:
+        today = date.fromisoformat(args.date) if args.date else date.today()
+        cards = ReviewCardStore(db_path)
+        due = cards.due(today)
+        next_due_on = cards.next_due_on(today)
+        result = {"date": today.isoformat(), "due_count": len(due),
+                  "next_due_on": next_due_on, "cards": due}
+        if args.json_output:
+            _print_json(result)
+        elif not due:
+            print(f"{today.isoformat()} 没有到期复习卡。")
+            print(f"待复习数量：0；下次复习日期：{next_due_on or '暂无'}")
+        else:
+            print(f"{today.isoformat()} 今日待复习 {len(due)} 张")
+            for card in due:
+                title = card.get("title") or "无标题"
+                print(f"\n卡片 #{card['id']} · 来源记忆 #{card['note_id']}《{title}》")
+                print(f"问题：{card['question']}")
+                print(f"到期日期：{card['due_on']}")
+                print(f"来源：/records/{card['note_id']}")
+            print(f"\n下次复习日期：{next_due_on or '暂无'}")
+        return 0
+    except (OSError, sqlite3.Error, ValueError) as error:
+        print(f"错误：{error}", file=sys.stderr)
+        return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments and arguments[0] == "people":
@@ -990,6 +1028,8 @@ def main(argv: list[str] | None = None) -> int:
             profiles.close()
     if args.command in {"context-pack", "context-packs"}:
         return _run_context_pack(args, db_path, parser)
+    if args.command == "cards":
+        return _run_review_cards_today(args, db_path)
     if args.command == "mcp":
         try:
             from memory_hub.mcp_server import run_server

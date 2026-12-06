@@ -84,6 +84,8 @@ def test_profile_browser_lookup_update_and_export(tmp_path: Path) -> None:
         assert "更正资料信息" in page
         assert "别名" in page
         assert "置顶记忆编号" in page
+        assert "别名，使用逗号分隔" in page
+        assert "已置顶" in page
         with urlopen(base + "/profiles/person/Ada%20Chen") as response:
             assert "profileMatch" in response.read().decode("utf-8")
 
