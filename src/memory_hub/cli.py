@@ -14,173 +14,197 @@ from memory_hub.projects.cli import add_project_parser, run_project
 from memory_hub.store import MemoryStore, default_db_path
 
 
+class _ChineseArgumentParser(argparse.ArgumentParser):
+    """Keep argparse's built-in help action in the same language as command help."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for action in self._actions:
+            if action.option_strings == ["-h", "--help"]:
+                action.help = "显示此帮助信息并退出"
+
+
 def _add_common_options(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite database path")
+    parser.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite 数据库路径")
     parser.add_argument("--json", dest="json_output", action="store_true", default=argparse.SUPPRESS,
-                        help="print results as JSON")
+                        help="以 JSON 格式输出结果")
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="memory-hub", description="Capture and search local personal memories")
-    parser.add_argument("--db", dest="db_path", default=None, help="SQLite database path")
+    parser = _ChineseArgumentParser(prog="memory-hub", description="在本地记录和搜索个人记忆")
+    parser.add_argument("--db", dest="db_path", default=None, help="SQLite 数据库路径")
     parser.add_argument("--json", dest="json_output", action="store_true", default=False,
-                        help="print results as JSON")
+                        help="以 JSON 格式输出结果")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    add = commands.add_parser("add", help="save a note")
-    add.add_argument("content", help="note text")
-    add.add_argument("--title", help="optional note title")
-    add.add_argument("--tag", "-t", action="append", default=[], help="tag to apply, repeatable")
-    add.add_argument("--person", action="append", default=[], help="link a person, repeatable")
-    add.add_argument("--project", help="link a project")
-    add.add_argument("--inbox", action="store_true", help="save as an inbox item")
-    add.add_argument("--source-url", help="original source URL")
+    add = commands.add_parser("add", help="保存一条记忆")
+    add.add_argument("content", help="记忆正文")
+    add.add_argument("--title", help="可选标题")
+    add.add_argument("--tag", "-t", action="append", default=[], help="添加标签，可重复指定")
+    add.add_argument("--person", action="append", default=[], help="关联人物，可重复指定")
+    add.add_argument("--project", help="关联项目")
+    add.add_argument("--inbox", action="store_true", help="保存为待整理事项")
+    add.add_argument("--source-url", help="来源网址")
     _add_common_options(add)
 
-    capture = commands.add_parser("capture", help="quickly save an idea to the inbox")
-    capture.add_argument("content", nargs="?", help="text or URL to capture; reads stdin when omitted or '-' ")
-    capture.add_argument("--tag", "-t", action="append", default=[], help="tag to apply, repeatable")
-    capture.add_argument("--source", help="where the capture came from, such as Slack or a meeting")
-    capture.add_argument("--source-url", help="original URL for the capture")
+    capture = commands.add_parser("capture", help="快速记录想法到收件箱")
+    capture.add_argument("content", nargs="?", help="要记录的文本或网址；省略或使用 - 时从标准输入读取")
+    capture.add_argument("--tag", "-t", action="append", default=[], help="添加标签，可重复指定")
+    capture.add_argument("--source", help="记录来源，例如 Slack 或会议")
+    capture.add_argument("--source-url", help="来源网址")
     _add_common_options(capture)
 
-    review = commands.add_parser("review", help="review unprocessed inbox items")
-    review.add_argument("--date", default="today", help="capture date to review (default: today)")
-    review.add_argument("--limit", type=int, default=100, help="maximum items to show (default: 100)")
+    review = commands.add_parser("review", help="整理尚未处理的收件箱事项")
+    review.add_argument("--date", default="today", help="要整理的记录日期（默认：today）")
+    review.add_argument("--limit", type=int, default=100, help="最多显示数量（默认：100）")
     actions = review.add_mutually_exclusive_group()
-    actions.add_argument("--promote", metavar="ID", help="promote an inbox item to a searchable memory")
-    actions.add_argument("--archive", metavar="ID", help="archive an inbox item")
-    actions.add_argument("--edit", nargs=2, metavar=("ID", "TEXT"), help="replace an inbox item's text")
+    actions.add_argument("--promote", metavar="ID", help="将收件箱事项提升为可搜索记忆")
+    actions.add_argument("--archive", metavar="ID", help="归档收件箱事项")
+    actions.add_argument("--edit", nargs=2, metavar=("ID", "TEXT"), help="替换事项正文")
     actions.add_argument("--tag", nargs="+", metavar="ID/TAG",
-                         help="replace tags: provide an item ID followed by one or more tags")
+                         help="替换标签：先提供事项编号，再提供一个或多个标签")
     _add_common_options(review)
 
-    search = commands.add_parser("search", help="search memories and show their source context")
-    search.add_argument("query", nargs="?", default="", help="natural-language phrase or keywords to find")
-    search.add_argument("--tag", "-t", action="append", default=[], help="require this tag, repeatable")
-    search.add_argument("--person", help="filter by linked person")
-    search.add_argument("--project", help="filter by linked project")
+    search = commands.add_parser("search", help="搜索记忆并查看来源上下文")
+    search.add_argument("query", nargs="?", default="", help="要查找的短语或关键词")
+    search.add_argument("--tag", "-t", action="append", default=[], help="按标签筛选，可重复指定")
+    search.add_argument("--person", help="按关联人物筛选")
+    search.add_argument("--project", help="按关联项目筛选")
     search.add_argument("--after", "--from", "--date-from", dest="after",
-                        help="include memories on or after YYYY-MM-DD")
+                        help="包含此日期及之后的记忆（YYYY-MM-DD）")
     search.add_argument("--before", "--to", "--date-to", dest="before",
-                        help="include memories on or before YYYY-MM-DD")
+                        help="包含此日期及之前的记忆（YYYY-MM-DD）")
     search.add_argument("--timeline", action="store_true",
-                        help="group results by date and include neighboring events")
-    search.add_argument("--limit", type=int, default=20, help="maximum results (default: 20)")
+                        help="按日期分组结果并显示相邻事件")
+    search.add_argument("--limit", type=int, default=20, help="最多返回数量（默认：20）")
     _add_common_options(search)
 
-    timeline = commands.add_parser("timeline", help="browse memories by capture or occurrence date")
-    timeline.add_argument("query", nargs="?", default="", help="text to find in memories")
-    timeline.add_argument("--tag", "-t", action="append", default=[], help="require this tag, repeatable")
-    timeline.add_argument("--after", "--from", dest="after", help="include dates on or after YYYY-MM-DD")
-    timeline.add_argument("--before", "--to", dest="before", help="include dates on or before YYYY-MM-DD")
+    timeline = commands.add_parser("timeline", help="按记录日期或事件日期浏览记忆")
+    timeline.add_argument("query", nargs="?", default="", help="要查找的记忆文本")
+    timeline.add_argument("--tag", "-t", action="append", default=[], help="按标签筛选，可重复指定")
+    timeline.add_argument("--after", "--from", dest="after", help="包含此日期及之后的记录（YYYY-MM-DD）")
+    timeline.add_argument("--before", "--to", dest="before", help="包含此日期及之前的记录（YYYY-MM-DD）")
     timeline.add_argument("--basis", choices=("capture", "occurrence"), default="capture",
-                          help="group and filter by capture or occurrence date (default: capture)")
+                          help="按记录日期或事件日期分组筛选（默认：capture）")
     timeline.add_argument("--format", choices=("text", "markdown", "json"), default="text",
-                          help="output format (default: text)")
-    timeline.add_argument("--out", type=Path, help="write Markdown to this file")
+                          help="输出格式（默认：text）")
+    timeline.add_argument("--out", type=Path, help="将 Markdown 写入此文件")
     _add_common_options(timeline)
 
-    show = commands.add_parser("show", help="show a note by ID")
-    show.add_argument("id", help="note ID")
+    show = commands.add_parser("show", help="按编号查看记忆")
+    show.add_argument("id", help="记忆编号")
     _add_common_options(show)
 
-    profile = commands.add_parser("profile", help="show or export a person or project profile")
-    profile.add_argument("--name", required=True, help="person or project name")
-    profile.add_argument("--kind", choices=("person", "project"), help="limit lookup to this profile type")
-    profile.add_argument("--export", type=Path, help="write the profile to this file")
+    profile = commands.add_parser("profile", help="查看或导出人物/项目档案")
+    profile.add_argument("--name", required=True, help="人物或项目名称")
+    profile.add_argument("--kind", choices=("person", "project"), help="限制档案类型")
+    profile.add_argument("--export", type=Path, help="将档案写入此文件")
     profile.add_argument("--format", choices=("markdown", "json"), default="markdown",
-                         help="profile output format (default: markdown)")
-    profile.add_argument("--alias", action="append", help="add or replace profile aliases, repeatable")
-    profile.add_argument("--clear-aliases", action="store_true", help="remove all saved aliases")
-    profile.add_argument("--pin", type=int, action="append", help="pin a linked memory ID, repeatable")
-    profile.add_argument("--clear-pinned", action="store_true", help="remove all pinned memories")
-    profile.add_argument("--hide", type=int, action="append", help="hide a linked memory ID, repeatable")
-    profile.add_argument("--clear-hidden", action="store_true", help="show all hidden memories again")
+                         help="档案输出格式（默认：markdown）")
+    profile.add_argument("--alias", action="append", help="添加或替换档案别名，可重复指定")
+    profile.add_argument("--clear-aliases", action="store_true", help="清除所有已保存别名")
+    profile.add_argument("--pin", type=int, action="append", help="固定关联记忆编号，可重复指定")
+    profile.add_argument("--clear-pinned", action="store_true", help="取消固定所有记忆")
+    profile.add_argument("--hide", type=int, action="append", help="隐藏关联记忆编号，可重复指定")
+    profile.add_argument("--clear-hidden", action="store_true", help="重新显示所有已隐藏记忆")
     profile.add_argument("--correct", action="append", metavar="FIELD=VALUE",
-                         help="correct name or summary with FIELD=VALUE (empty values clear), repeatable")
+                         help="更正名称或摘要，格式为 FIELD=VALUE；空值表示清除，可重复指定")
     _add_common_options(profile)
 
-    edit = commands.add_parser("edit", help="edit a note by ID")
-    edit.add_argument("id", help="note ID")
-    edit.add_argument("content", nargs="?", help="replacement note text")
-    edit.add_argument("--text", "--content", dest="text", help="replacement note text")
-    edit.add_argument("--title", help="replacement title")
-    edit.add_argument("--clear-title", action="store_true", help="remove the title")
+    edit = commands.add_parser("edit", help="按编号修改记忆")
+    edit.add_argument("id", help="记忆编号")
+    edit.add_argument("content", nargs="?", help="替换后的记忆正文")
+    edit.add_argument("--text", "--content", dest="text", help="替换后的记忆正文")
+    edit.add_argument("--title", help="替换后的标题")
+    edit.add_argument("--clear-title", action="store_true", help="清除标题")
     occurrence_date = edit.add_mutually_exclusive_group()
-    occurrence_date.add_argument("--occurrence-date", help="date the event happened (YYYY-MM-DD)")
+    occurrence_date.add_argument("--occurrence-date", help="事件发生日期（YYYY-MM-DD）")
     occurrence_date.add_argument("--clear-occurrence-date", action="store_true",
-                                 help="remove the saved occurrence date")
+                                 help="清除已保存的事件日期")
     edit.add_argument("--tag", "-t", action="append", default=None,
-                      help="replace tags with these tags, repeatable")
-    edit.add_argument("--clear-tags", action="store_true", help="remove all tags")
+                      help="替换标签，可重复指定")
+    edit.add_argument("--clear-tags", action="store_true", help="清除所有标签")
     _add_common_options(edit)
 
-    delete = commands.add_parser("delete", help="delete a note by ID")
-    delete.add_argument("id", help="note ID")
+    delete = commands.add_parser("delete", help="按编号删除记忆")
+    delete.add_argument("id", help="记忆编号")
     _add_common_options(delete)
 
-    markdown_import = commands.add_parser("import-markdown", aliases=["import"], help="import Markdown file(s)")
-    markdown_import.add_argument("path", help="Markdown file or directory")
-    markdown_import.add_argument("--tag", "-t", action="append", default=[], help="tag to add to every imported note")
+    markdown_import = commands.add_parser("import-markdown", aliases=["import"], help="导入 Markdown 文件")
+    markdown_import.add_argument("path", help="Markdown 文件或目录")
+    markdown_import.add_argument("--tag", "-t", action="append", default=[], help="为每条导入记忆添加标签")
     _add_common_options(markdown_import)
 
     chat_import = commands.add_parser(
-        "import-chat", help="preview or import exported conversations"
+        "import-chat", help="预览或导入导出的对话"
     )
     chat_actions = chat_import.add_subparsers(dest="import_chat_action", required=True)
-    chat_preview = chat_actions.add_parser("preview", help="list conversations in an export")
+    chat_preview = chat_actions.add_parser("preview", help="列出导出文件中的会话")
     chat_preview.add_argument(
-        "file", help="JSONL conversations or ChatGPT conversations.json export"
+        "file", help="JSONL 会话文件或 ChatGPT conversations.json 导出文件"
     )
     _add_common_options(chat_preview)
     chat_apply = chat_actions.add_parser(
-        "apply", help="save selected conversations as searchable memories"
+        "apply", help="将选定会话保存为可搜索记忆"
     )
-    chat_apply.add_argument("file", help="JSONL conversations or ChatGPT conversations.json export")
+    chat_apply.add_argument("file", help="JSONL 会话文件或 ChatGPT conversations.json 导出文件")
     chat_apply.add_argument("--conversation", action="append", required=True, dest="conversations",
-                            help="conversation ID to save, repeat for multiple conversations")
+                            help="要保存的会话编号，可重复指定多个会话")
     chat_apply.add_argument("--branch", action="append", default=[],
-                            help="select a path as CONVERSATION_ID=BRANCH_ID, repeatable")
+                            help="选择对话路径，格式为 会话编号=分支编号，可重复指定")
     _add_common_options(chat_apply)
 
-    commands.add_parser("demo", help="run a guided example in a temporary database")
+    chatgpt = commands.add_parser(
+        "import-chatgpt", help="导入 ChatGPT 导出的对话并建立可搜索上下文"
+    )
+    chatgpt.add_argument("file", help="ChatGPT 导出的 conversations.json 文件")
+    chatgpt_actions = chatgpt.add_mutually_exclusive_group()
+    chatgpt_actions.add_argument("--preview", action="store_true", help="只预览会话数量和内容，不写入记忆库")
+    chatgpt_actions.add_argument("--apply", action="store_true", help="执行导入；默认行为，可用于明确指定")
+    chatgpt.add_argument("--skip-existing", action="store_true", help="跳过来源会话标识已导入的会话")
+    chatgpt.add_argument("--conversation", action="append", default=[], dest="conversations",
+                         help="只导入此会话 ID，可重复指定；默认导入全部会话")
+    chatgpt.add_argument("--branch", action="append", default=[],
+                         help="选择会话分支，格式为 会话ID=分支ID，可重复指定")
+    _add_common_options(chatgpt)
 
-    people = commands.add_parser("people", help="manage people notes and follow-ups")
+    commands.add_parser("demo", help="在临时数据库中运行交互示例")
+
+    people = commands.add_parser("people", help="管理人物笔记和后续事项")
     people.add_argument("people_args", nargs=argparse.REMAINDER)
 
     add_project_parser(commands)
 
     context_packs = commands.add_parser(
-        "context-pack", aliases=["context-packs"], help="build and export saved AI context packs"
+        "context-pack", aliases=["context-packs"], help="创建和导出已保存的 AI 上下文包"
     )
     context_commands = context_packs.add_subparsers(dest="context_command", required=True)
-    context_commands.add_parser("list", help="list saved context packs")
-    context_show = context_commands.add_parser("show", help="show a saved context pack")
-    context_show.add_argument("pack", help="pack ID or name")
-    context_save = context_commands.add_parser("save", help="create or update a context pack")
-    context_save.add_argument("name", help="saved pack name")
-    context_save.add_argument("--id", dest="pack_id", type=int, help="update this saved pack")
+    context_commands.add_parser("list", help="列出已保存的上下文包")
+    context_show = context_commands.add_parser("show", help="查看已保存的上下文包")
+    context_show.add_argument("pack", help="上下文包编号或名称")
+    context_save = context_commands.add_parser("save", help="创建或更新上下文包")
+    context_save.add_argument("name", help="上下文包名称")
+    context_save.add_argument("--id", dest="pack_id", type=int, help="要更新的上下文包编号")
     context_save.add_argument("--memory-id", type=int, action="append", dest="memory_ids",
-                              help="include a memory in this position; repeat to set order")
-    context_save.add_argument("--background", help="edit the project background section")
-    context_save.add_argument("--decisions", help="edit the decisions section")
-    context_save.add_argument("--constraints", help="edit the constraints section")
-    context_save.add_argument("--open-questions", help="edit the open questions section")
-    context_save.add_argument("--word-target", type=int, help="target output length in words")
-    context_export = context_commands.add_parser("export", help="write a saved pack as Markdown")
-    context_export.add_argument("pack", help="pack ID or name")
-    context_export.add_argument("--out", required=True, help="Markdown output path")
+                              help="按此顺序加入记忆；重复指定可设置顺序")
+    context_save.add_argument("--background", help="编辑项目背景部分")
+    context_save.add_argument("--decisions", help="编辑决策部分")
+    context_save.add_argument("--constraints", help="编辑约束部分")
+    context_save.add_argument("--open-questions", help="编辑待解答问题部分")
+    context_save.add_argument("--word-target", type=int, help="目标字数")
+    context_export = context_commands.add_parser("export", help="将已保存的上下文包导出为 Markdown")
+    context_export.add_argument("pack", help="上下文包编号或名称")
+    context_export.add_argument("--out", required=True, help="Markdown 输出路径")
     for command_parser in (context_commands.choices["list"], context_show, context_save, context_export):
         _add_common_options(command_parser)
 
-    mcp = commands.add_parser("mcp", help="serve the memory tools over MCP stdio")
-    mcp.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite database path")
+    mcp = commands.add_parser("mcp", help="通过 MCP 标准输入/输出提供记忆工具")
+    mcp.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite 数据库路径")
 
-    serve = commands.add_parser("serve", help="open the browser search and API")
-    serve.add_argument("--host", default="127.0.0.1", help="interface to bind (default: 127.0.0.1)")
-    serve.add_argument("--port", type=int, default=8000, help="port to bind (default: 8000)")
-    serve.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite database path")
+    serve = commands.add_parser("serve", help="启动浏览器搜索页面和 API")
+    serve.add_argument("--host", default="127.0.0.1", help="监听地址（默认：127.0.0.1）")
+    serve.add_argument("--port", type=int, default=8000, help="监听端口（默认：8000）")
+    serve.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite 数据库路径")
     return parser
 
 
@@ -197,17 +221,18 @@ def _format_note(note: dict[str, object]) -> str:
         pass
     lines = [f"#{note['id']}  {created}"]
     if note["title"]:
-        lines.append(f"Title: {note['title']}")
-    lines.append(f"Tags: {', '.join(tags) if tags else 'none'}")
+        lines.append(f"标题：{note['title']}")
+    lines.append(f"标签：{'、'.join(tags) if tags else '无'}")
     if note.get("record_type") and note["record_type"] != "note":
-        lines.append(f"Type: {note['record_type']}")
+        record_type = "对话" if note["record_type"] == "conversation" else note["record_type"]
+        lines.append(f"类型：{record_type}")
     if note.get("people"):
-        lines.append(f"People: {', '.join(str(person) for person in note['people'])}")
+        lines.append(f"人物：{'、'.join(str(person) for person in note['people'])}")
     projects = note.get("projects") or ([note["project"]] if note.get("project") else [])
     if projects:
-        lines.append(f"Projects: {', '.join(str(project) for project in projects)}")
+        lines.append(f"项目：{'、'.join(str(project) for project in projects)}")
     if note.get("source_url"):
-        lines.append(f"Original source: {note['source_url']}")
+        lines.append(f"原始来源：{note['source_url']}")
     lines.append("")
     lines.append(str(note["content"]))
     return "\n".join(lines)
@@ -233,25 +258,25 @@ def _format_search_card(card: dict[str, object]) -> str:
     details: list[str] = []
     matched_terms = card.get("matched_terms")
     if matched_terms:
-        details.append(f"Matched: {', '.join(str(term) for term in matched_terms)}")
+        details.append(f"命中词：{'、'.join(str(term) for term in matched_terms)}")
     source_action = card.get("source_action")
     if source_action:
         if isinstance(source_action, dict):
-            label = source_action.get("label", "Open source record")
+            label = source_action.get("label", "打开来源记录")
             href = source_action.get("href")
-            details.append(f"Source: {label}" + (f" ({href})" if href else ""))
+            details.append(f"来源：{label}" + (f"（{href}）" if href else ""))
         else:
-            details.append(f"Source: {source_action}")
+            details.append(f"来源：{source_action}")
     snippet = card.get("snippet")
     if snippet and snippet != card.get("content"):
-        details.append(f"Match: {snippet}")
+        details.append(f"命中内容：{snippet}")
     neighbors = card.get("neighbors")
     if neighbors:
         nearby = []
         for event in neighbors:
             label = event.get("title") or f"Memory #{event.get('id')}"
             nearby.append(f"  {str(event.get('created_at', ''))[:16]}  {label}")
-        details.append("Nearby events:\n" + "\n".join(nearby))
+        details.append("相邻事件：\n" + "\n".join(nearby))
     return "\n".join([*details, note]) if details else note
 
 
@@ -262,7 +287,7 @@ def _print_search_result(value: object, json_output: bool, timeline: bool) -> No
     if timeline and isinstance(value, dict) and isinstance(value.get("groups"), list):
         groups = value["groups"]
         if not groups:
-            print("No memories found.")
+            print("没有找到记忆。")
             return
         sections = []
         for group in groups:
@@ -274,7 +299,7 @@ def _print_search_result(value: object, json_output: bool, timeline: bool) -> No
         return
     if isinstance(value, list):
         if not value:
-            print("No memories found.")
+            print("没有找到记忆。")
             return
         print("\n\n".join(_format_search_card(card) for card in value))
         return
@@ -352,6 +377,9 @@ def _run_timeline(
 def _format_chat_message(message: dict[str, object]) -> str:
     role = str(message.get("speaker") or message.get("role") or "Unknown")
     content = str(message.get("content") or "")
+    if message.get("has_attachments"):
+        attachment_note = "包含附件，附件内容未导入"
+        content = f"{content}\n{attachment_note}" if content else attachment_note
     timestamp = message.get("create_time")
     heading = f"[{timestamp}] {role}" if timestamp is not None and timestamp != "" else role
     return f"{heading}:\n{content}"
@@ -360,11 +388,137 @@ def _format_chat_message(message: dict[str, object]) -> str:
 def _format_chat_content(
     conversation: dict[str, object], messages: list[dict[str, object]], branch_id: str | None = None
 ) -> str:
-    lines = [f"Conversation ID: {conversation['id']}"]
+    lines = [f"会话标识：{conversation['id']}"]
     if branch_id:
-        lines.append(f"Branch: {branch_id}")
+        lines.append(f"所选分支：{branch_id}")
     lines.extend(["", "\n\n".join(_format_chat_message(message) for message in messages)])
     return "\n".join(lines)
+
+
+def _selected_chat_conversations(
+    conversations: list[dict[str, object]], selected_ids: list[str], branch_values: list[str]
+) -> list[tuple[dict[str, object], str, str | None, list[dict[str, object]], str]]:
+    by_id = {str(conversation["id"]): conversation for conversation in conversations}
+    selected = list(dict.fromkeys(selected_ids)) if selected_ids else list(by_id)
+    missing = [conversation_id for conversation_id in selected if conversation_id not in by_id]
+    if missing:
+        raise ValueError(f"找不到会话 ID：{', '.join(missing)}")
+    branches = _chat_branch_map(branch_values)
+    unselected = sorted(set(branches) - set(selected))
+    if unselected:
+        raise ValueError(f"分支选择对应的会话未被选中：{', '.join(unselected)}")
+    selections = []
+    for conversation_id in selected:
+        conversation = by_id[conversation_id]
+        branch_id = branches.get(conversation_id)
+        messages = conversation.get("messages", [])
+        if branch_id:
+            options = {str(branch["id"]): branch for branch in conversation.get("branches", [])}
+            if branch_id not in options:
+                available = ", ".join(options) or "无"
+                raise ValueError(
+                    f"会话 {conversation_id!r} 中找不到分支 {branch_id!r}；可选分支：{available}"
+                )
+            messages = options[branch_id].get("messages", [])
+        title = str(conversation.get("title") or f"会话 {conversation_id}")
+        selections.append((conversation, conversation_id, branch_id, messages, title))
+    return selections
+
+
+def _chat_preview_payload(
+    selections: list[tuple[dict[str, object], str, str | None, list[dict[str, object]], str]],
+    source_file: str,
+) -> dict[str, object]:
+    return {
+        "preview_count": len(selections),
+        "source_file": source_file,
+        "conversations": [
+            {
+                "conversation_id": conversation_id,
+                "title": title,
+                "message_count": len(messages),
+                "branch_id": branch_id,
+                "branches": [
+                    {
+                        "id": str(branch["id"]),
+                        "message_count": len(branch.get("messages", [])),
+                        "current": bool(branch.get("current")),
+                    }
+                    for branch in conversation.get("branches", [])
+                ],
+            }
+            for conversation, conversation_id, branch_id, messages, title in selections
+        ],
+    }
+
+
+def _run_chatgpt_import(
+    args: argparse.Namespace, store: MemoryStore | None, json_output: bool
+) -> int:
+    from memory_hub.conversation_import import load_conversations
+
+    conversations = load_conversations(args.file)
+    selections = _selected_chat_conversations(conversations, args.conversations, args.branch)
+    source_file = Path(args.file).name
+    preview = _chat_preview_payload(selections, source_file)
+    if args.preview:
+        if json_output:
+            _print_json(preview)
+        else:
+            print(f"预览：将处理 {preview['preview_count']} 个会话（来源文件：{source_file}）")
+            for item in preview["conversations"]:
+                branch = f"，分支 {item['branch_id']}" if item["branch_id"] else ""
+                print(f"{item['conversation_id']}  {item['title']}  （{item['message_count']} 条消息{branch}）")
+                for option in item["branches"]:
+                    current = "（当前）" if option["current"] else ""
+                    print(f"  分支 {option['id']}{current}：{option['message_count']} 条消息")
+        return 0
+
+    existing = (
+        store.existing_conversation_ids(conversation_id for _, conversation_id, *_ in selections)
+        if args.skip_existing and store is not None else set()
+    )
+    imported = []
+    skipped = []
+    for conversation, conversation_id, branch_id, messages, title in selections:
+        if conversation_id in existing:
+            skipped.append(conversation_id)
+            continue
+        assert store is not None
+        note = store.add(
+            _format_chat_content(conversation, messages, branch_id),
+            title=title,
+            tags=["conversation", "imported"],
+            record_type="conversation",
+            source_conversation_id=conversation_id,
+            source_conversation_branch=branch_id,
+            source_file=source_file,
+            conversation_messages=messages,
+        )
+        imported.append({
+            "conversation_id": conversation_id,
+            "branch_id": branch_id,
+            "title": title,
+            "memory_id": note["id"],
+        })
+
+    summary = {
+        "selected_count": len(selections),
+        "imported_count": len(imported),
+        "skipped_count": len(skipped),
+        "conversations": imported,
+        "skipped_conversations": skipped,
+    }
+    if json_output:
+        _print_json(summary)
+    else:
+        print(
+            f"处理完成：共选择 {len(selections)} 个会话，导入 {len(imported)} 个，"
+            f"跳过 {len(skipped)} 个已有会话。"
+        )
+        for item in imported:
+            print(f"#{item['memory_id']}  {item['title']}（会话 {item['conversation_id']}）")
+    return 0
 
 
 def _chat_branch_map(values: list[str]) -> dict[str, str]:
@@ -457,6 +611,11 @@ def _run_chat_apply(args: argparse.Namespace, store: MemoryStore, json_output: b
             _format_chat_content(conversation, messages, branch_id),
             title=title,
             tags=["conversation", "imported"],
+            record_type="conversation",
+            source_conversation_id=conversation_id,
+            source_conversation_branch=branch_id,
+            source_file=Path(args.file).name,
+            conversation_messages=messages,
         )
         imported.append({
             "conversation_id": conversation_id,
@@ -803,6 +962,12 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         run_server(db_path, host=args.host, port=args.port)
         return 0
+    if args.command == "import-chatgpt" and args.preview:
+        try:
+            return _run_chatgpt_import(args, None, args.json_output)
+        except (OSError, sqlite3.Error, ValueError) as error:
+            print(f"错误：{error}", file=sys.stderr)
+            return 2
     if args.command == "import-chat" and args.import_chat_action == "preview":
         try:
             return _run_chat_preview(args.file, args.json_output)
@@ -876,6 +1041,8 @@ def main(argv: list[str] | None = None) -> int:
             _print_result(result, args.json_output)
         elif args.command == "import-chat":
             return _run_chat_apply(args, store, args.json_output)
+        elif args.command == "import-chatgpt":
+            return _run_chatgpt_import(args, store, args.json_output)
         return 0
     except (OSError, sqlite3.Error, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)

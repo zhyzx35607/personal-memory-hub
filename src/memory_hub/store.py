@@ -91,6 +91,10 @@ class MemoryStore:
                     project TEXT,
                     record_type TEXT NOT NULL DEFAULT 'note',
                     source_url TEXT,
+                    source_conversation_id TEXT,
+                    source_conversation_branch TEXT,
+                    source_file TEXT,
+                    conversation_messages TEXT NOT NULL DEFAULT '[]',
                     occurrence_date TEXT
                 );
                 CREATE TABLE IF NOT EXISTS tags (
@@ -110,6 +114,10 @@ class MemoryStore:
                 ("project", "TEXT"),
                 ("record_type", "TEXT NOT NULL DEFAULT 'note'"),
                 ("source_url", "TEXT"),
+                ("source_conversation_id", "TEXT"),
+                ("source_conversation_branch", "TEXT"),
+                ("source_file", "TEXT"),
+                ("conversation_messages", "TEXT NOT NULL DEFAULT '[]'"),
                 ("occurrence_date", "TEXT"),
             ):
                 if name not in columns:
@@ -232,6 +240,10 @@ class MemoryStore:
             "linked_context": linked_context,
             "record_type": row["record_type"],
             "source_url": row["source_url"],
+            "source_conversation_id": row["source_conversation_id"],
+            "source_conversation_branch": row["source_conversation_branch"],
+            "source_file": row["source_file"],
+            "conversation_messages": json.loads(row["conversation_messages"] or "[]"),
             "occurrence_date": row["occurrence_date"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -257,6 +269,10 @@ class MemoryStore:
         project: str | None = None,
         record_type: str = "note",
         source_url: str | None = None,
+        source_conversation_id: str | None = None,
+        source_conversation_branch: str | None = None,
+        source_file: str | None = None,
+        conversation_messages: Iterable[dict[str, object]] | None = None,
     ) -> dict[str, object]:
         """Add a note and return its serialized record."""
         content = content.strip()
@@ -266,21 +282,52 @@ class MemoryStore:
         selected_people = _clean_people(people)
         project = project.strip() if project and project.strip() else None
         record_type = record_type.strip().casefold()
-        if record_type not in {"note", "inbox", "person", "project"}:
-            raise ValueError("record type must be note, inbox, person, or project")
+        if record_type not in {"note", "inbox", "person", "project", "conversation"}:
+            raise ValueError("record type must be note, inbox, person, project, or conversation")
         source_url = source_url.strip() if source_url and source_url.strip() else None
+        source_conversation_id = (
+            source_conversation_id.strip()
+            if source_conversation_id and source_conversation_id.strip() else None
+        )
+        source_conversation_branch = (
+            source_conversation_branch.strip()
+            if source_conversation_branch and source_conversation_branch.strip() else None
+        )
+        source_file = source_file.strip() if source_file and source_file.strip() else None
+        messages_json = json.dumps(list(conversation_messages or []), ensure_ascii=False)
         now = _timestamp()
         with self._connection() as connection:
             cursor = connection.execute(
                 """INSERT INTO notes(title, content, created_at, updated_at, people_json, project,
-                       record_type, source_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                       record_type, source_url, source_conversation_id, source_conversation_branch,
+                       source_file, conversation_messages)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (title, content, now, now, json.dumps(selected_people, ensure_ascii=False), project,
-                 record_type, source_url),
+                 record_type, source_url, source_conversation_id, source_conversation_branch,
+                 source_file, messages_json),
             )
             note_id = cursor.lastrowid
             self._save_tags(connection, note_id, tags)
             row = connection.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone()
             return self._note(row, connection)
+
+    def existing_conversation_ids(self, conversation_ids: Iterable[str]) -> set[str]:
+        """Return imported source conversation IDs already present in this memory store."""
+        ids = list(dict.fromkeys(str(value) for value in conversation_ids if str(value)))
+        if not ids:
+            return set()
+        found: set[str] = set()
+        with self._connection() as connection:
+            for start in range(0, len(ids), 900):
+                batch = ids[start : start + 900]
+                placeholders = ", ".join("?" for _ in batch)
+                rows = connection.execute(
+                    "SELECT DISTINCT source_conversation_id FROM notes "
+                    f"WHERE source_conversation_id IN ({placeholders})",
+                    batch,
+                ).fetchall()
+                found.update(str(row["source_conversation_id"]) for row in rows)
+        return found
 
     def search(
         self,

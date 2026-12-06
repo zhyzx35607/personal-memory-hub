@@ -16,6 +16,24 @@ def _date(value: Any) -> str | None:
     return str(value)
 
 
+def _attachment_label(value: Any) -> str | None:
+    """Return a neutral label for an attachment, without exposing its payload."""
+    if not isinstance(value, dict):
+        return None
+    content_type = str(value.get("content_type") or value.get("type") or "").casefold()
+    if "image" in content_type or "image" in value or "image_asset_pointer" in value:
+        return "图片"
+    if any(token in content_type for token in ("audio", "sound")) or "audio" in value:
+        return "音频"
+    if "video" in content_type or "video" in value:
+        return "视频"
+    if any(token in content_type for token in ("file", "document")) or "file" in value:
+        return "文件"
+    if any(key in value for key in ("asset_pointer", "attachment", "attachments")):
+        return "文件"
+    return None
+
+
 def _message_text(content: Any) -> str:
     if isinstance(content, str):
         return content
@@ -24,13 +42,6 @@ def _message_text(content: Any) -> str:
     if isinstance(content, dict):
         if isinstance(content.get("text"), str):
             return content["text"]
-        content_type = str(content.get("content_type", ""))
-        if content_type in {"image", "image_asset_pointer"}:
-            return "[image]"
-        if content_type in {"audio", "input_audio", "audio_transcription"}:
-            return "[audio]"
-        if content_type in {"video", "video_frame"}:
-            return "[video]"
         return ""
     return "" if content is None else str(content)
 
@@ -39,9 +50,16 @@ def _normalized_message(raw: dict[str, Any]) -> dict[str, Any]:
     role = raw.get("role") or raw.get("speaker") or raw.get("author") or "unknown"
     if isinstance(role, dict):
         role = role.get("role") or role.get("name") or "unknown"
+    raw_content = raw.get("content", raw.get("text", ""))
+    content = _message_text(raw_content)
+    attachment = _attachment_label(raw_content) if isinstance(raw_content, dict) else None
+    if isinstance(raw_content, list):
+        attachments = [_attachment_label(part) for part in raw_content]
+        attachment = next((value for value in attachments if value), None)
     message: dict[str, Any] = {
         "role": str(role),
-        "content": _message_text(raw.get("content", raw.get("text", ""))),
+        "content": content,
+        "has_attachments": bool(attachment),
     }
     speaker = raw.get("speaker")
     if speaker and str(speaker) != message["role"]:
@@ -60,11 +78,22 @@ def _chatgpt_message(raw: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(author, dict):
         author = {"role": author}
     role = author.get("role") or author.get("name") or "unknown"
+    raw_content = message.get("content")
+    parts = raw_content.get("parts", []) if isinstance(raw_content, dict) else raw_content
+    content = _message_text(parts if parts is not None else "")
+    attachment_values = []
+    if isinstance(parts, list):
+        attachment_values = [_attachment_label(part) for part in parts]
+    elif isinstance(parts, dict):
+        attachment_values = [_attachment_label(parts)]
+    metadata = message.get("metadata")
+    if isinstance(metadata, dict) and metadata.get("attachments"):
+        attachment_values.append("文件")
+    attachment = next((value for value in attachment_values if value), None)
     converted: dict[str, Any] = {
         "role": str(role),
-        "content": _message_text((message.get("content") or {}).get("parts", []))
-        if isinstance(message.get("content"), dict)
-        else _message_text(message.get("content", "")),
+        "content": content,
+        "has_attachments": bool(attachment),
     }
     if author.get("name"):
         converted["speaker"] = str(author["name"])
@@ -90,7 +119,7 @@ def _messages_for_path(path: list[str], mapping: dict[str, Any]) -> list[dict[st
     for node_id in path:
         node = mapping.get(node_id)
         converted = _chatgpt_message(node) if isinstance(node, dict) else None
-        if converted is not None and converted["content"].strip():
+        if converted is not None and (converted["content"].strip() or converted["has_attachments"]):
             messages.append(converted)
     return messages
 
@@ -152,9 +181,9 @@ def _normalized_conversation(raw: dict[str, Any], index: int) -> dict[str, Any]:
         "id": str(raw.get("id") or f"conversation-{index}"),
         "title": str(raw.get("title") or "Untitled conversation"),
         "messages": [
-            _normalized_message(message)
-            for message in raw_messages
-            if isinstance(message, dict)
+            message for raw_message in raw_messages if isinstance(raw_message, dict)
+            if (message := _normalized_message(raw_message))["content"].strip()
+            or message["has_attachments"]
         ],
     }
     return conversation

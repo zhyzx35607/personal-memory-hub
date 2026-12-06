@@ -13,10 +13,10 @@ from memory_hub.people import PeopleStore
 from memory_hub.store import MemoryStore
 
 _PAGE = r'''<!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Memory Hub Search</title>
+<title>个人记忆库搜索</title>
 <style>
 body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
 form, article { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
@@ -40,54 +40,58 @@ button { padding: .6rem; background: #145fc0; color: white; border: 0; border-ra
 .pill { background: #edf2f7; padding: .2rem .5rem; border-radius: 1rem; font-size: .82rem; }
 mark { background: #ffdf74; }
 .neighbor { border-left: 3px solid #d1d8df; padding: .4rem .7rem; margin: .4rem 0; }
+.transcript { display: grid; gap: .65rem; margin: .6rem 0; }
+.transcript-message { border-left: 3px solid #9eb6d0; background: #f8fafc; padding: .55rem .75rem; }
+.transcript-message p, .transcript-message pre { margin: .35rem 0 0; }
+.transcript-heading { color: #526171; font-size: .88rem; font-weight: 600; }
 a { color: #145fc0; }
 pre { white-space: pre-wrap; font: inherit; }
 textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem; margin: .2rem 0 .7rem; }
 </style>
 <body>
-<h1>Memory Hub</h1>
-<p><a href="/timeline">Timeline</a> · <a href="/people">People</a> · <a href="/inbox">Inbox</a></p>
-<p class="muted">Search notes and inbox records, with their timeline and source context.</p>
+<h1>个人记忆库</h1>
+<p><a href="/timeline">时间线</a> · <a href="/people">人物</a> · <a href="/inbox">收件箱</a></p>
+<p class="muted">搜索笔记与收件箱记录，并查看时间线和来源上下文。</p>
 <section class="pack-controls" aria-labelledby="packs-title">
-  <h2 id="packs-title">Context packs</h2>
-  <p class="muted">Select and order memories, edit the briefing sections, then preview and export the saved Markdown.</p>
+  <h2 id="packs-title">上下文包</h2>
+  <p class="muted">选择并排序记忆，编辑简报内容，然后预览并导出已保存的 Markdown。</p>
   <div class="pack-layout">
     <div>
-      <label>Find memories<input id="pack-search" placeholder="Project name or keywords"></label>
-      <div class="pack-actions"><button id="pack-search-button" type="button">Search memories</button></div>
+      <label>查找记忆<input id="pack-search" placeholder="项目名称或关键词"></label>
+      <div class="pack-actions"><button id="pack-search-button" type="button">搜索记忆</button></div>
       <div id="pack-search-results"></div>
-      <h3>Included memories</h3>
+      <h3>已选记忆</h3>
       <div id="pack-selected"></div>
     </div>
     <div>
-      <label>Saved pack<select id="pack-saved"><option value="">Choose a saved pack…</option></select></label>
-      <div class="pack-actions"><button id="pack-open" class="secondary" type="button">Open</button></div>
-      <label>Pack name<input id="pack-name" placeholder="Project launch"></label>
-      <label>Output length target (words)<input id="pack-target" type="number" min="50" max="10000" step="50" value="500"></label>
-      <div class="pack-section"><label for="pack-background">Project background</label><textarea id="pack-background"></textarea></div>
-      <div class="pack-section"><label for="pack-decisions">Decisions</label><textarea id="pack-decisions"></textarea></div>
-      <div class="pack-section"><label for="pack-constraints">Constraints</label><textarea id="pack-constraints"></textarea></div>
-      <div class="pack-section"><label for="pack-open-questions">Open questions</label><textarea id="pack-open-questions"></textarea></div>
+      <label>已保存的上下文包<select id="pack-saved"><option value="">选择已保存的上下文包…</option></select></label>
+      <div class="pack-actions"><button id="pack-open" class="secondary" type="button">打开</button></div>
+      <label>上下文包名称<input id="pack-name" placeholder="项目发布"></label>
+      <label>输出字数目标<input id="pack-target" type="number" min="50" max="10000" step="50" value="500"></label>
+      <div class="pack-section"><label for="pack-background">项目背景</label><textarea id="pack-background"></textarea></div>
+      <div class="pack-section"><label for="pack-decisions">已作决定</label><textarea id="pack-decisions"></textarea></div>
+      <div class="pack-section"><label for="pack-constraints">约束条件</label><textarea id="pack-constraints"></textarea></div>
+      <div class="pack-section"><label for="pack-open-questions">待解决问题</label><textarea id="pack-open-questions"></textarea></div>
       <div class="pack-actions">
-        <button id="pack-new" class="secondary" type="button">New pack</button>
-        <button id="pack-preview-button" type="button">Preview</button>
-        <button id="pack-save-button" type="button">Save pack</button>
-        <button id="pack-copy" class="secondary" type="button">Copy</button>
-        <button id="pack-download" class="secondary" type="button">Download Markdown</button>
+        <button id="pack-new" class="secondary" type="button">新建上下文包</button>
+        <button id="pack-preview-button" type="button">预览</button>
+        <button id="pack-save-button" type="button">保存上下文包</button>
+        <button id="pack-copy" class="secondary" type="button">复制</button>
+        <button id="pack-download" class="secondary" type="button">下载 Markdown</button>
       </div>
     </div>
   </div>
   <div id="pack-status" class="muted" aria-live="polite"></div>
-  <article class="pack-preview"><h3>Exact Markdown preview</h3><pre id="pack-markdown"></pre></article>
+  <article class="pack-preview"><h3>Markdown 预览</h3><pre id="pack-markdown"></pre></article>
 </section>
 <form id="search">
-  <label>Phrase or keywords<input name="q" autofocus></label>
-  <label>Tag<input name="tag"></label>
-  <label>Person<input name="person"></label>
-  <label>Project<input name="project"></label>
-  <label>From<input name="after" type="date"></label>
-  <label>Through<input name="before" type="date"></label>
-  <button>Search timeline</button>
+  <label>短语或关键词<input name="q" autofocus></label>
+  <label>标签<input name="tag"></label>
+  <label>人物<input name="person"></label>
+  <label>项目<input name="project"></label>
+  <label>开始日期<input name="after" type="date"></label>
+  <label>结束日期<input name="before" type="date"></label>
+  <button>搜索时间线</button>
 </form>
 <div id="status" class="muted"></div>
 <main id="results"></main>
@@ -125,19 +129,60 @@ function linkedFilter(label, value, parameter) {
   return link;
 }
 
+function recordTypeLabel(value) {
+  return ({ note: '笔记', inbox: '收件箱条目', conversation: '对话', person: '人物', project: '项目' })[value] || value;
+}
+
 function profileLink(label, value, kind) {
   const link = document.createElement('a');
   link.className = 'pill';
   link.href = `/profiles/${kind}/${encodeURIComponent(value)}`;
-  link.textContent = `${label} profile`;
+  link.textContent = `${label}资料页`;
   return link;
+}
+
+function isConversation(record) {
+  return record.record_type === 'conversation' || Boolean(record.source_conversation_id);
+}
+
+function messageLabel(message) {
+  const role = message.role || message.speaker || '未知角色';
+  const speaker = message.speaker && message.speaker !== role ? `（${message.speaker}）` : '';
+  const timestamp = message.create_time || message.timestamp || '';
+  return timestamp ? `${role}${speaker} · ${timestamp}` : `${role}${speaker}`;
+}
+
+function appendTranscript(target, messages, terms = [], asPre = false) {
+  const transcript = document.createElement('div');
+  transcript.className = 'transcript';
+  for (const message of messages || []) {
+    const entry = document.createElement('article');
+    entry.className = 'transcript-message';
+    const heading = document.createElement('div');
+    heading.className = 'transcript-heading';
+    heading.textContent = messageLabel(message);
+    entry.append(heading);
+    const content = String(message.content || '').trim();
+    if (content) {
+      const text = document.createElement(asPre ? 'pre' : 'p');
+      addHighlightedText(text, content, terms);
+      entry.append(text);
+    } else if (message.has_attachments) {
+      const attachment = document.createElement('p');
+      attachment.className = 'muted';
+      attachment.textContent = '包含附件，附件内容未导入';
+      entry.append(attachment);
+    }
+    transcript.append(entry);
+  }
+  target.append(transcript);
 }
 
 function card(item, terms = [], isNeighbor = false) {
   const article = document.createElement('article');
   article.className = isNeighbor ? 'neighbor' : 'card';
   const heading = document.createElement(isNeighbor ? 'strong' : 'h2');
-  heading.textContent = item.title || `${item.record_type === 'inbox' ? 'Inbox item' : 'Memory'} #${item.id}`;
+  heading.textContent = item.title || `${item.record_type === 'inbox' ? '收件箱条目' : '记忆'} #${item.id}`;
   article.append(heading);
 
   const date = document.createElement('div');
@@ -146,8 +191,16 @@ function card(item, terms = [], isNeighbor = false) {
   article.append(date);
 
   const excerpt = document.createElement(isNeighbor ? 'div' : 'p');
-  addHighlightedText(excerpt, item.snippet, isNeighbor ? [] : terms);
-  article.append(excerpt);
+  const chatMessages = item.conversation_messages;
+  if (!isNeighbor && isConversation(item) && Array.isArray(chatMessages) && chatMessages.length) {
+    const matching = chatMessages.find(message =>
+      terms.some(term => String(message.content || '').toLocaleLowerCase().includes(term.toLocaleLowerCase()))
+    ) || chatMessages[0];
+    appendTranscript(article, [matching], terms);
+  } else {
+    addHighlightedText(excerpt, item.snippet, isNeighbor ? [] : terms);
+    article.append(excerpt);
+  }
   if (isNeighbor) return article;
 
   const metadata = document.createElement('div');
@@ -159,35 +212,35 @@ function card(item, terms = [], isNeighbor = false) {
     metadata.append(label);
   }
   for (const person of item.people || []) {
-    metadata.append(linkedFilter('Person', person, 'person'));
-    metadata.append(profileLink('Person', person, 'person'));
+    metadata.append(linkedFilter('人物', person, 'person'));
+    metadata.append(profileLink('人物', person, 'person'));
     const page = document.createElement('a');
     page.className = 'pill';
     page.href = '/people?' + new URLSearchParams({ name: person });
-    page.textContent = 'People page';
+    page.textContent = '人物主页';
     metadata.append(page);
   }
   const linkedProjects = item.projects || (item.project ? [item.project] : []);
   for (const project of linkedProjects) {
-    metadata.append(linkedFilter('Project', project, 'project'));
-    metadata.append(profileLink('Project', project, 'project'));
+    metadata.append(linkedFilter('项目', project, 'project'));
+    metadata.append(profileLink('项目', project, 'project'));
   }
   const recordType = document.createElement('span');
   recordType.className = 'pill';
-  recordType.textContent = item.record_type;
+  recordType.textContent = recordTypeLabel(item.record_type);
   metadata.append(recordType);
   article.append(metadata);
 
   const actions = document.createElement('p');
   const sourceLink = document.createElement('a');
-  sourceLink.href = item.source_action.href;
-  sourceLink.textContent = 'Open source record';
+  sourceLink.href = item.source_action?.href || `/records/${item.id}`;
+  sourceLink.textContent = isConversation(item) ? '打开完整对话' : '打开来源记录';
   actions.append(sourceLink);
   if (item.source_url && /^https?:\/\//i.test(item.source_url)) {
     const originalLink = document.createElement('a');
     originalLink.href = item.source_url;
     originalLink.rel = 'noreferrer';
-    originalLink.textContent = ' · Open original source';
+    originalLink.textContent = ' · 打开原始来源';
     actions.append(originalLink);
   }
   article.append(actions);
@@ -195,7 +248,7 @@ function card(item, terms = [], isNeighbor = false) {
   if (item.neighbors?.length) {
     const nearbyLabel = document.createElement('p');
     nearbyLabel.className = 'muted';
-    nearbyLabel.textContent = 'Nearby events';
+    nearbyLabel.textContent = '相关事件';
     article.append(nearbyLabel);
     for (const event of item.neighbors) article.append(card(event, [], true));
   }
@@ -208,16 +261,16 @@ async function search(event) {
   for (const [key, value] of [...parameters]) if (!value) parameters.delete(key);
   parameters.set('timeline', '1');
   results.replaceChildren();
-  status.textContent = 'Searching…';
+  status.textContent = '正在搜索…';
   try {
     const response = await fetch('/api/search?' + parameters);
     const timeline = await response.json();
-    if (!response.ok) throw Error(timeline.error || 'Search failed');
+    if (!response.ok) throw Error(timeline.error || '搜索失败');
     if (!timeline.groups.length) {
-      status.textContent = 'No memories found.';
+      status.textContent = '没有找到记忆。';
       return;
     }
-    status.textContent = `${timeline.count} result${timeline.count === 1 ? '' : 's'} across ${timeline.groups.length} dates`;
+    status.textContent = `${timeline.count} 条结果，分布在 ${timeline.groups.length} 个日期`;
     const terms = (parameters.get('q') || '').match(/[\p{L}\p{N}]+/gu) || [];
     for (const group of timeline.groups) {
       const section = document.createElement('section');
@@ -248,15 +301,15 @@ if (profileMatch) {
   fetch('/api/profiles?' + new URLSearchParams({ name, kind }))
     .then(async response => {
       const profile = await response.json();
-      if (!response.ok) throw Error(profile.error || 'Profile not found');
-      status.textContent = `${profile.kind} profile`;
+      if (!response.ok) throw Error(profile.error || '未找到资料页');
+      status.textContent = `${profile.kind === 'person' ? '人物' : '项目'}资料页`;
       const heading = document.createElement('h1');
       heading.textContent = profile.name;
       results.append(heading);
       if (profile.aliases?.length) {
         const aliases = document.createElement('p');
         aliases.className = 'muted';
-        aliases.textContent = `Also known as ${profile.aliases.join(', ')}`;
+        aliases.textContent = `别名：${profile.aliases.join('、')}`;
         results.append(aliases);
       }
       if (profile.summary) {
@@ -273,8 +326,8 @@ if (profileMatch) {
         tags.append(tag);
       }
       results.append(tags);
-      const related = [...(profile.related_people || []).map(value => `Person: ${value}`),
-                       ...(profile.related_projects || []).map(value => `Project: ${value}`)];
+      const related = [...(profile.related_people || []).map(value => `人物：${value}`),
+                       ...(profile.related_projects || []).map(value => `项目：${value}`)];
       if (related.length) {
         const context = document.createElement('p');
         context.className = 'muted';
@@ -283,12 +336,12 @@ if (profileMatch) {
       }
       const timeline = document.createElement('section');
       const timelineHeading = document.createElement('h2');
-      timelineHeading.textContent = 'Timeline';
+      timelineHeading.textContent = '时间线';
       timeline.append(timelineHeading);
       for (const memory of profile.facts || profile.memories || []) {
         const article = document.createElement('article');
         const title = document.createElement('h3');
-        title.textContent = memory.title || `Memory #${memory.id}`;
+        title.textContent = memory.title || `记忆 #${memory.id}`;
         const date = document.createElement('div');
         date.className = 'muted';
         date.textContent = memory.created_at;
@@ -298,7 +351,7 @@ if (profileMatch) {
         if (memory.pinned) {
           const pinned = document.createElement('span');
           pinned.className = 'pill';
-          pinned.textContent = 'Pinned fact';
+          pinned.textContent = '已置顶';
           article.append(pinned);
         }
         for (const tagName of memory.tags || []) {
@@ -311,14 +364,14 @@ if (profileMatch) {
         if (source?.href) {
           const link = document.createElement('a');
           link.href = source.href;
-          link.textContent = source.label || 'Open source record';
+          link.textContent = '打开来源记录';
           article.append(document.createTextNode(' '), link);
         }
         if (memory.source_url && /^https?:\/\//i.test(memory.source_url)) {
           const link = document.createElement('a');
           link.href = memory.source_url;
           link.rel = 'noreferrer';
-          link.textContent = 'Open original source';
+          link.textContent = '打开原始来源';
           article.append(document.createTextNode(' · '), link);
         }
         timeline.append(article);
@@ -327,14 +380,14 @@ if (profileMatch) {
 
       const edit = document.createElement('details');
       const summaryLabel = document.createElement('summary');
-      summaryLabel.textContent = 'Correct profile details';
+      summaryLabel.textContent = '更正资料信息';
       const editForm = document.createElement('form');
-      editForm.innerHTML = '<label>Display name<input name="display_name"></label>' +
-        '<label>Summary<textarea name="summary"></textarea></label>' +
-        '<label>Aliases, comma-separated<input name="aliases"></label>' +
-        '<label>Pinned memory IDs, comma-separated<input name="pinned"></label>' +
-        '<label>Hidden memory IDs, comma-separated<input name="hidden"></label>' +
-        '<button>Save profile details</button>';
+      editForm.innerHTML = '<label>显示名称<input name="display_name"></label>' +
+        '<label>摘要<textarea name="summary"></textarea></label>' +
+        '<label>别名，使用逗号分隔<input name="aliases"></label>' +
+        '<label>置顶记忆编号，使用逗号分隔<input name="pinned"></label>' +
+        '<label>隐藏记忆编号，使用逗号分隔<input name="hidden"></label>' +
+        '<button>保存资料</button>';
       editForm.elements.display_name.value = profile.corrections?.name || '';
       editForm.elements.summary.value = profile.corrections?.summary || '';
       editForm.elements.aliases.value = (profile.aliases || []).join(', ');
@@ -360,7 +413,7 @@ if (profileMatch) {
             }),
           });
           const payload = await saved.json();
-          if (!saved.ok) throw Error(payload.error || 'Could not save profile');
+          if (!saved.ok) throw Error(payload.error || '无法保存资料');
           location.reload();
         } catch (error) {
           status.textContent = error.message;
@@ -370,7 +423,7 @@ if (profileMatch) {
       results.append(edit);
       const exportLink = document.createElement('a');
       exportLink.href = '/api/profiles/export?' + new URLSearchParams({ name, kind, format: 'markdown' });
-      exportLink.textContent = 'Download Markdown briefing';
+      exportLink.textContent = '下载 Markdown 简报';
       results.append(exportLink);
     })
     .catch(error => { status.textContent = error.message; });
@@ -383,26 +436,51 @@ if (profileMatch) {
         status.textContent = record.error;
         return;
       }
-      status.textContent = 'Source record';
       const article = document.createElement('article');
       const heading = document.createElement('h2');
-      heading.textContent = record.title || `Memory #${record.id}`;
+      heading.textContent = record.title || `记忆 #${record.id}`;
       const metadata = document.createElement('p');
       metadata.className = 'muted';
-      metadata.textContent = [
-        record.created_at,
-        record.occurrence_date ? `Happened ${record.occurrence_date}` : '',
-        record.record_type,
-        ...(record.projects || (record.project ? [record.project] : [])).map(project => `Project: ${project}`),
-        ...(record.people || []).map(person => `Person: ${person}`),
-      ].filter(Boolean).join(' · ');
-      const content = document.createElement('pre');
-      content.textContent = record.content;
-      article.append(heading, metadata, content);
+      const conversation = isConversation(record);
+      if (conversation) {
+        status.textContent = '对话详情';
+        metadata.textContent = [
+          record.source_conversation_id ? `会话标识：${record.source_conversation_id}` : '',
+          record.source_conversation_branch ? `所选分支：${record.source_conversation_branch}` : '',
+          record.created_at ? `导入时间：${record.created_at}` : '',
+        ].filter(Boolean).join(' · ');
+        article.append(heading, metadata);
+        if (Array.isArray(record.conversation_messages)) {
+          appendTranscript(article, record.conversation_messages, [], true);
+        } else {
+          const content = document.createElement('pre');
+          content.textContent = record.content;
+          article.append(content);
+        }
+      } else {
+        status.textContent = '来源记录';
+        metadata.textContent = [
+          record.created_at,
+          record.occurrence_date ? `发生日期：${record.occurrence_date}` : '',
+          recordTypeLabel(record.record_type),
+          ...(record.projects || (record.project ? [record.project] : [])).map(project => `项目：${project}`),
+          ...(record.people || []).map(person => `人物：${person}`),
+        ].filter(Boolean).join(' · ');
+        const content = document.createElement('pre');
+        content.textContent = record.content;
+        article.append(heading, metadata, content);
+      }
       results.append(article);
+      if (conversation) {
+        const back = document.createElement('a');
+        back.href = '/';
+        back.textContent = '← 返回搜索';
+        results.append(back);
+        return;
+      }
       const occurrenceForm = document.createElement('form');
-      occurrenceForm.innerHTML = '<label>When it happened (optional)<input name="occurrence_date" type="date"></label>' +
-        '<button>Save event date</button><span class="muted">Capture time stays unchanged.</span>';
+      occurrenceForm.innerHTML = '<label>事件发生日期（可选）<input name="occurrence_date" type="date"></label>' +
+        '<button>保存事件日期</button><span class="muted">记录的保存时间不会改变。</span>';
       occurrenceForm.elements.occurrence_date.value = record.occurrence_date || '';
       occurrenceForm.addEventListener('submit', async event => {
         event.preventDefault();
@@ -413,16 +491,16 @@ if (profileMatch) {
             body: JSON.stringify({ occurrence_date: occurrenceForm.elements.occurrence_date.value || null }),
           });
           const updated = await response.json();
-          if (!response.ok) throw Error(updated.error || 'Could not save event date');
-          const occurrence = updated.occurrence_date ? `Happened ${updated.occurrence_date}` : '';
+          if (!response.ok) throw Error(updated.error || '无法保存事件日期');
+          const occurrence = updated.occurrence_date ? `发生日期：${updated.occurrence_date}` : '';
           metadata.textContent = [
             updated.created_at,
             occurrence,
-            updated.record_type,
-            ...(updated.projects || (updated.project ? [updated.project] : [])).map(project => `Project: ${project}`),
-            ...(updated.people || []).map(person => `Person: ${person}`),
+            recordTypeLabel(updated.record_type),
+            ...(updated.projects || (updated.project ? [updated.project] : [])).map(project => `项目：${project}`),
+            ...(updated.people || []).map(person => `人物：${person}`),
           ].filter(Boolean).join(' · ');
-          status.textContent = updated.occurrence_date ? 'Event date saved.' : 'Event date cleared.';
+          status.textContent = updated.occurrence_date ? '事件日期已保存。' : '事件日期已清除。';
         } catch (error) {
           status.textContent = error.message;
         }
@@ -430,10 +508,10 @@ if (profileMatch) {
       results.append(occurrenceForm);
       const back = document.createElement('a');
       back.href = '/';
-      back.textContent = '← Back to search';
+      back.textContent = '← 返回搜索';
       results.append(back);
     })
-    .catch(() => { status.textContent = 'Could not load record'; });
+    .catch(() => { status.textContent = '无法加载记录'; });
 } else {
   search();
 }
@@ -460,19 +538,19 @@ async function packRequest(path, options = {}) {
   const response = await fetch(path, options);
   const type = response.headers.get('content-type') || '';
   const value = type.includes('json') ? await response.json() : await response.text();
-  if (!response.ok) throw Error((value && value.error) || value || 'Context pack request failed');
+  if (!response.ok) throw Error((value && value.error) || value || '上下文包请求失败');
   return value;
 }
 
 function memoryLinks(record) {
   const links = [document.createElement('a')];
   links[0].href = `/records/${record.id}`;
-  links[0].textContent = 'Open memory';
+  links[0].textContent = '打开记忆';
   if (record.source_url && /^https?:\/\//i.test(record.source_url)) {
     const original = document.createElement('a');
     original.href = record.source_url;
     original.rel = 'noreferrer';
-    original.textContent = 'Original source';
+    original.textContent = '原始来源';
     links.push(original);
   }
   return links;
@@ -484,7 +562,7 @@ function renderPackMemories() {
     const row = document.createElement('div');
     row.className = 'pack-memory';
     const label = document.createElement('label');
-    label.textContent = `${memory.title || `Memory #${memory.id}`} — ${(memory.content || memory.snippet || '').slice(0, 180)}`;
+    label.textContent = `${memory.title || `记忆 #${memory.id}`} — ${(memory.content || memory.snippet || '').slice(0, 180)}`;
     const links = document.createElement('span');
     for (const link of memoryLinks(memory)) {
       if (links.childNodes.length) links.append(document.createTextNode(' · '));
@@ -495,13 +573,13 @@ function renderPackMemories() {
       renderPackMemories(); renderPackSearchResults();
     };
     const up = document.createElement('button');
-    up.type = 'button'; up.className = 'secondary'; up.textContent = '↑'; up.title = 'Move up';
+    up.type = 'button'; up.className = 'secondary'; up.textContent = '↑'; up.title = '上移';
     up.disabled = index === 0; up.addEventListener('click', () => move(-1));
     const down = document.createElement('button');
-    down.type = 'button'; down.className = 'secondary'; down.textContent = '↓'; down.title = 'Move down';
+    down.type = 'button'; down.className = 'secondary'; down.textContent = '↓'; down.title = '下移';
     down.disabled = index === selectedMemories.length - 1; down.addEventListener('click', () => move(1));
     const remove = document.createElement('button');
-    remove.type = 'button'; remove.className = 'secondary'; remove.textContent = 'Remove';
+    remove.type = 'button'; remove.className = 'secondary'; remove.textContent = '移除';
     remove.addEventListener('click', () => {
       selectedMemories.splice(index, 1); renderPackMemories(); renderPackSearchResults();
     });
@@ -518,7 +596,7 @@ function renderPackSearchResults() {
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
     checkbox.checked = selectedMemories.some(memory => Number(memory.id) === Number(record.id));
-    checkbox.setAttribute('aria-label', `Include memory ${record.title || record.id}`);
+    checkbox.setAttribute('aria-label', `添加记忆 ${record.title || record.id}`);
     checkbox.addEventListener('change', () => {
       const index = selectedMemories.findIndex(memory => Number(memory.id) === Number(record.id));
       if (checkbox.checked && index < 0) selectedMemories.push(record);
@@ -526,7 +604,7 @@ function renderPackSearchResults() {
       renderPackMemories(); renderPackSearchResults();
     });
     const label = document.createElement('label');
-    label.textContent = `${record.title || `Memory #${record.id}`} — ${record.snippet || record.content || ''}`;
+    label.textContent = `${record.title || `记忆 #${record.id}`} — ${record.snippet || record.content || ''}`;
     row.append(checkbox, label, ...memoryLinks(record));
     packSearchResults.append(row);
   }
@@ -534,14 +612,14 @@ function renderPackSearchResults() {
 
 async function searchPackMemories() {
   const query = packSearch.value.trim();
-  if (!query) { packStatus.textContent = 'Enter a phrase or keywords to search memories.'; return; }
+  if (!query) { packStatus.textContent = '请输入短语或关键词来搜索记忆。'; return; }
   packSearchResults.replaceChildren();
-  packStatus.textContent = 'Searching memories…';
+  packStatus.textContent = '正在搜索记忆…';
   try {
     const result = await packRequest('/api/search?' + new URLSearchParams({ q: query, limit: '50' }));
     foundMemories = result.results || [];
     renderPackSearchResults();
-    packStatus.textContent = `${foundMemories.length} memories found. Select any to include them in order.`;
+    packStatus.textContent = `找到 ${foundMemories.length} 条记忆。选择要加入的记忆并调整顺序。`;
   } catch (error) { packStatus.textContent = error.message; }
 }
 
@@ -564,13 +642,13 @@ function fillPack(pack) {
   selectedMemories = (pack.memory_ids || []).map(id => memoriesById.get(Number(id))).filter(Boolean);
   renderPackMemories(); renderPackSearchResults();
   packMarkdown.textContent = pack.markdown || '';
-  packStatus.textContent = `Opened “${pack.name}”.`;
+  packStatus.textContent = `已打开“${pack.name}”。`;
 }
 
 async function refreshPacks(selectedId = null) {
   try {
     const packs = await packRequest('/api/context-packs');
-    packSaved.replaceChildren(new Option('Choose a saved pack…', ''));
+    packSaved.replaceChildren(new Option('选择已保存的上下文包…', ''));
     for (const pack of packs) packSaved.add(new Option(pack.name, pack.id));
     if (selectedId !== null) packSaved.value = String(selectedId);
   } catch (error) { packStatus.textContent = error.message; }
@@ -590,7 +668,7 @@ document.querySelector('#pack-new').addEventListener('click', () => {
   packTarget.value = 500; packMarkdown.textContent = '';
   for (const field of Object.values(sectionFields)) field.value = '';
   renderPackMemories(); renderPackSearchResults();
-  packStatus.textContent = 'Ready to build a new context pack.';
+  packStatus.textContent = '可以创建新的上下文包。';
 });
 document.querySelector('#pack-preview-button').addEventListener('click', async () => {
   try {
@@ -598,7 +676,7 @@ document.querySelector('#pack-preview-button').addEventListener('click', async (
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(currentDraft()),
     });
     packMarkdown.textContent = preview.markdown;
-    packStatus.textContent = 'Preview updated from the current edits.';
+    packStatus.textContent = '预览已根据当前编辑内容更新。';
   } catch (error) { packStatus.textContent = error.message; }
 });
 document.querySelector('#pack-save-button').addEventListener('click', async () => {
@@ -610,18 +688,18 @@ document.querySelector('#pack-save-button').addEventListener('click', async () =
     });
     fillPack(pack);
     await refreshPacks(pack.id);
-    packStatus.textContent = `Saved “${pack.name}”; preview is the exact exported Markdown.`;
+    packStatus.textContent = `已保存“${pack.name}”；预览内容与导出的 Markdown 完全一致。`;
   } catch (error) { packStatus.textContent = error.message; }
 });
 document.querySelector('#pack-copy').addEventListener('click', async () => {
   try {
-    if (!packMarkdown.textContent) throw Error('Preview or save this pack first.');
+    if (!packMarkdown.textContent) throw Error('请先预览或保存此上下文包。');
     await navigator.clipboard.writeText(packMarkdown.textContent);
-    packStatus.textContent = 'Markdown copied to the clipboard.';
+    packStatus.textContent = 'Markdown 已复制到剪贴板。';
   } catch (error) { packStatus.textContent = error.message; }
 });
 document.querySelector('#pack-download').addEventListener('click', () => {
-  if (!packMarkdown.textContent) { packStatus.textContent = 'Preview or save this pack first.'; return; }
+  if (!packMarkdown.textContent) { packStatus.textContent = '请先预览或保存此上下文包。'; return; }
   const blob = new Blob([packMarkdown.textContent], { type: 'text/markdown;charset=utf-8' });
   const link = document.createElement('a');
   link.href = URL.createObjectURL(blob);
@@ -636,10 +714,10 @@ refreshPacks();
 
 
 _TIMELINE_PAGE = r'''<!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Timeline · Memory Hub</title>
+<title>时间线 · 个人记忆库</title>
 <style>
 body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
 form, article { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
@@ -655,16 +733,16 @@ a { color: #145fc0; }
 pre { white-space: pre-wrap; font: inherit; margin-bottom: 0; }
 </style>
 <body>
-<h1>Memory timeline</h1>
-<p><a href="/">Search</a> · <a href="/people">People</a> · <a href="/inbox">Inbox</a></p>
-<p class="muted">Browse memories by capture date or the date the event happened. Memories without an occurrence date appear in the capture-date timeline.</p>
+<h1>记忆时间线</h1>
+<p><a href="/">搜索</a> · <a href="/people">人物</a> · <a href="/inbox">收件箱</a></p>
+<p class="muted">按记录日期或事件发生日期浏览记忆。没有发生日期的记忆会显示在记录日期时间线中。</p>
 <form id="timeline-filters">
-  <label>Text<input name="q" placeholder="Search memories"></label>
-  <label>Tag<input name="tag" placeholder="travel"></label>
-  <label>Date basis<select name="basis"><option value="occurrence">When it happened</option><option value="capture">When it was saved</option></select></label>
-  <label>From<input name="after" type="date"></label>
-  <label>Through<input name="before" type="date"></label>
-  <button>Show timeline</button>
+  <label>关键词<input name="q" placeholder="搜索记忆"></label>
+  <label>标签<input name="tag" placeholder="旅行"></label>
+  <label>日期依据<select name="basis"><option value="occurrence">事件发生日期</option><option value="capture">记录日期</option></select></label>
+  <label>开始日期<input name="after" type="date"></label>
+  <label>结束日期<input name="before" type="date"></label>
+  <button>查看时间线</button>
 </form>
 <div id="timeline-status" class="muted" aria-live="polite"></div>
 <main id="timeline-results"></main>
@@ -676,15 +754,15 @@ const results = document.querySelector('#timeline-results');
 function appendEntry(group, item, groupDate) {
   const article = document.createElement('article');
   const heading = document.createElement('h3');
-  heading.textContent = item.title || `Memory #${item.id}`;
+  heading.textContent = item.title || `记忆 #${item.id}`;
   const timelineDate = document.createElement('div');
   timelineDate.className = 'muted';
   const effectiveDate = item.effective_date || groupDate;
-  const dateLabel = item.timeline_date_source === 'occurrence' ? 'Event date' : 'Capture date';
+  const dateLabel = item.timeline_date_source === 'occurrence' ? '事件日期' : '记录日期';
   timelineDate.textContent = `${dateLabel} · ${effectiveDate}`;
   const savedDate = document.createElement('div');
   savedDate.className = 'muted';
-  savedDate.textContent = `Saved ${item.created_at}`;
+  savedDate.textContent = `记录于 ${item.created_at}`;
   const text = document.createElement('pre');
   text.textContent = item.snippet || item.content || '';
   const metadata = document.createElement('div');
@@ -697,7 +775,7 @@ function appendEntry(group, item, groupDate) {
   }
   const open = document.createElement('a');
   open.href = `/records/${item.id}`;
-  open.textContent = 'Open memory';
+  open.textContent = '打开记忆';
   article.append(heading, timelineDate, savedDate, text, metadata, open);
   group.append(article);
 }
@@ -707,22 +785,22 @@ async function loadTimeline(event) {
   const parameters = new URLSearchParams(new FormData(form));
   for (const [key, value] of [...parameters]) if (!value) parameters.delete(key);
   results.replaceChildren();
-  status.textContent = 'Loading timeline…';
+  status.textContent = '正在加载时间线…';
   try {
     const response = await fetch('/api/timeline?' + parameters);
     const timeline = await response.json();
-    if (!response.ok) throw Error(timeline.error || 'Could not load timeline');
+    if (!response.ok) throw Error(timeline.error || '无法加载时间线');
     if (!timeline.groups.length) {
-      status.textContent = 'No memories found for these filters.';
+      status.textContent = '没有找到符合这些筛选条件的记忆。';
       return;
     }
-    status.textContent = `${timeline.count} memor${timeline.count === 1 ? 'y' : 'ies'}`;
+    status.textContent = `${timeline.count} 条记忆`;
     let currentMonth = '';
     let monthSection = null;
     for (const group of timeline.groups) {
       const date = new Date(`${group.date}T00:00:00`);
       const month = Number.isNaN(date.valueOf()) ? group.date.slice(0, 7) :
-        date.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+        date.toLocaleDateString('zh-CN', { month: 'long', year: 'numeric' });
       if (month !== currentMonth) {
         currentMonth = month;
         monthSection = document.createElement('section');
@@ -733,7 +811,7 @@ async function loadTimeline(event) {
         results.append(monthSection);
       }
       const dayHeading = document.createElement('h3');
-      dayHeading.textContent = date.toLocaleDateString(undefined, {
+      dayHeading.textContent = date.toLocaleDateString('zh-CN', {
         weekday: 'long', month: 'long', day: 'numeric', year: 'numeric',
       });
       monthSection.append(dayHeading);
@@ -756,10 +834,10 @@ loadTimeline();
 
 
 _PEOPLE_PAGE = r'''<!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>People · Memory Hub</title>
+<title>人物 · 个人记忆库</title>
 <style>
 body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 920px; margin: 2rem auto; padding: 0 1rem; }
 form, article, .panel { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
@@ -778,8 +856,8 @@ a { color: #145fc0; }
 pre { white-space: pre-wrap; font: inherit; }
 </style>
 <body>
-<h1><a href="/people">People</a></h1>
-<p><a href="/">Search memories</a> · <a href="/inbox">Inbox</a></p>
+<h1><a href="/people">人物</a></h1>
+<p><a href="/">搜索记忆</a> · <a href="/inbox">收件箱</a></p>
 <div id="status" class="muted" aria-live="polite"></div>
 <main id="app"></main>
 <script>
@@ -795,7 +873,7 @@ async function request(path, data) {
     body: data ? JSON.stringify(data) : undefined,
   });
   const value = await response.json();
-  if (!response.ok) throw Error(value.error || 'Request failed');
+  if (!response.ok) throw Error(value.error || '请求失败');
   return value;
 }
 
@@ -803,7 +881,7 @@ function aliasesFrom(value) {
   return value.split(',').map(alias => alias.trim()).filter(Boolean);
 }
 
-function sourceLink(record, label = 'Open source memory') {
+function sourceLink(record, label = '打开来源记忆') {
   if (!record?.source_ref?.href) return null;
   const link = document.createElement('a');
   link.className = 'source'; link.href = record.source_ref.href; link.textContent = label;
@@ -819,7 +897,7 @@ function section(title) {
 async function loadList(query = '') {
   app.replaceChildren();
   const find = document.createElement('form');
-  find.innerHTML = '<label>Find a person by name or alias<input name="query"></label><button>Find</button>';
+  find.innerHTML = '<label>按姓名或别名查找人物<input name="query"></label><button>查找</button>';
   find.elements.query.value = query;
   find.addEventListener('submit', event => {
     event.preventDefault(); loadList(find.elements.query.value.trim());
@@ -827,10 +905,10 @@ async function loadList(query = '') {
   app.append(find);
 
   const create = document.createElement('form');
-  create.innerHTML = '<h2>Create a person</h2><label>Name<input name="name" required></label>' +
-    '<label>Display name<input name="display_name"></label>' +
-    '<label>Aliases<input name="aliases" placeholder="Nickname, alternate spelling"></label>' +
-    '<button>Create page</button>';
+  create.innerHTML = '<h2>创建人物页</h2><label>姓名<input name="name" required></label>' +
+    '<label>显示名称<input name="display_name"></label>' +
+    '<label>别名<input name="aliases" placeholder="昵称、其他拼写"></label>' +
+    '<button>创建人物页</button>';
   create.addEventListener('submit', async event => {
     event.preventDefault();
     try {
@@ -846,10 +924,10 @@ async function loadList(query = '') {
 
   try {
     const people = await request('/api/people' + (query ? '?' + new URLSearchParams({ q: query }) : ''));
-    const list = section(query ? `Matches for “${query}”` : 'People');
+    const list = section(query ? `“${query}”的匹配结果` : '人物');
     if (!people.length) {
       const empty = document.createElement('p'); empty.className = 'muted';
-      empty.textContent = 'No people found.'; list.append(empty);
+      empty.textContent = '没有找到人物。'; list.append(empty);
     }
     for (const person of people) {
       const item = document.createElement('article');
@@ -858,11 +936,11 @@ async function loadList(query = '') {
       const canonical = document.createElement('div'); canonical.className = 'muted';
       canonical.textContent = person.display_name === person.name ? '' : person.name;
       const aliases = document.createElement('div'); aliases.className = 'muted';
-      aliases.textContent = person.aliases.length ? `Also known as ${person.aliases.join(', ')}` : '';
+      aliases.textContent = person.aliases.length ? `别名：${person.aliases.join('、')}` : '';
       item.append(link, canonical, aliases); list.append(item);
     }
     app.append(list);
-    status.textContent = `${people.length} ${people.length === 1 ? 'person' : 'people'}`;
+    status.textContent = `${people.length} 位人物`;
   } catch (error) { status.textContent = error.message; }
 }
 
@@ -874,18 +952,18 @@ async function loadPerson(identifier) {
     const title = document.createElement('h2'); title.textContent = person.display_name; app.append(title);
     if (person.display_name !== person.name) {
       const canonical = document.createElement('p'); canonical.className = 'muted';
-      canonical.textContent = `Name: ${person.name}`; app.append(canonical);
+      canonical.textContent = `姓名：${person.name}`; app.append(canonical);
     }
     if (person.aliases.length) {
       const aliases = document.createElement('p'); aliases.className = 'muted';
-      aliases.textContent = `Also known as ${person.aliases.join(', ')}`; app.append(aliases);
+      aliases.textContent = `别名：${person.aliases.join('、')}`; app.append(aliases);
     }
 
     const details = document.createElement('details');
-    const summary = document.createElement('summary'); summary.textContent = 'Edit name and aliases';
+    const summary = document.createElement('summary'); summary.textContent = '编辑姓名和别名';
     const edit = document.createElement('form');
-    edit.innerHTML = '<label>Display name<input name="display_name"></label>' +
-      '<label>Aliases<input name="aliases"></label><button>Save details</button>';
+    edit.innerHTML = '<label>显示名称<input name="display_name"></label>' +
+      '<label>别名<input name="aliases"></label><button>保存信息</button>';
     edit.elements.display_name.value = person.display_name;
     edit.elements.aliases.value = person.aliases.join(', ');
     edit.addEventListener('submit', async event => {
@@ -901,10 +979,10 @@ async function loadPerson(identifier) {
     details.append(summary, edit); app.append(details);
 
     const columns = document.createElement('div'); columns.className = 'columns';
-    const pinned = section('Pinned notes');
+    const pinned = section('置顶笔记');
     if (!person.pinned_notes.length) {
       const empty = document.createElement('p'); empty.className = 'muted';
-      empty.textContent = 'No pinned notes.'; pinned.append(empty);
+      empty.textContent = '还没有置顶笔记。'; pinned.append(empty);
     }
     for (const note of person.pinned_notes) {
       const card = document.createElement('article');
@@ -912,15 +990,15 @@ async function loadPerson(identifier) {
       const source = sourceLink(note); if (source) card.append(source);
       const editLink = document.createElement('a');
       editLink.className = 'source'; editLink.href = `#conversation-${note.id}`;
-      editLink.textContent = 'Edit note'; card.append(editLink);
+      editLink.textContent = '编辑笔记'; card.append(editLink);
       pinned.append(card);
     }
     columns.append(pinned);
 
     const noteForm = document.createElement('form');
-    noteForm.innerHTML = '<h2>Add a meeting note</h2><label>What happened<textarea name="content" required></textarea></label>' +
-      '<label>Link existing memory IDs<input name="memory_ids" placeholder="12, 18"></label>' +
-      '<label><input type="checkbox" name="pinned"> Pin this note</label><button>Save meeting note</button>';
+    noteForm.innerHTML = '<h2>添加会议记录</h2><label>记录内容<textarea name="content" required></textarea></label>' +
+      '<label>关联已有记忆编号<input name="memory_ids" placeholder="12, 18"></label>' +
+      '<label><input type="checkbox" name="pinned"> 置顶此记录</label><button>保存会议记录</button>';
     noteForm.addEventListener('submit', async event => {
       event.preventDefault();
       try {
@@ -934,9 +1012,9 @@ async function loadPerson(identifier) {
     });
     columns.append(noteForm); app.append(columns);
 
-    const linked = section('Linked memories');
+    const linked = section('关联记忆');
     const linkForm = document.createElement('form');
-    linkForm.innerHTML = '<label>Find an existing memory<input name="query" required placeholder="Search a topic or phrase"></label><button>Search memories</button>';
+    linkForm.innerHTML = '<label>查找已有记忆<input name="query" required placeholder="搜索主题或短语"></label><button>搜索记忆</button>';
     const memoryResults = document.createElement('div');
     linkForm.addEventListener('submit', async event => {
       event.preventDefault();
@@ -951,16 +1029,16 @@ async function loadPerson(identifier) {
           card.className = 'memory-result';
           const details = document.createElement('div');
           const heading = document.createElement('h3');
-          heading.textContent = memory.title || `Memory #${memory.id}`;
+          heading.textContent = memory.title || `记忆 #${memory.id}`;
           const excerpt = document.createElement('p');
           excerpt.textContent = memory.snippet || '';
           const source = document.createElement('a');
           source.href = `/records/${memory.id}`;
-          source.textContent = 'Open memory';
+          source.textContent = '打开记忆';
           details.append(heading, excerpt, source);
           const add = document.createElement('button');
           add.type = 'button';
-          add.textContent = linkedIds.has(Number(memory.id)) ? 'Linked' : 'Link memory';
+          add.textContent = linkedIds.has(Number(memory.id)) ? '已关联' : '关联记忆';
           add.disabled = linkedIds.has(Number(memory.id));
           add.addEventListener('click', async () => {
             try {
@@ -974,7 +1052,7 @@ async function loadPerson(identifier) {
         if (!memoryResults.childElementCount) {
           const empty = document.createElement('p');
           empty.className = 'muted';
-          empty.textContent = 'No memories found.';
+          empty.textContent = '没有找到记忆。';
           memoryResults.append(empty);
         }
       } catch (error) { status.textContent = error.message; }
@@ -982,10 +1060,10 @@ async function loadPerson(identifier) {
     linked.append(linkForm, memoryResults);
     for (const memory of person.linked_memories) {
       const card = document.createElement('article');
-      const heading = document.createElement('h3'); heading.textContent = memory.title || `Memory #${memory.id}`;
+      const heading = document.createElement('h3'); heading.textContent = memory.title || `记忆 #${memory.id}`;
       const content = document.createElement('pre'); content.textContent = memory.content;
       const source = sourceLink(memory);
-      const unlink = document.createElement('button'); unlink.className = 'secondary'; unlink.textContent = 'Unlink';
+      const unlink = document.createElement('button'); unlink.className = 'secondary'; unlink.textContent = '取消关联';
       unlink.addEventListener('click', async () => {
         try {
           await request(`/api/people/${person.id}/unlink`, { memory_id: memory.id });
@@ -996,18 +1074,18 @@ async function loadPerson(identifier) {
     }
     app.append(linked);
 
-    const conversations = section('Conversations');
+    const conversations = section('对话记录');
     const notes = [...person.conversations].sort((left, right) => left.created_at.localeCompare(right.created_at) || left.id - right.id);
     if (!notes.length) {
       const empty = document.createElement('p'); empty.className = 'muted';
-      empty.textContent = 'No conversation notes yet.'; conversations.append(empty);
+      empty.textContent = '还没有对话记录。'; conversations.append(empty);
     }
     for (const note of notes) {
       const card = document.createElement('article');
       card.id = `conversation-${note.id}`;
       const date = document.createElement('div'); date.className = 'muted'; date.textContent = note.created_at;
       const text = document.createElement('textarea'); text.value = note.content;
-      const save = document.createElement('button'); save.textContent = 'Save note';
+      const save = document.createElement('button'); save.textContent = '保存笔记';
       save.addEventListener('click', async () => {
         try {
           await request(`/api/people/${person.id}/notes/${note.id}`, { content: text.value });
@@ -1015,7 +1093,7 @@ async function loadPerson(identifier) {
         } catch (error) { status.textContent = error.message; }
       });
       const toggle = document.createElement('button'); toggle.className = 'secondary';
-      toggle.textContent = note.pinned ? 'Unpin' : 'Pin';
+      toggle.textContent = note.pinned ? '取消置顶' : '置顶';
       toggle.addEventListener('click', async () => {
         try {
           await request(`/api/people/${person.id}/notes/${note.id}`, { pinned: !note.pinned });
@@ -1025,7 +1103,7 @@ async function loadPerson(identifier) {
       card.append(date, text); const source = sourceLink(note); if (source) card.append(source);
       for (const memory of note.memories) {
         const context = document.createElement('div'); context.className = 'muted';
-        context.textContent = `Linked memory #${memory.id}: ${memory.title || memory.content}`;
+        context.textContent = `关联的记忆 #${memory.id}：${memory.title || memory.content}`;
         const contextSource = sourceLink(memory);
         if (contextSource) context.append(contextSource);
         card.append(context);
@@ -1054,10 +1132,10 @@ window.addEventListener('popstate', () => {
 
 
 _INBOX_PAGE = r'''<!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Memory Hub Daily Review</title>
+<title>每日复盘 · 个人记忆库</title>
 <style>
 body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
 form, article { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
@@ -1072,14 +1150,14 @@ a { color: #145fc0; }
 pre { white-space: pre-wrap; font: inherit; }
 </style>
 <body>
-<h1>Daily memory review</h1>
-<p><a href="/">Search memories</a> · <a href="/people">People</a> · <a href="/profiles/">Profiles</a></p>
+<h1>每日记忆复盘</h1>
+<p><a href="/">搜索记忆</a> · <a href="/people">人物</a> · <a href="/profiles/">资料页</a></p>
 <form id="capture">
-  <label>Capture a thought, link, or decision<textarea name="content" required></textarea></label>
-  <label>Tags (comma separated)<input name="tags"></label>
-  <label>Source<input name="source" placeholder="meeting, browser, etc."></label>
-  <label>Source URL<input name="source_url" type="url" placeholder="https://example.com/article"></label>
-  <button>Capture</button>
+  <label>记录想法、链接或决定<textarea name="content" required></textarea></label>
+  <label>标签（用逗号分隔）<input name="tags"></label>
+  <label>来源<input name="source" placeholder="会议、浏览器等"></label>
+  <label>来源网址<input name="source_url" type="url" placeholder="https://example.com/article"></label>
+  <button>记录</button>
 </form>
 <div id="status" class="muted"></div>
 <main id="items"></main>
@@ -1094,16 +1172,16 @@ async function request(path, data) {
     body: data ? JSON.stringify(data) : undefined,
   });
   const value = await response.json();
-  if (!response.ok) throw Error(value.error || 'Request failed');
+  if (!response.ok) throw Error(value.error || '请求失败');
   return value;
 }
 function render(item) {
   const article = document.createElement('article');
   const heading = document.createElement('h2');
-  heading.textContent = `Inbox #${item.id}`;
+  heading.textContent = `收件箱条目 #${item.id}`;
   const date = document.createElement('div');
   date.className = 'muted';
-  date.textContent = `${item.captured_at} · ${item.source || 'No source'}`;
+  date.textContent = `${item.captured_at} · ${item.source || '未注明来源'}`;
   const content = document.createElement('pre');
   content.textContent = item.content;
   article.append(heading, date, content);
@@ -1111,7 +1189,7 @@ function render(item) {
     const source = document.createElement('a');
     source.href = item.source_url;
     source.rel = 'noreferrer';
-    source.textContent = 'Open source URL';
+    source.textContent = '打开来源网址';
     article.append(source);
   }
   for (const tag of item.tags || []) {
@@ -1123,16 +1201,16 @@ function render(item) {
     related.className = 'related';
     const link = document.createElement('a');
     link.href = `/records/${memory.id}`;
-    link.textContent = `Memory #${memory.id}: ${memory.title || memory.snippet || memory.content}`;
+    link.textContent = `记忆 #${memory.id}：${memory.title || memory.snippet || memory.content}`;
     related.append(link);
     article.append(related);
   }
   const actions = document.createElement('p');
   for (const [label, action] of [
-    ['Edit', async () => { const text = prompt('Edit inbox item', item.content); if (text !== null) await request(`/api/inbox/${item.id}/edit`, { content: text }); }],
-    ['Tags', async () => { const text = prompt('Tags, comma separated', (item.tags || []).join(', ')); if (text !== null) await request(`/api/inbox/${item.id}/tag`, { tags: text.split(',').map(tag => tag.trim()).filter(Boolean) }); }],
-    ['Promote', async () => { await request(`/api/inbox/${item.id}/promote`, {}); }],
-    ['Archive', async () => { await request(`/api/inbox/${item.id}/archive`, {}); }],
+    ['编辑', async () => { const text = prompt('编辑收件箱条目', item.content); if (text !== null) await request(`/api/inbox/${item.id}/edit`, { content: text }); }],
+    ['标签', async () => { const text = prompt('请输入标签，用逗号分隔', (item.tags || []).join(', ')); if (text !== null) await request(`/api/inbox/${item.id}/tag`, { tags: text.split(',').map(tag => tag.trim()).filter(Boolean) }); }],
+    ['提升为记忆', async () => { await request(`/api/inbox/${item.id}/promote`, {}); }],
+    ['归档', async () => { await request(`/api/inbox/${item.id}/archive`, {}); }],
   ]) {
     const button = document.createElement('button'); button.textContent = label;
     button.addEventListener('click', async () => { try { await action(); await load(); } catch (error) { status.textContent = error.message; } });
@@ -1145,7 +1223,7 @@ async function load() {
   items.replaceChildren();
   try {
     const values = await request('/api/inbox?date=today');
-    status.textContent = values.length ? `${values.length} item${values.length === 1 ? '' : 's'} to review today` : 'Inbox clear for today.';
+    status.textContent = values.length ? `今天有 ${values.length} 条待复盘` : '今天没有待复盘条目。';
     for (const item of values) items.append(render(item));
   } catch (error) { status.textContent = error.message; }
 }

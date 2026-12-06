@@ -13,87 +13,95 @@ from memory_hub.store import default_db_path
 
 
 def _add_common_options(parser: argparse.ArgumentParser) -> None:
+    _set_help_text(parser)
     parser.add_argument("--db", dest="db_path", default=argparse.SUPPRESS,
-                        help="SQLite database path")
+                        help="SQLite 数据库路径")
     parser.add_argument("--json", dest="json_output", action="store_true",
-                        default=argparse.SUPPRESS, help="print results as JSON")
+                        default=argparse.SUPPRESS, help="以 JSON 格式输出")
+
+
+def _set_help_text(parser: argparse.ArgumentParser) -> None:
+    for action in parser._actions:
+        if action.dest == "help":
+            action.help = "显示此帮助信息并退出"
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="memory-hub people",
-                                     description="Keep linked memories and notes for people")
+                                     description="管理人物关联记忆、会谈笔记和待办事项")
+    _set_help_text(parser)
     parser.add_argument("--db", dest="db_path", default=None,
-                        help="SQLite database path")
+                        help="SQLite 数据库路径")
     parser.add_argument("--json", dest="json_output", action="store_true",
-                        default=False, help="print results as JSON")
+                        default=False, help="以 JSON 格式输出")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    add = commands.add_parser("add", help="add a person")
-    add.add_argument("name", help="person's name")
-    add.add_argument("--display-name", help="name shown on the person's page")
-    add.add_argument("--alias", action="append", default=[], help="name or nickname, repeatable")
+    add = commands.add_parser("add", help="添加人物")
+    add.add_argument("name", help="人物姓名")
+    add.add_argument("--display-name", help="人物页面显示的姓名")
+    add.add_argument("--alias", action="append", default=[], help="姓名或昵称，可重复指定")
     _add_common_options(add)
 
-    find = commands.add_parser("find", help="find people by name or alias")
-    find.add_argument("query", nargs="?", help="name or alias to search for")
+    find = commands.add_parser("find", help="按姓名或别名查找人物")
+    find.add_argument("query", nargs="?", help="要查找的姓名或别名")
     _add_common_options(find)
 
-    edit = commands.add_parser("edit", help="edit a person's display name or aliases")
-    edit.add_argument("person_id", help="person ID, name, or alias")
-    edit.add_argument("--display-name", help="set the displayed name")
-    edit.add_argument("--clear-display-name", action="store_true", help="use the canonical name")
-    edit.add_argument("--alias", action="append", help="replace aliases, repeatable")
-    edit.add_argument("--clear-aliases", action="store_true", help="remove all aliases")
+    edit = commands.add_parser("edit", help="修改人物显示姓名或别名")
+    edit.add_argument("person_id", help="人物编号、姓名或别名")
+    edit.add_argument("--display-name", help="设置显示姓名")
+    edit.add_argument("--clear-display-name", action="store_true", help="使用人物原始姓名")
+    edit.add_argument("--alias", action="append", help="替换别名，可重复指定")
+    edit.add_argument("--clear-aliases", action="store_true", help="删除所有别名")
     _add_common_options(edit)
 
-    link = commands.add_parser("link", help="link an existing memory to a person")
-    link.add_argument("person_id", help="person ID, name, or alias")
-    link.add_argument("memory_id", help="existing memory ID")
+    link = commands.add_parser("link", help="将现有记忆关联到人物")
+    link.add_argument("person_id", help="人物编号、姓名或别名")
+    link.add_argument("memory_id", help="现有记忆编号")
     _add_common_options(link)
 
-    unlink = commands.add_parser("unlink", help="unlink a memory without deleting it")
-    unlink.add_argument("person_id", help="person ID, name, or alias")
-    unlink.add_argument("memory_id", help="existing memory ID")
+    unlink = commands.add_parser("unlink", help="取消记忆与人物的关联，不删除记忆")
+    unlink.add_argument("person_id", help="人物编号、姓名或别名")
+    unlink.add_argument("memory_id", help="现有记忆编号")
     _add_common_options(unlink)
 
-    note = commands.add_parser("note", help="record a note about a person")
-    note.add_argument("person_id", help="person ID")
-    note.add_argument("content", help="meeting or conversation note")
+    note = commands.add_parser("note", help="记录人物笔记")
+    note.add_argument("person_id", help="人物编号")
+    note.add_argument("content", help="会谈或对话笔记")
     note.add_argument("--memory-id", action="append", type=int, default=[],
-                      help="link an existing memory, repeatable")
-    note.add_argument("--follow-up", help="promised follow-up date in YYYY-MM-DD format")
-    note.add_argument("--commitment", help="short description of the promised follow-up")
-    note.add_argument("--pin", action="store_true", help="also keep this note in pinned notes")
+                      help="关联现有记忆，可重复指定")
+    note.add_argument("--follow-up", help="承诺跟进的日期，格式为 YYYY-MM-DD")
+    note.add_argument("--commitment", help="简短描述承诺的后续事项")
+    note.add_argument("--pin", action="store_true", help="同时将此笔记设为置顶")
     _add_common_options(note)
 
-    edit_note = commands.add_parser("edit-note", help="edit a conversation or pinned note")
-    edit_note.add_argument("note_id", help="person note ID")
-    edit_note.add_argument("content", help="replacement note text")
+    edit_note = commands.add_parser("edit-note", help="修改会谈笔记或置顶笔记")
+    edit_note.add_argument("note_id", help="人物笔记编号")
+    edit_note.add_argument("content", help="替换后的笔记文本")
     _add_common_options(edit_note)
 
-    pin_note = commands.add_parser("pin-note", help="pin a person note")
-    pin_note.add_argument("note_id", help="person note ID")
+    pin_note = commands.add_parser("pin-note", help="置顶人物笔记")
+    pin_note.add_argument("note_id", help="人物笔记编号")
     _add_common_options(pin_note)
 
-    unpin_note = commands.add_parser("unpin-note", help="unpin a person note")
-    unpin_note.add_argument("note_id", help="person note ID")
+    unpin_note = commands.add_parser("unpin-note", help="取消置顶人物笔记")
+    unpin_note.add_argument("note_id", help="人物笔记编号")
     _add_common_options(unpin_note)
 
-    show = commands.add_parser("show", help="show a person's notes and commitments")
-    show.add_argument("person_id", help="person ID")
+    show = commands.add_parser("show", help="查看人物笔记和待办事项")
+    show.add_argument("person_id", help="人物编号")
     _add_common_options(show)
 
-    agenda = commands.add_parser("agenda", help="show overdue and upcoming commitments")
-    agenda.add_argument("--on", help="treat this YYYY-MM-DD as today")
+    agenda = commands.add_parser("agenda", help="查看逾期和即将到期的待办事项")
+    agenda.add_argument("--on", help="指定今天的日期，格式为 YYYY-MM-DD")
     _add_common_options(agenda)
 
-    complete = commands.add_parser("complete", help="complete a follow-up")
-    complete.add_argument("follow_up_id", help="follow-up ID")
+    complete = commands.add_parser("complete", help="完成一项待办跟进")
+    complete.add_argument("follow_up_id", help="待办事项编号")
     _add_common_options(complete)
 
-    reschedule = commands.add_parser("reschedule", help="change a follow-up date")
-    reschedule.add_argument("follow_up_id", help="follow-up ID")
-    reschedule.add_argument("due_date", help="new date in YYYY-MM-DD format")
+    reschedule = commands.add_parser("reschedule", help="修改待办跟进日期")
+    reschedule.add_argument("follow_up_id", help="待办事项编号")
+    reschedule.add_argument("due_date", help="新日期，格式为 YYYY-MM-DD")
     _add_common_options(reschedule)
     return parser
 

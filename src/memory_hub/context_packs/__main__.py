@@ -75,11 +75,15 @@ def run_demo(database: Path, output: Path) -> dict[str, object]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m memory_hub.context_packs")
+    parser = argparse.ArgumentParser(
+        prog="python -m memory_hub.context_packs", description="演示上下文包的创建、修改和导出"
+    )
+    parser._actions[0].help = "显示此帮助信息并退出"
     commands = parser.add_subparsers(dest="command", required=True)
-    demo = commands.add_parser("demo", help="build and export a saved context pack")
-    demo.add_argument("--database", type=Path, required=True, help="SQLite database path")
-    demo.add_argument("--out", type=Path, required=True, help="Markdown output path")
+    demo = commands.add_parser("demo", help="创建并导出已保存的上下文包")
+    demo._actions[0].help = "显示此帮助信息并退出"
+    demo.add_argument("--database", type=Path, required=True, help="SQLite 数据库路径")
+    demo.add_argument("--out", type=Path, required=True, help="Markdown 输出路径")
     args = parser.parse_args(argv)
     result = run_demo(args.database, args.out)
     pack = result["pack"]

@@ -1,0 +1,105 @@
+[
+  {
+    "id": "demo-garden-sensor",
+    "title": "温室传感器讨论",
+    "create_time": 1764585600,
+    "current_node": "garden-assistant-current",
+    "mapping": {
+      "garden-root": {"id": "garden-root", "message": null, "parent": null, "children": ["garden-user"]},
+      "garden-user": {
+        "id": "garden-user",
+        "message": {
+          "author": {"role": "user"},
+          "content": {"content_type": "text", "parts": ["小温室应该怎样安排传感器？"]},
+          "create_time": 1764585660
+        },
+        "parent": "garden-root",
+        "children": ["garden-assistant"]
+      },
+      "garden-assistant": {
+        "id": "garden-assistant",
+        "message": {
+          "author": {"role": "assistant"},
+          "content": {"content_type": "text", "parts": ["先比较校准稳定性和数据导出方式。"]},
+          "create_time": 1764585720
+        },
+        "parent": "garden-user",
+        "children": ["garden-followup"]
+      },
+      "garden-followup": {
+        "id": "garden-followup",
+        "message": {
+          "author": {"role": "user"},
+          "content": {"content_type": "text", "parts": ["给出一句明确建议。"]},
+          "create_time": 1764585780
+        },
+        "parent": "garden-assistant",
+        "children": ["garden-assistant-current", "garden-assistant-alternative"]
+      },
+      "garden-assistant-current": {
+        "id": "garden-assistant-current",
+        "message": {
+          "author": {"role": "assistant"},
+          "content": {"content_type": "text", "parts": ["选择青叶传感器，因为校准记录容易导出；检索标记 ORCHID4917。"]},
+          "create_time": 1764585840
+        },
+        "parent": "garden-followup",
+        "children": []
+      },
+      "garden-assistant-alternative": {
+        "id": "garden-assistant-alternative",
+        "message": {
+          "author": {"role": "assistant"},
+          "content": {"content_type": "text", "parts": ["选择雨痕传感器，因为外壳更容易清洁。"]},
+          "create_time": 1764585900
+        },
+        "parent": "garden-followup",
+        "children": []
+      }
+    }
+  },
+  {
+    "id": "demo-weekly-review",
+    "title": "每周复盘",
+    "create_time": 1764672000,
+    "current_node": "review-attachment",
+    "mapping": {
+      "review-root": {"id": "review-root", "message": null, "parent": null, "children": ["review-user"]},
+      "review-user": {
+        "id": "review-user",
+        "message": {
+          "author": {"role": "user"},
+          "content": {"content_type": "text", "parts": ["这周最重要的下一步是什么？"]},
+          "create_time": 1764672060
+        },
+        "parent": "review-root",
+        "children": ["review-assistant"]
+      },
+      "review-assistant": {
+        "id": "review-assistant",
+        "message": {
+          "author": {"role": "assistant"},
+          "content": {"content_type": "text", "parts": ["先完成传感器的校准记录。"]},
+          "create_time": 1764672120
+        },
+        "parent": "review-user",
+        "children": ["review-attachment"]
+      },
+      "review-attachment": {
+        "id": "review-attachment",
+        "message": {
+          "author": {"role": "user"},
+          "content": {
+            "content_type": "multimodal_text",
+            "parts": [
+              {"content_type": "image_asset_pointer", "asset_pointer": "file-service://demo-attachment"}
+            ]
+          },
+          "create_time": 1764672180
+        },
+        "parent": "review-assistant",
+        "children": []
+      }
+    }
+  }
+]

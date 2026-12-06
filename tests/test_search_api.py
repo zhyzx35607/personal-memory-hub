@@ -70,7 +70,7 @@ def test_browser_api_and_source_record_navigation(tmp_path: Path) -> None:
         with urlopen(base + f"/api/records/{record['id']}") as response:
             assert json.load(response)["content"] == "Launch decision for the demo."
         with urlopen(base + f"/records/{record['id']}") as response:
-            assert "Source record" in response.read().decode("utf-8")
+            assert "来源记录" in response.read().decode("utf-8")
     finally:
         server.shutdown()
         server.server_close()
@@ -95,7 +95,7 @@ def test_browser_context_pack_preview_save_and_markdown_export(tmp_path: Path) -
     headers = {"Content-Type": "application/json"}
     try:
         with urlopen(base + "/") as response:
-            assert "Context packs" in response.read().decode("utf-8")
+            assert "上下文包" in response.read().decode("utf-8")
         preview_request = Request(
             base + "/api/context-packs/preview", data=json.dumps(payload).encode(), headers=headers
         )
