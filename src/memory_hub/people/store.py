@@ -34,6 +34,7 @@ class PeopleStore:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     name TEXT NOT NULL,
                     display_name TEXT,
+                    remarks TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS person_aliases (
@@ -68,6 +69,16 @@ class PeopleStore:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS person_topics (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+                    content TEXT NOT NULL,
+                    completed_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS person_topics_person
+                    ON person_topics(person_id, created_at, id);
                 CREATE INDEX IF NOT EXISTS follow_ups_open_due
                     ON follow_ups(completed_at, due_date);
                 """
@@ -75,6 +86,8 @@ class PeopleStore:
             people_columns = {row["name"] for row in connection.execute("PRAGMA table_info(people)")}
             if "display_name" not in people_columns:
                 connection.execute("ALTER TABLE people ADD COLUMN display_name TEXT")
+            if "remarks" not in people_columns:
+                connection.execute("ALTER TABLE people ADD COLUMN remarks TEXT NOT NULL DEFAULT ''")
             note_columns = {row["name"] for row in connection.execute("PRAGMA table_info(person_notes)")}
             if "pinned" not in note_columns:
                 connection.execute(
@@ -95,6 +108,7 @@ class PeopleStore:
             "id": row["id"],
             "name": row["name"],
             "display_name": row["display_name"] or row["name"],
+            "remarks": row["remarks"] or "",
             "aliases": [alias["alias"] for alias in aliases],
             "created_at": row["created_at"],
         }
@@ -107,6 +121,17 @@ class PeopleStore:
             "note_id": row["note_id"],
             "content": row["content"],
             "due_date": row["due_date"],
+            "completed_at": row["completed_at"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    @staticmethod
+    def _topic(row: sqlite3.Row) -> dict[str, object]:
+        return {
+            "id": row["id"],
+            "person_id": row["person_id"],
+            "content": row["content"],
             "completed_at": row["completed_at"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -156,6 +181,7 @@ class PeopleStore:
         *,
         display_name: str | None = None,
         aliases: list[str] | None = None,
+        remarks: str = "",
     ) -> dict[str, object]:
         """Create a person and return their stable database ID."""
         name = name.strip()
@@ -164,8 +190,8 @@ class PeopleStore:
         now = _timestamp()
         with self.memories._connection() as connection:
             cursor = connection.execute(
-                "INSERT INTO people(name, display_name, created_at) VALUES (?, ?, ?)",
-                (name, display_name.strip() or None if display_name else None, now),
+                "INSERT INTO people(name, display_name, remarks, created_at) VALUES (?, ?, ?, ?)",
+                (name, display_name.strip() or None if display_name else None, remarks.strip(), now),
             )
             row = connection.execute("SELECT * FROM people WHERE id = ?", (cursor.lastrowid,)).fetchone()
             self._set_aliases(connection, row["id"], aliases or [])
@@ -204,6 +230,7 @@ class PeopleStore:
         display_name: str | None = None,
         clear_display_name: bool = False,
         aliases: list[str] | None = None,
+        remarks: str | None = None,
     ) -> dict[str, object] | None:
         """Update user-authored display details for a person."""
         with self.memories._connection() as connection:
@@ -218,6 +245,11 @@ class PeopleStore:
                 )
             if aliases is not None:
                 self._set_aliases(connection, person["id"], aliases)
+            if remarks is not None:
+                connection.execute(
+                    "UPDATE people SET remarks = ? WHERE id = ?",
+                    (remarks.strip(), person["id"]),
+                )
             row = connection.execute("SELECT * FROM people WHERE id = ?", (person["id"],)).fetchone()
             return self._person(row, connection)
 
@@ -422,6 +454,109 @@ class PeopleStore:
                 )
             return self._get_note(connection, identifier)
 
+    def add_topic(self, person_id: int | str, content: str) -> dict[str, object] | None:
+        """Save a user-authored topic to bring up in a future conversation."""
+        content = content.strip()
+        if not content:
+            raise ValueError("待聊话题不能为空")
+        now = _timestamp()
+        with self.memories._connection() as connection:
+            person = self._person_row(connection, person_id)
+            if person is None:
+                return None
+            cursor = connection.execute(
+                """INSERT INTO person_topics(person_id, content, created_at, updated_at)
+                   VALUES (?, ?, ?, ?)""",
+                (person["id"], content, now, now),
+            )
+            row = connection.execute(
+                "SELECT * FROM person_topics WHERE id = ?", (cursor.lastrowid,)
+            ).fetchone()
+            return self._topic(row)
+
+    def edit_topic(
+        self, person_id: int | str, topic_id: int | str, content: str
+    ) -> dict[str, object] | None:
+        """Edit a topic only when it belongs to the requested person."""
+        content = content.strip()
+        if not content:
+            raise ValueError("待聊话题不能为空")
+        try:
+            identifier = int(topic_id)
+        except (TypeError, ValueError):
+            return None
+        with self.memories._connection() as connection:
+            person = self._person_row(connection, person_id)
+            if person is None:
+                return None
+            now = _timestamp()
+            cursor = connection.execute(
+                """UPDATE person_topics SET content = ?, updated_at = ?
+                   WHERE id = ? AND person_id = ?""",
+                (content, now, identifier, person["id"]),
+            )
+            if cursor.rowcount == 0:
+                return None
+            row = connection.execute(
+                "SELECT * FROM person_topics WHERE id = ?", (identifier,)
+            ).fetchone()
+            return self._topic(row)
+
+    def complete_topic(
+        self, person_id: int | str, topic_id: int | str
+    ) -> dict[str, object] | None:
+        """Mark a topic as discussed, preserving the first completion time."""
+        try:
+            identifier = int(topic_id)
+        except (TypeError, ValueError):
+            return None
+        with self.memories._connection() as connection:
+            person = self._person_row(connection, person_id)
+            if person is None:
+                return None
+            now = _timestamp()
+            cursor = connection.execute(
+                """UPDATE person_topics
+                   SET completed_at = coalesce(completed_at, ?), updated_at = ?
+                   WHERE id = ? AND person_id = ?""",
+                (now, now, identifier, person["id"]),
+            )
+            if cursor.rowcount == 0:
+                return None
+            row = connection.execute(
+                "SELECT * FROM person_topics WHERE id = ?", (identifier,)
+            ).fetchone()
+            return self._topic(row)
+
+    @staticmethod
+    def _review_sheet(person: dict[str, object], memories: list[dict[str, object]],
+                      notes: list[dict[str, object]], topics: list[dict[str, object]]) -> str:
+        """Render a copy-ready review from only the person's saved context."""
+        lines = [f"与{person['display_name']}交流前回顾"]
+        remarks = str(person.get("remarks") or "").strip()
+        if remarks:
+            lines.extend(["", "联系人备注", remarks])
+        if memories:
+            lines.extend(["", "关联记忆（按沟通时间排序）"])
+            for memory in memories:
+                date_label = memory.get("occurrence_date") or str(memory.get("created_at", ""))[:10]
+                title = memory.get("title") or f"记忆 #{memory['id']}"
+                lines.extend([
+                    f"- {date_label} · {title}（记忆 #{memory['id']}）",
+                    str(memory["content"]).strip(),
+                    f"  原文：{memory['source_ref']['href']}",
+                ])
+        if notes:
+            lines.extend(["", "我记下的沟通内容"])
+            for note in notes:
+                created = str(note.get("created_at", ""))[:10]
+                lines.append(f"- {created} · {note['content']}")
+        open_topics = [topic for topic in topics if not topic["completed_at"]]
+        if open_topics:
+            lines.extend(["", "待聊话题"])
+            lines.extend(f"- {topic['content']}" for topic in open_topics)
+        return "\n".join(lines)
+
     def show(self, person_id: int | str) -> dict[str, object] | None:
         """Return one person's notes, linked memories, and follow-ups."""
         with self.memories._connection() as connection:
@@ -436,6 +571,10 @@ class PeopleStore:
                 "SELECT * FROM follow_ups WHERE person_id = ? ORDER BY due_date, id",
                 (row["id"],),
             ).fetchall()
+            topics = connection.execute(
+                "SELECT * FROM person_topics WHERE person_id = ? ORDER BY created_at, id",
+                (row["id"],),
+            ).fetchall()
             note_records = [self._get_note(connection, note["id"]) for note in notes]
             memory_ids = {
                 item["memory_id"]
@@ -448,7 +587,8 @@ class PeopleStore:
                 memory["id"] for note in note_records for memory in note["memories"]
             )
             memory_rows = connection.execute(
-                f"SELECT * FROM notes WHERE id IN ({', '.join('?' for _ in memory_ids)}) ORDER BY created_at, id"
+                f"SELECT * FROM notes WHERE id IN ({', '.join('?' for _ in memory_ids)}) "
+                "ORDER BY coalesce(nullif(occurrence_date, ''), substr(created_at, 1, 10)), created_at, id"
                 if memory_ids else "SELECT * FROM notes WHERE 0",
                 tuple(memory_ids),
             ).fetchall()
@@ -461,20 +601,26 @@ class PeopleStore:
                 }
                 memories.append(memory)
             person_record = self._person(row, connection)
+            topic_records = [self._topic(item) for item in topics]
+            linked_memories = [
+                memory for memory in memories
+                if connection.execute(
+                    "SELECT 1 FROM person_memories WHERE person_id = ? AND memory_id = ?",
+                    (row["id"], memory["id"]),
+                ).fetchone()
+            ]
             return {
                 **person_record,
-                "linked_memories": [
-                    memory for memory in memories
-                    if connection.execute(
-                        "SELECT 1 FROM person_memories WHERE person_id = ? AND memory_id = ?",
-                        (row["id"], memory["id"]),
-                    ).fetchone()
-                ],
+                "linked_memories": linked_memories,
                 "notes": note_records,
                 "conversations": note_records,
                 "pinned_notes": [note for note in note_records if note["pinned"]],
                 "memories": memories,
                 "follow_ups": [self._follow_up(item) for item in follow_ups],
+                "topics": topic_records,
+                "review_sheet": self._review_sheet(
+                    person_record, linked_memories, note_records, topic_records
+                ),
             }
 
     def agenda(self, on: str | date | None = None) -> list[dict[str, object]]:

@@ -52,7 +52,7 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 </style>
 <body>
 <h1>个人记忆库</h1>
-<p><a href="/review" id="review-link">今日复习</a> · <a href="/timeline">时间线</a> · <a href="/people">人物</a> · <a href="/inbox">收件箱</a> · <a href="#bookmark-import">导入书签</a></p>
+<p><a href="/review" id="review-link">今日复习</a> · <a href="/timeline">时间线</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a> · <a href="#bookmark-import">导入书签</a></p>
 <p class="muted">搜索笔记与收件箱记录，并查看时间线和来源上下文。</p>
 <section class="pack-controls" id="bookmark-import" aria-labelledby="bookmark-import-title">
   <h2 id="bookmark-import-title">导入浏览器书签</h2>
@@ -237,7 +237,7 @@ function card(item, terms = [], isNeighbor = false) {
     const page = document.createElement('a');
     page.className = 'pill';
     page.href = '/people?' + new URLSearchParams({ name: person });
-    page.textContent = '人物主页';
+    page.textContent = '联系人页面';
     metadata.append(page);
   }
   const linkedProjects = item.projects || (item.project ? [item.project] : []);
@@ -1267,7 +1267,7 @@ pre { white-space: pre-wrap; font: inherit; margin-bottom: 0; }
 </style>
 <body>
 <h1>记忆时间线</h1>
-<p><a href="/">搜索</a> · <a href="/people">人物</a> · <a href="/inbox">收件箱</a></p>
+<p><a href="/">搜索</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a></p>
 <p class="muted">按记录日期或事件发生日期浏览记忆。没有发生日期的记忆会显示在记录日期时间线中。</p>
 <form id="timeline-filters">
   <label>关键词<input name="q" placeholder="搜索记忆"></label>
@@ -1370,7 +1370,7 @@ _PEOPLE_PAGE = r'''<!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>人物 · 个人记忆库</title>
+<title>联系人沟通记忆 · 个人记忆库</title>
 <style>
 body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 920px; margin: 2rem auto; padding: 0 1rem; }
 form, article, .panel { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
@@ -1389,8 +1389,8 @@ a { color: #145fc0; }
 pre { white-space: pre-wrap; font: inherit; }
 </style>
 <body>
-<h1><a href="/people">人物</a></h1>
-<p><a href="/">搜索记忆</a> · <a href="/inbox">收件箱</a></p>
+<h1><a href="/people">联系人</a></h1>
+<p><a href="/">搜索记忆</a> · <a href="/timeline">时间线</a> · <a href="/inbox">收件箱</a></p>
 <div id="status" class="muted" aria-live="polite"></div>
 <main id="app"></main>
 <script>
@@ -1430,7 +1430,7 @@ function section(title) {
 async function loadList(query = '') {
   app.replaceChildren();
   const find = document.createElement('form');
-  find.innerHTML = '<label>按姓名或别名查找人物<input name="query"></label><button>查找</button>';
+  find.innerHTML = '<label>按姓名或别名查找联系人<input name="query"></label><button>查找</button>';
   find.elements.query.value = query;
   find.addEventListener('submit', event => {
     event.preventDefault(); loadList(find.elements.query.value.trim());
@@ -1438,10 +1438,11 @@ async function loadList(query = '') {
   app.append(find);
 
   const create = document.createElement('form');
-  create.innerHTML = '<h2>创建人物页</h2><label>姓名<input name="name" required></label>' +
+  create.innerHTML = '<h2>创建联系人</h2><label>姓名<input name="name" required></label>' +
     '<label>显示名称<input name="display_name"></label>' +
     '<label>别名<input name="aliases" placeholder="昵称、其他拼写"></label>' +
-    '<button>创建人物页</button>';
+    '<label>备注<textarea name="remarks" placeholder="只记录你明确记下的沟通背景"></textarea></label>' +
+    '<button>创建联系人</button>';
   create.addEventListener('submit', async event => {
     event.preventDefault();
     try {
@@ -1449,6 +1450,7 @@ async function loadList(query = '') {
       const person = await request('/api/people', {
         name: form.get('name'), display_name: form.get('display_name'),
         aliases: aliasesFrom(String(form.get('aliases') || '')),
+        remarks: form.get('remarks'),
       });
       history.pushState({}, '', `/people/${person.id}`); await loadPerson(person.id);
     } catch (error) { status.textContent = error.message; }
@@ -1457,10 +1459,10 @@ async function loadList(query = '') {
 
   try {
     const people = await request('/api/people' + (query ? '?' + new URLSearchParams({ q: query }) : ''));
-    const list = section(query ? `“${query}”的匹配结果` : '人物');
+    const list = section(query ? `“${query}”的匹配结果` : '联系人');
     if (!people.length) {
       const empty = document.createElement('p'); empty.className = 'muted';
-      empty.textContent = '没有找到人物。'; list.append(empty);
+      empty.textContent = '没有找到联系人。'; list.append(empty);
     }
     for (const person of people) {
       const item = document.createElement('article');
@@ -1473,7 +1475,7 @@ async function loadList(query = '') {
       item.append(link, canonical, aliases); list.append(item);
     }
     app.append(list);
-    status.textContent = `${people.length} 位人物`;
+    status.textContent = `${people.length} 位联系人`;
   } catch (error) { status.textContent = error.message; }
 }
 
@@ -1493,18 +1495,22 @@ async function loadPerson(identifier) {
     }
 
     const details = document.createElement('details');
-    const summary = document.createElement('summary'); summary.textContent = '编辑姓名和别名';
+    const summary = document.createElement('summary'); summary.textContent = '编辑联系人信息';
     const edit = document.createElement('form');
     edit.innerHTML = '<label>显示名称<input name="display_name"></label>' +
-      '<label>别名<input name="aliases"></label><button>保存信息</button>';
+      '<label>别名<input name="aliases"></label>' +
+      '<label>备注<textarea name="remarks" placeholder="手动记下需要回顾的沟通背景"></textarea></label>' +
+      '<button>保存信息</button>';
     edit.elements.display_name.value = person.display_name;
     edit.elements.aliases.value = person.aliases.join(', ');
+    edit.elements.remarks.value = person.remarks || '';
     edit.addEventListener('submit', async event => {
       event.preventDefault();
       try {
         await request(`/api/people/${person.id}`, {
           display_name: edit.elements.display_name.value,
           aliases: aliasesFrom(edit.elements.aliases.value),
+          remarks: edit.elements.remarks.value,
         });
         await loadPerson(person.id);
       } catch (error) { status.textContent = error.message; }
@@ -1545,7 +1551,69 @@ async function loadPerson(identifier) {
     });
     columns.append(noteForm); app.append(columns);
 
-    const linked = section('关联记忆');
+    const sheet = section('交流前回顾单');
+    const sheetText = document.createElement('textarea');
+    sheetText.readOnly = true;
+    sheetText.setAttribute('aria-label', '交流前回顾单');
+    sheetText.value = person.review_sheet || '';
+    const copySheet = document.createElement('button');
+    copySheet.type = 'button'; copySheet.textContent = '复制回顾单';
+    copySheet.addEventListener('click', async () => {
+      try {
+        let copied = true;
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(sheetText.value);
+        } else {
+          sheetText.focus(); sheetText.select(); copied = document.execCommand('copy');
+        }
+        if (!copied) throw new Error('copy failed');
+        status.textContent = '回顾单已复制。';
+      } catch (error) { status.textContent = '复制失败，请选中回顾单后手动复制。'; }
+    });
+    sheet.append(sheetText, copySheet); app.append(sheet);
+
+    const topics = section('待聊话题');
+    const topicForm = document.createElement('form');
+    topicForm.innerHTML = '<label>记下下次想聊的话题<textarea name="content" required placeholder="例如：问问最近的徒步路线"></textarea></label><button>添加待聊话题</button>';
+    topicForm.addEventListener('submit', async event => {
+      event.preventDefault();
+      try {
+        await request(`/api/people/${person.id}/topics`, { content: topicForm.elements.content.value });
+        await loadPerson(person.id);
+      } catch (error) { status.textContent = error.message; }
+    });
+    topics.append(topicForm);
+    if (!(person.topics || []).length) {
+      const empty = document.createElement('p'); empty.className = 'muted';
+      empty.textContent = '还没有记录待聊话题。'; topics.append(empty);
+    }
+    for (const topic of person.topics || []) {
+      const card = document.createElement('article');
+      const text = document.createElement('textarea'); text.value = topic.content;
+      text.disabled = Boolean(topic.completed_at);
+      const save = document.createElement('button'); save.type = 'button'; save.textContent = '保存话题';
+      save.disabled = Boolean(topic.completed_at);
+      save.addEventListener('click', async () => {
+        try {
+          await request(`/api/people/${person.id}/topics/${topic.id}`, { content: text.value });
+          await loadPerson(person.id);
+        } catch (error) { status.textContent = error.message; }
+      });
+      const complete = document.createElement('button'); complete.type = 'button'; complete.className = 'secondary';
+      complete.textContent = topic.completed_at ? '已聊' : '标记已聊'; complete.disabled = Boolean(topic.completed_at);
+      complete.addEventListener('click', async () => {
+        try {
+          await request(`/api/people/${person.id}/topics/${topic.id}/complete`, {});
+          await loadPerson(person.id);
+        } catch (error) { status.textContent = error.message; }
+      });
+      const date = document.createElement('div'); date.className = 'muted';
+      date.textContent = topic.completed_at ? `已聊 · ${topic.completed_at}` : `记录于 ${topic.created_at}`;
+      card.append(date, text, save, complete); topics.append(card);
+    }
+    app.append(topics);
+
+    const linked = section('按时间回顾关联记忆');
     const linkForm = document.createElement('form');
     linkForm.innerHTML = '<label>查找已有记忆<input name="query" required placeholder="搜索主题或短语"></label><button>搜索记忆</button>';
     const memoryResults = document.createElement('div');
@@ -1591,8 +1659,15 @@ async function loadPerson(identifier) {
       } catch (error) { status.textContent = error.message; }
     });
     linked.append(linkForm, memoryResults);
-    for (const memory of person.linked_memories) {
+    const linkedMemories = [...person.linked_memories].sort((left, right) =>
+      (right.occurrence_date || right.created_at.slice(0, 10)).localeCompare(
+        left.occurrence_date || left.created_at.slice(0, 10)
+      ) || right.created_at.localeCompare(left.created_at) || right.id - left.id
+    );
+    for (const memory of linkedMemories) {
       const card = document.createElement('article');
+      const date = document.createElement('div'); date.className = 'muted';
+      date.textContent = `沟通日期：${memory.occurrence_date || memory.created_at.slice(0, 10)}`;
       const heading = document.createElement('h3'); heading.textContent = memory.title || `记忆 #${memory.id}`;
       const content = document.createElement('pre'); content.textContent = memory.content;
       const source = sourceLink(memory);
@@ -1603,7 +1678,7 @@ async function loadPerson(identifier) {
           await loadPerson(person.id);
         } catch (error) { status.textContent = error.message; }
       });
-      card.append(heading, content); if (source) card.append(source); card.append(unlink); linked.append(card);
+      card.append(date, heading, content); if (source) card.append(source); card.append(unlink); linked.append(card);
     }
     app.append(linked);
 
@@ -1684,7 +1759,7 @@ pre { white-space: pre-wrap; font: inherit; }
 </style>
 <body>
 <h1>每日记忆复盘</h1>
-<p><a href="/">搜索记忆</a> · <a href="/people">人物</a> · <a href="/profiles/">资料页</a></p>
+<p><a href="/">搜索记忆</a> · <a href="/people">联系人</a> · <a href="/profiles/">资料页</a></p>
 <form id="capture">
   <label>记录想法、链接或决定<textarea name="content" required></textarea></label>
   <label>标签（用逗号分隔）<input name="tags"></label>
@@ -2093,16 +2168,19 @@ def create_handler(
                         name = payload.get("name")
                         display_name = payload.get("display_name")
                         aliases = payload.get("aliases", [])
+                        remarks = payload.get("remarks", "")
                         if not isinstance(name, str):
                             raise ValueError("name is required")
                         if display_name is not None and not isinstance(display_name, str):
                             raise ValueError("display_name must be a string")
+                        if not isinstance(remarks, str):
+                            raise ValueError("联系人备注必须是文本")
                         if not isinstance(aliases, list) or not all(
                             isinstance(alias, str) for alias in aliases
                         ):
                             raise ValueError("aliases must be a list of strings")
                         self._json(201, people_data.add(
-                            name, display_name=display_name, aliases=aliases
+                            name, display_name=display_name, aliases=aliases, remarks=remarks
                         ))
                         return
 
@@ -2111,8 +2189,11 @@ def create_handler(
                         person_id = unquote(parts[2])
                         display_name = payload.get("display_name")
                         aliases = payload.get("aliases")
+                        remarks = payload.get("remarks")
                         if display_name is not None and not isinstance(display_name, str):
                             raise ValueError("display_name must be a string")
+                        if remarks is not None and not isinstance(remarks, str):
+                            raise ValueError("联系人备注必须是文本")
                         if aliases is not None and (
                             not isinstance(aliases, list)
                             or not all(isinstance(alias, str) for alias in aliases)
@@ -2122,6 +2203,7 @@ def create_handler(
                             person_id,
                             display_name=display_name,
                             aliases=aliases,
+                            remarks=remarks,
                         )
                     elif len(parts) == 4 and parts[3] in {"link", "unlink"}:
                         memory_id = payload.get("memory_id")
@@ -2140,7 +2222,7 @@ def create_handler(
                         memory_ids = payload.get("memory_ids", [])
                         pinned = payload.get("pinned", False)
                         if not isinstance(content, str):
-                            raise ValueError("content is required")
+                            raise ValueError("沟通记录不能为空")
                         if not isinstance(memory_ids, list) or not all(
                             isinstance(memory_id, int) and not isinstance(memory_id, bool)
                             for memory_id in memory_ids
@@ -2167,6 +2249,21 @@ def create_handler(
                         person = people_data.edit_note(
                             note_id, content=content, pinned=pinned, person_id=unquote(parts[2])
                         )
+                    elif len(parts) == 4 and parts[3] == "topics":
+                        content = payload.get("content")
+                        if not isinstance(content, str):
+                            raise ValueError("待聊话题不能为空")
+                        person = people_data.add_topic(unquote(parts[2]), content)
+                        if person is not None:
+                            self._json(201, person)
+                            return
+                    elif len(parts) == 5 and parts[3] == "topics":
+                        content = payload.get("content")
+                        if not isinstance(content, str):
+                            raise ValueError("待聊话题不能为空")
+                        person = people_data.edit_topic(unquote(parts[2]), parts[4], content)
+                    elif len(parts) == 6 and parts[3] == "topics" and parts[5] == "complete":
+                        person = people_data.complete_topic(unquote(parts[2]), parts[4])
                     else:
                         self._json(404, {"error": "Not found"})
                         return

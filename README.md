@@ -114,7 +114,26 @@ memory-hub search "Python 3 官方文档" --folder "学习资料"
 
 启动 `memory-hub serve` 后，按“导入书签 → 按标题搜索 → 按文件夹筛选 → 打开详情补写备注 → 打开原网页”检查完整流程。重复导入同一文件时，新增数量应为 0，原备注会保留。
 
-## 收件箱、人物和项目
+## 联系人沟通记忆
+
+联系人页把与某个人相关的已有记忆、自己写下的会谈记录和待聊话题集中在一起。关联操作只保存已有记忆编号，不复制或改写原文；每条关联记忆都能返回原始详情页查看上下文。姓名、别名和内容都由用户手动维护，应用不会推断敏感关系，也不会自动创建提醒或复习卡。
+
+启动浏览器应用后，点击导航中的“联系人”进入联系人列表。创建联系人时填写姓名、可选的显示名称和逗号分隔的别名；打开联系人页可编辑这些信息和备注。要添加沟通背景，在联系人页搜索已有记忆并手动关联。关联内容按时间展示，点击“打开来源记忆”可回到原记忆详情。
+
+见面前可在联系人页手动添加待聊话题；聊过后将对应话题标记为已聊。页面提供可复制的交流前回顾单，汇总联系人备注、关联记忆原文和未完成的话题，便于快速准备。会谈后可补充自己的沟通记录，再按需关联当次讨论对应的原记忆。
+
+也可用命令行创建联系人、别名并按已有记忆编号关联：
+
+```sh
+memory-hub add "和林澄讨论了展览场地的开放时间" --tag 沟通
+memory-hub people add "林澄" --alias 小澄
+memory-hub people link <联系人编号> <记忆编号>
+memory-hub people show <联系人编号>
+```
+
+浏览器页面还支持联系人备注、话题管理和复制回顾单。命令行通过 `memory-hub people --help` 查看可用操作。
+
+## 收件箱和项目
 
 先把想法放入收件箱，再决定是否提升为可搜索记忆：
 
@@ -128,7 +147,6 @@ Markdown 文件或目录也可以导入，每个文件成为一条记忆。YAML 
 
 ```sh
 memory-hub import-markdown ./notes/
-memory-hub people add "Ada Lovelace" --alias Ada
 memory-hub project create "网站发布"
 memory-hub project link "网站发布" <记录编号> --kind decision
 memory-hub project brief "网站发布" --format markdown --out launch.md
@@ -153,7 +171,10 @@ uv sync --dev
 uv run ruff check
 uv run pytest
 python scripts/smoke_review_cards.py
+uv run python scripts/smoke-contact-context.py
 ```
+
+联系人真实应用冒烟脚本使用虚构联系人和原创沟通笔记，并在临时数据库中检查关联、回顾及持久化流程，不会写入默认个人数据库。
 
 书签导入的真实冒烟检查可运行：
 
