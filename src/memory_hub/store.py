@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
+from urllib.parse import urlsplit, urlunsplit
 
 
 def default_db_path() -> Path:
@@ -91,6 +92,7 @@ class MemoryStore:
                     project TEXT,
                     record_type TEXT NOT NULL DEFAULT 'note',
                     source_url TEXT,
+                    folder_path TEXT NOT NULL DEFAULT '',
                     source_conversation_id TEXT,
                     source_conversation_branch TEXT,
                     source_file TEXT,
@@ -106,6 +108,12 @@ class MemoryStore:
                     tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
                     PRIMARY KEY (note_id, tag_id)
                 );
+                CREATE TABLE IF NOT EXISTS bookmark_folders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+                    folder_path TEXT NOT NULL,
+                    UNIQUE (note_id, folder_path)
+                );
                 """
             )
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(notes)")}
@@ -114,6 +122,7 @@ class MemoryStore:
                 ("project", "TEXT"),
                 ("record_type", "TEXT NOT NULL DEFAULT 'note'"),
                 ("source_url", "TEXT"),
+                ("folder_path", "TEXT NOT NULL DEFAULT ''"),
                 ("source_conversation_id", "TEXT"),
                 ("source_conversation_branch", "TEXT"),
                 ("source_file", "TEXT"),
@@ -123,7 +132,19 @@ class MemoryStore:
                 if name not in columns:
                     connection.execute(f"ALTER TABLE notes ADD COLUMN {name} {declaration}")
 
-            expected_fts_columns = {"title", "content", "people", "project", "record_type"}
+            for note in connection.execute(
+                "SELECT id, folder_path FROM notes WHERE record_type = 'bookmark'"
+            ):
+                for folder in str(note["folder_path"] or "").splitlines():
+                    if folder.strip():
+                        connection.execute(
+                            "INSERT OR IGNORE INTO bookmark_folders(note_id, folder_path) VALUES (?, ?)",
+                            (note["id"], folder.strip()),
+                        )
+
+            expected_fts_columns = {
+                "title", "content", "people", "project", "record_type", "folder_path"
+            }
             fts_columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(notes_fts)")
             }
@@ -135,28 +156,29 @@ class MemoryStore:
             if fts_columns != expected_fts_columns:
                 connection.execute("DROP TABLE IF EXISTS notes_fts")
                 connection.execute(
-                    "CREATE VIRTUAL TABLE notes_fts USING fts5(title, content, people, project, record_type)"
+                    "CREATE VIRTUAL TABLE notes_fts USING fts5(title, content, people, project, record_type, folder_path)"
                 )
                 connection.execute(
-                    """INSERT INTO notes_fts(rowid, title, content, people, project, record_type)
-                       SELECT id, coalesce(title, ''), content, people_json, coalesce(project, ''), record_type
+                    """INSERT INTO notes_fts(rowid, title, content, people, project, record_type, folder_path)
+                       SELECT id, coalesce(title, ''), content, people_json, coalesce(project, ''), record_type,
+                              folder_path
                        FROM notes"""
                 )
             connection.executescript(
                 """
                 CREATE TRIGGER notes_fts_insert AFTER INSERT ON notes BEGIN
-                    INSERT INTO notes_fts(rowid, title, content, people, project, record_type)
+                    INSERT INTO notes_fts(rowid, title, content, people, project, record_type, folder_path)
                     VALUES (new.id, coalesce(new.title, ''), new.content, new.people_json,
-                            coalesce(new.project, ''), new.record_type);
+                            coalesce(new.project, ''), new.record_type, new.folder_path);
                 END;
                 CREATE TRIGGER notes_fts_delete AFTER DELETE ON notes BEGIN
                     DELETE FROM notes_fts WHERE rowid = old.id;
                 END;
-                CREATE TRIGGER notes_fts_update AFTER UPDATE OF title, content, people_json, project, record_type ON notes BEGIN
+                CREATE TRIGGER notes_fts_update AFTER UPDATE OF title, content, people_json, project, record_type, folder_path ON notes BEGIN
                     DELETE FROM notes_fts WHERE rowid = old.id;
-                    INSERT INTO notes_fts(rowid, title, content, people, project, record_type)
+                    INSERT INTO notes_fts(rowid, title, content, people, project, record_type, folder_path)
                     VALUES (new.id, coalesce(new.title, ''), new.content, new.people_json,
-                            coalesce(new.project, ''), new.record_type);
+                            coalesce(new.project, ''), new.record_type, new.folder_path);
                 END;
                 """
             )
@@ -198,6 +220,14 @@ class MemoryStore:
             for item in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
         people = json.loads(row["people_json"])
+        folder_paths = [
+            str(item["folder_path"])
+            for item in connection.execute(
+                "SELECT folder_path FROM bookmark_folders WHERE note_id = ? ORDER BY id",
+                (row["id"],),
+            ).fetchall()
+        ] if row["record_type"] == "bookmark" else []
+        folder_path = folder_paths[0] if folder_paths else row["folder_path"]
         linked_context: list[str] = []
         if {"people", "person_notes", "person_note_memories"} <= tables:
             person_rows = connection.execute(
@@ -240,6 +270,8 @@ class MemoryStore:
             "linked_context": linked_context,
             "record_type": row["record_type"],
             "source_url": row["source_url"],
+            "folder_path": folder_path,
+            "folder_paths": folder_paths,
             "source_conversation_id": row["source_conversation_id"],
             "source_conversation_branch": row["source_conversation_branch"],
             "source_file": row["source_file"],
@@ -269,6 +301,7 @@ class MemoryStore:
         project: str | None = None,
         record_type: str = "note",
         source_url: str | None = None,
+        folder_path: str | None = None,
         created_at: str | None = None,
         source_conversation_id: str | None = None,
         source_conversation_branch: str | None = None,
@@ -283,9 +316,10 @@ class MemoryStore:
         selected_people = _clean_people(people)
         project = project.strip() if project and project.strip() else None
         record_type = record_type.strip().casefold()
-        if record_type not in {"note", "inbox", "person", "project", "conversation"}:
-            raise ValueError("record type must be note, inbox, person, project, or conversation")
+        if record_type not in {"note", "inbox", "person", "project", "conversation", "bookmark"}:
+            raise ValueError("record type must be note, inbox, person, project, conversation, or bookmark")
         source_url = source_url.strip() if source_url and source_url.strip() else None
+        folder_path = "/".join(part.strip() for part in (folder_path or "").split("/") if part.strip())
         source_conversation_id = (
             source_conversation_id.strip()
             if source_conversation_id and source_conversation_id.strip() else None
@@ -314,14 +348,19 @@ class MemoryStore:
         with self._connection() as connection:
             cursor = connection.execute(
                 """INSERT INTO notes(title, content, created_at, updated_at, people_json, project,
-                       record_type, source_url, source_conversation_id, source_conversation_branch,
+                       record_type, source_url, folder_path, source_conversation_id, source_conversation_branch,
                        source_file, conversation_messages)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (title, content, captured_at, now, json.dumps(selected_people, ensure_ascii=False), project,
-                 record_type, source_url, source_conversation_id, source_conversation_branch,
+                 record_type, source_url, folder_path, source_conversation_id, source_conversation_branch,
                  source_file, messages_json),
             )
             note_id = cursor.lastrowid
+            if record_type == "bookmark" and folder_path:
+                connection.execute(
+                    "INSERT OR IGNORE INTO bookmark_folders(note_id, folder_path) VALUES (?, ?)",
+                    (note_id, folder_path),
+                )
             self._save_tags(connection, note_id, tags)
             row = connection.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone()
             return self._note(row, connection)
@@ -344,6 +383,96 @@ class MemoryStore:
                 found.update(str(row["source_conversation_id"]) for row in rows)
         return found
 
+    @staticmethod
+    def _bookmark_url_key(url: str) -> str:
+        parsed = urlsplit(url.strip())
+        scheme = parsed.scheme.casefold()
+        if scheme not in {"http", "https"} or not parsed.hostname:
+            raise ValueError("bookmark URL must use http or https")
+        host = parsed.hostname.casefold()
+        try:
+            port = parsed.port
+        except ValueError as error:
+            raise ValueError("bookmark URL has an invalid port") from error
+        if port and not (scheme == "http" and port == 80 or scheme == "https" and port == 443):
+            host = f"{host}:{port}"
+        if parsed.username:
+            credentials = parsed.username
+            if parsed.password:
+                credentials += f":{parsed.password}"
+            host = f"{credentials}@{host}"
+        return urlunsplit((scheme, host, parsed.path or "/", parsed.query, ""))
+
+    def import_bookmarks(self, records: Iterable[dict[str, object]]) -> dict[str, object]:
+        """Import bookmark entries once per URL, preserving existing records and notes."""
+        entries = list(records)
+        added = 0
+        existing = 0
+        results: list[dict[str, object]] = []
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT id, source_url FROM notes WHERE record_type = 'bookmark'"
+            ).fetchall()
+            known = {
+                self._bookmark_url_key(str(row["source_url"])): int(row["id"])
+                for row in rows if row["source_url"]
+            }
+            now = _timestamp()
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    raise ValueError("bookmark entries must be objects")
+                url = str(entry.get("url") or "").strip()
+                key = self._bookmark_url_key(url)
+                title = str(entry.get("title") or url).strip() or url
+                raw_folder_path = entry.get("folder_path")
+                if raw_folder_path is None:
+                    folders = entry.get("folders") or []
+                    raw_folder_path = "/".join(str(folder) for folder in folders)
+                folder_path = "/".join(
+                    part.strip() for part in str(raw_folder_path).split("/") if part.strip()
+                )
+                if key in known:
+                    note_id = known[key]
+                    if folder_path:
+                        inserted = connection.execute(
+                            "INSERT OR IGNORE INTO bookmark_folders(note_id, folder_path) VALUES (?, ?)",
+                            (note_id, folder_path),
+                        ).rowcount
+                        if inserted:
+                            paths = connection.execute(
+                                "SELECT folder_path FROM bookmark_folders WHERE note_id = ? ORDER BY id",
+                                (note_id,),
+                            ).fetchall()
+                            connection.execute(
+                                "UPDATE notes SET folder_path = ? WHERE id = ?",
+                                ("\n".join(str(path["folder_path"]) for path in paths), note_id),
+                            )
+                    existing += 1
+                    results.append({
+                        "id": note_id, "title": title, "url": url,
+                        "folder_path": folder_path, "status": "existing",
+                    })
+                    continue
+                cursor = connection.execute(
+                    """INSERT INTO notes(title, content, created_at, updated_at, record_type,
+                           source_url, folder_path)
+                       VALUES (?, '', ?, ?, 'bookmark', ?, ?)""",
+                    (title, now, now, url, folder_path),
+                )
+                note_id = int(cursor.lastrowid)
+                known[key] = note_id
+                if folder_path:
+                    connection.execute(
+                        "INSERT INTO bookmark_folders(note_id, folder_path) VALUES (?, ?)",
+                        (note_id, folder_path),
+                    )
+                added += 1
+                results.append({
+                    "id": note_id, "title": title, "url": url,
+                    "folder_path": folder_path, "status": "added",
+                })
+        return {"added": added, "existing": existing, "items": results}
+
     def search(
         self,
         query: str = "",
@@ -355,6 +484,7 @@ class MemoryStore:
         before: str | date | None = None,
         person: str | None = None,
         project: str | None = None,
+        folder: str | None = None,
     ) -> list[dict[str, object]]:
         """Find memory records with relevance ranking and optional metadata filters."""
         if not 1 <= limit <= 500:
@@ -432,6 +562,25 @@ class MemoryStore:
                 project_parameters.append(project.strip())
             filters.append(project_filter)
             filter_parameters.extend(project_parameters)
+        if folder and folder.strip():
+            folder_value = "/".join(part.strip() for part in folder.split("/") if part.strip())
+            if "/" in folder.strip("/"):
+                filters.append(
+                    "(notes.record_type = 'bookmark' AND "
+                    "EXISTS (SELECT 1 FROM bookmark_folders "
+                    "WHERE bookmark_folders.note_id = notes.id AND "
+                    "(lower(bookmark_folders.folder_path) = lower(?) OR "
+                    "substr(lower(bookmark_folders.folder_path), 1, length(?) + 1) = lower(?) || '/')))"
+                )
+                filter_parameters.extend((folder_value, folder_value, folder_value))
+            else:
+                filters.append(
+                    "(notes.record_type = 'bookmark' AND "
+                    "EXISTS (SELECT 1 FROM bookmark_folders "
+                    "WHERE bookmark_folders.note_id = notes.id AND "
+                    "instr('/' || lower(bookmark_folders.folder_path) || '/', '/' || lower(?) || '/') > 0))"
+                )
+                filter_parameters.append(folder_value)
         if selected_tags:
             placeholders = ", ".join("?" for _ in selected_tags)
             filters.append(
@@ -448,6 +597,18 @@ class MemoryStore:
         related_parameters: list[object] = []
         if match:
             like_terms = [f"%{term.casefold()}%" for term in _search_terms(query)]
+            if any("\u3400" <= character <= "\u9fff" for character in query):
+                bookmark_title_match = " AND ".join(
+                    "(lower(notes.title) LIKE ? OR lower(notes.content) LIKE ? "
+                    "OR lower(notes.folder_path) LIKE ? OR lower(coalesce(notes.source_url, '')) LIKE ?)"
+                    for _ in like_terms
+                )
+                related_clauses.append(
+                    "(notes.record_type = 'bookmark' AND "
+                    f"{bookmark_title_match})"
+                )
+                for like_term in like_terms:
+                    related_parameters.extend((like_term, like_term, like_term, like_term))
             if {"people", "person_memories"} <= tables:
                 person_name_match = " AND ".join(
                     "(lower(people.name) LIKE ? OR lower(coalesce(people.display_name, '')) LIKE ? "
@@ -503,7 +664,7 @@ class MemoryStore:
                     JOIN notes ON notes.id = notes_fts.rowid
                     WHERE notes_fts MATCH ?
                     {' AND ' + ' AND '.join(filters) if filters else ''}
-                    ORDER BY bm25(notes_fts, 8.0, 1.0, 3.0, 5.0, 4.0), notes.created_at DESC
+                    ORDER BY bm25(notes_fts, 8.0, 1.0, 3.0, 5.0, 4.0, 2.0), notes.created_at DESC
                     LIMIT ?
                     """,
                     (match, *filter_parameters, limit),
@@ -550,6 +711,8 @@ class MemoryStore:
         fields = {
             "title": str(note["title"] or ""),
             "content": str(note["content"] or ""),
+            "folder_path": "\n".join(str(value) for value in note.get("folder_paths", []))
+            or str(note.get("folder_path") or ""),
             "people": ", ".join(str(value) for value in note["people"]),
             "project": str(note["project"] or ""),
             "projects": ", ".join(str(value) for value in note["projects"]),
@@ -579,12 +742,16 @@ class MemoryStore:
                 snippet += "…"
         else:
             field = next(
-                name for name in ("title", "people", "projects", "project", "linked_context", "record_type")
+                name for name in (
+                    "title", "people", "projects", "project", "folder_path", "linked_context",
+                    "record_type",
+                )
                 if name in matched_fields
             )
             prefix = {
                 "title": "Title", "people": "Person", "projects": "Project",
-                "project": "Project", "linked_context": "Context", "record_type": "Type",
+                "project": "Project", "folder_path": "Folder", "linked_context": "Context",
+                "record_type": "Type",
             }[field]
             snippet = f"{prefix}: {fields[field]}"
         return {
@@ -606,6 +773,7 @@ class MemoryStore:
         before: str | date | None = None,
         person: str | None = None,
         project: str | None = None,
+        folder: str | None = None,
         neighbors: int = 1,
     ) -> dict[str, object]:
         """Group search cards by date and attach immediately adjacent records."""
@@ -613,7 +781,7 @@ class MemoryStore:
             raise ValueError("neighbors must be between 0 and 5")
         results = self.search(
             query, tag=tag, limit=limit, tags=tags, after=after, before=before,
-            person=person, project=project,
+            person=person, project=project, folder=folder,
         )
         for result in results:
             result["neighbors"] = self._neighbors(int(result["id"]), neighbors, query)

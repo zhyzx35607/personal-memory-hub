@@ -5,6 +5,7 @@
 ## 功能亮点
 
 - 搜索笔记、收件箱和导入的对话，可按标签、人物、项目和日期筛选。
+- 导入浏览器书签 HTML，按标题和文件夹路径搜索，补写个人备注并打开原网页。
 - 浏览时间线、人物页、项目简报和原始记忆详情。
 - 从记忆中选取一段内容，补上问题和答案，创建可回到来源的复习卡。
 - 在“今日复习”中翻面作答，查看待复习数量和下次复习日期；无需模型。
@@ -90,6 +91,27 @@ memory-hub import-chatgpt examples/conversation_import/conversations.json --appl
 ```
 
 导入格式和分支结构见 [`examples/CONVERSATION_IMPORT.md`](examples/CONVERSATION_IMPORT.md)。
+
+## 导入浏览器书签
+
+可直接导入浏览器导出的 Netscape 书签 HTML 文件。先预览标题、网址和文件夹层级，确认后再保存：
+
+```sh
+memory-hub import-bookmarks preview ./bookmarks.html
+memory-hub import-bookmarks apply ./bookmarks.html
+```
+
+浏览器页面也支持上传：运行 `memory-hub serve`，打开“导入书签”，选择导出的 HTML 文件并检查预览，再执行导入。导入结果会分别显示新增和已存在的数量；相同网址不会重复生成记忆。搜索页可用文件夹路径筛选，书签详情页可补写个人备注并打开原网页。首版只保存书签标题、网址和文件夹路径，不抓取网页正文，也不需要浏览器扩展。
+
+仓库中的原创示例包含中文目录、多层级文件夹和重复网址，可用于检查预览与重复处理：
+
+```sh
+memory-hub import-bookmarks preview examples/bookmark_import/bookmarks.html
+memory-hub import-bookmarks apply examples/bookmark_import/bookmarks.html
+memory-hub search "Python 3 官方文档" --folder "学习资料"
+```
+
+启动 `memory-hub serve` 后，按“导入书签 → 按标题搜索 → 按文件夹筛选 → 打开详情补写备注 → 打开原网页”检查完整流程。重复导入同一文件时，新增数量应为 0，原备注会保留。
 
 ## 收件箱、人物和项目
 

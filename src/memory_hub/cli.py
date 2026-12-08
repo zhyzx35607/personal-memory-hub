@@ -70,6 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("--tag", "-t", action="append", default=[], help="按标签筛选，可重复指定")
     search.add_argument("--person", help="按关联人物筛选")
     search.add_argument("--project", help="按关联项目筛选")
+    search.add_argument("--folder", help="按书签文件夹筛选，可填写文件夹名或完整路径")
     search.add_argument("--after", "--from", "--date-from", dest="after",
                         help="包含此日期及之后的记忆（YYYY-MM-DD）")
     search.add_argument("--before", "--to", "--date-to", dest="before",
@@ -168,6 +169,23 @@ def build_parser() -> argparse.ArgumentParser:
                          help="选择会话分支，格式为 会话ID=分支ID，可重复指定")
     _add_common_options(chatgpt)
 
+    bookmark_import = commands.add_parser(
+        "import-bookmarks", help="预览或导入浏览器书签"
+    )
+    bookmark_actions = bookmark_import.add_subparsers(
+        dest="bookmark_action", required=True
+    )
+    bookmark_preview = bookmark_actions.add_parser(
+        "preview", help="预览书签标题和文件夹层级，不写入记忆库"
+    )
+    bookmark_preview.add_argument("file", help="浏览器导出的 Netscape 书签 HTML 文件")
+    _add_common_options(bookmark_preview)
+    bookmark_apply = bookmark_actions.add_parser(
+        "apply", help="导入书签并跳过已导入的网址"
+    )
+    bookmark_apply.add_argument("file", help="浏览器导出的 Netscape 书签 HTML 文件")
+    _add_common_options(bookmark_apply)
+
     commands.add_parser("demo", help="在临时数据库中运行交互示例")
 
     people = commands.add_parser("people", help="管理人物笔记和后续事项")
@@ -218,6 +236,45 @@ def _print_json(value: object) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2))
 
 
+def _run_bookmark_preview(file: str, json_output: bool) -> int:
+    from memory_hub.bookmark_import import preview_bookmarks
+
+    preview = preview_bookmarks(file)
+    if json_output:
+        _print_json(preview)
+        return 0
+    print(f"共发现 {preview['count']} 条书签。")
+
+    def print_folders(folders: list[dict[str, object]], depth: int = 0) -> None:
+        for folder in folders:
+            indent = "  " * depth
+            print(f"{indent}文件夹：{folder['name']}（{folder['bookmark_count']} 条书签）")
+            print_folders(folder["children"], depth + 1)  # type: ignore[arg-type]
+
+    print_folders(preview["folders"])  # type: ignore[arg-type]
+    for item in preview["items"]:
+        folder_path = item.get("folder_path") or item.get("folders") or []
+        if isinstance(folder_path, (list, tuple)):
+            folder_label = " / ".join(str(part) for part in folder_path)
+        else:
+            folder_label = str(folder_path)
+        title = str(item.get("title") or item.get("url") or "（无标题）")
+        print(f"  [{folder_label or '未分类'}] {title}")
+        print(f"    {item['url']}")
+    return 0
+
+
+def _run_bookmark_apply(file: str, store: MemoryStore, json_output: bool) -> int:
+    from memory_hub.bookmark_import import import_bookmarks
+
+    result = import_bookmarks(store, file)
+    if json_output:
+        _print_json(result)
+    else:
+        print(f"书签导入完成：新增 {result['added']} 条，已存在 {result['existing']} 条。")
+    return 0
+
+
 def _format_note(note: dict[str, object]) -> str:
     tags = note["tags"]
     created = str(note["created_at"])
@@ -230,8 +287,19 @@ def _format_note(note: dict[str, object]) -> str:
         lines.append(f"标题：{note['title']}")
     lines.append(f"标签：{'、'.join(tags) if tags else '无'}")
     if note.get("record_type") and note["record_type"] != "note":
-        record_type = "对话" if note["record_type"] == "conversation" else note["record_type"]
+        record_type = {
+            "conversation": "对话",
+            "bookmark": "书签",
+            "person": "人物",
+            "project": "项目",
+            "inbox": "收件箱条目",
+        }.get(str(note["record_type"]), note["record_type"])
         lines.append(f"类型：{record_type}")
+    folder_paths = note.get("folder_paths") or (
+        [note["folder_path"]] if note.get("folder_path") else []
+    )
+    if folder_paths:
+        lines.append(f"文件夹：{'、'.join(str(path) for path in folder_paths)}")
     if note.get("people"):
         lines.append(f"人物：{'、'.join(str(person) for person in note['people'])}")
     projects = note.get("projects") or ([note["project"]] if note.get("project") else [])
@@ -1060,6 +1128,12 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, sqlite3.Error, ValueError) as error:
             print(f"error: {error}", file=sys.stderr)
             return 2
+    if args.command == "import-bookmarks" and args.bookmark_action == "preview":
+        try:
+            return _run_bookmark_preview(args.file, args.json_output)
+        except (OSError, sqlite3.Error, ValueError) as error:
+            print(f"错误：{error}", file=sys.stderr)
+            return 2
 
     store = MemoryStore(db_path)
     try:
@@ -1088,6 +1162,8 @@ def main(argv: list[str] | None = None) -> int:
                 filters["person"] = args.person
             if args.project:
                 filters["project"] = args.project
+            if args.folder:
+                filters["folder"] = args.folder
             result = search_method(args.query, **filters)
             _print_search_result(result, args.json_output, args.timeline)
         elif args.command == "show":
@@ -1129,9 +1205,12 @@ def main(argv: list[str] | None = None) -> int:
             return _run_chat_apply(args, store, args.json_output)
         elif args.command == "import-chatgpt":
             return _run_chatgpt_import(args, store, args.json_output)
+        elif args.command == "import-bookmarks":
+            return _run_bookmark_apply(args.file, store, args.json_output)
         return 0
     except (OSError, sqlite3.Error, ValueError) as error:
-        print(f"error: {error}", file=sys.stderr)
+        prefix = "错误：" if args.command == "import-bookmarks" else "error: "
+        print(f"{prefix}{error}", file=sys.stderr)
         return 2
 
 

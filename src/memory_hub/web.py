@@ -7,6 +7,7 @@ import sqlite3
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
+from memory_hub.bookmark_import import import_bookmarks, preview_bookmarks
 from memory_hub.context_packs import ContextPackStore
 from memory_hub.inbox import InboxStore
 from memory_hub.people import PeopleStore
@@ -51,8 +52,16 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 </style>
 <body>
 <h1>个人记忆库</h1>
-<p><a href="/review" id="review-link">今日复习</a> · <a href="/timeline">时间线</a> · <a href="/people">人物</a> · <a href="/inbox">收件箱</a></p>
+<p><a href="/review" id="review-link">今日复习</a> · <a href="/timeline">时间线</a> · <a href="/people">人物</a> · <a href="/inbox">收件箱</a> · <a href="#bookmark-import">导入书签</a></p>
 <p class="muted">搜索笔记与收件箱记录，并查看时间线和来源上下文。</p>
+<section class="pack-controls" id="bookmark-import" aria-labelledby="bookmark-import-title">
+  <h2 id="bookmark-import-title">导入浏览器书签</h2>
+  <p class="muted">选择浏览器导出的书签 HTML，先检查标题和文件夹层级，再确认导入。不会抓取网页正文。</p>
+  <label>书签 HTML 文件<input id="bookmark-file" type="file" accept=".html,.htm,text/html"></label>
+  <div class="pack-actions"><button id="bookmark-preview-button" type="button">预览书签</button><button id="bookmark-import-button" type="button" disabled>确认导入</button></div>
+  <p id="bookmark-status" class="muted" aria-live="polite"></p>
+  <div id="bookmark-preview"></div>
+</section>
 <section class="pack-controls" aria-labelledby="packs-title">
   <h2 id="packs-title">上下文包</h2>
   <p class="muted">选择并排序记忆，编辑简报内容，然后预览并导出已保存的 Markdown。</p>
@@ -87,6 +96,7 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 </section>
 <form id="search">
   <label>短语或关键词<input name="q" autofocus></label>
+  <label>书签文件夹<input name="folder" placeholder="例如：阅读/技术"></label>
   <label>标签<input name="tag"></label>
   <label>人物<input name="person"></label>
   <label>项目<input name="project"></label>
@@ -126,12 +136,12 @@ function linkedFilter(label, value, parameter) {
   const link = document.createElement('a');
   link.className = 'pill';
   link.href = '/?' + new URLSearchParams({ [parameter]: value });
-  link.textContent = `${label}: ${value}`;
+  link.textContent = label ? `${label}: ${value}` : value;
   return link;
 }
 
 function recordTypeLabel(value) {
-  return ({ note: '笔记', inbox: '收件箱条目', conversation: '对话', person: '人物', project: '项目' })[value] || value;
+  return ({ note: '笔记', inbox: '收件箱条目', conversation: '对话', person: '人物', project: '项目', bookmark: '书签' })[value] || value;
 }
 
 function profileLink(label, value, kind) {
@@ -230,6 +240,14 @@ function card(item, terms = [], isNeighbor = false) {
     metadata.append(linkedFilter('项目', project, 'project'));
     metadata.append(profileLink('项目', project, 'project'));
   }
+  const bookmarkFolders = item.folder_paths?.length
+    ? item.folder_paths
+    : item.folder_path ? [item.folder_path] : [];
+  if (item.record_type === 'bookmark') {
+    for (const folder of bookmarkFolders) {
+      metadata.append(linkedFilter('文件夹', folder, 'folder'));
+    }
+  }
   const recordType = document.createElement('span');
   recordType.className = 'pill';
   recordType.textContent = recordTypeLabel(item.record_type);
@@ -245,7 +263,7 @@ function card(item, terms = [], isNeighbor = false) {
     const originalLink = document.createElement('a');
     originalLink.href = item.source_url;
     originalLink.rel = 'noreferrer';
-    originalLink.textContent = ' · 打开原始来源';
+    originalLink.textContent = item.record_type === 'bookmark' ? ' · 打开原网页' : ' · 打开原始来源';
     actions.append(originalLink);
   }
   article.append(actions);
@@ -296,6 +314,109 @@ for (const [key, value] of initial) {
   const field = form.elements.namedItem(key);
   if (field) field.value = value;
 }
+
+const bookmarkFile = document.querySelector('#bookmark-file');
+const bookmarkPreviewButton = document.querySelector('#bookmark-preview-button');
+const bookmarkImportButton = document.querySelector('#bookmark-import-button');
+const bookmarkStatus = document.querySelector('#bookmark-status');
+const bookmarkPreview = document.querySelector('#bookmark-preview');
+let pendingBookmarkHtml = '';
+let bookmarkSelection = 0;
+
+bookmarkFile.addEventListener('change', () => {
+  bookmarkSelection += 1;
+  pendingBookmarkHtml = '';
+  bookmarkImportButton.disabled = true;
+  bookmarkPreview.replaceChildren();
+  bookmarkStatus.textContent = bookmarkFile.files[0] ? '文件已更换，请重新预览。' : '';
+});
+
+function renderBookmarkPreview(value) {
+  bookmarkPreview.replaceChildren();
+  const folderTree = new Map();
+  const folderPaths = new Set();
+  for (const bookmark of value.items) {
+    let branch = folderTree;
+    const path = [];
+    for (const folder of bookmark.folders) {
+      path.push(folder);
+      folderPaths.add(path.join('/'));
+      if (!branch.has(folder)) branch.set(folder, new Map());
+      branch = branch.get(folder);
+    }
+  }
+  const summary = document.createElement('p');
+  summary.textContent = `共 ${value.count} 条书签，涉及 ${folderPaths.size} 个文件夹。`;
+  bookmarkPreview.append(summary);
+  const folderHeading = document.createElement('h3');
+  folderHeading.textContent = '文件夹层级';
+  function folderList(branch) {
+    const list = document.createElement('ul');
+    for (const [name, children] of branch) {
+      const item = document.createElement('li');
+      item.textContent = name;
+      if (children.size) item.append(folderList(children));
+      list.append(item);
+    }
+    return list;
+  }
+  bookmarkPreview.append(folderHeading, folderList(folderTree));
+  const itemHeading = document.createElement('h3');
+  itemHeading.textContent = '书签条目';
+  const itemList = document.createElement('ul');
+  for (const bookmark of value.items) {
+    const item = document.createElement('li');
+    item.textContent = `${bookmark.title} — ${bookmark.folder_path || '未分类'} — ${bookmark.url}`;
+    itemList.append(item);
+  }
+  bookmarkPreview.append(itemHeading, itemList);
+}
+
+async function bookmarkRequest(path, html) {
+  const response = await fetch(path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ html }),
+  });
+  const value = await response.json();
+  if (!response.ok) throw Error(value.error || '书签导入失败');
+  return value;
+}
+
+bookmarkPreviewButton.addEventListener('click', async () => {
+  const file = bookmarkFile.files[0];
+  if (!file) { bookmarkStatus.textContent = '请先选择浏览器导出的书签 HTML 文件。'; return; }
+  const selection = bookmarkSelection;
+  pendingBookmarkHtml = '';
+  bookmarkStatus.textContent = '正在读取并预览书签…';
+  bookmarkImportButton.disabled = true;
+  try {
+    const html = await file.text();
+    if (selection !== bookmarkSelection) return;
+    const preview = await bookmarkRequest('/api/bookmarks/preview', html);
+    if (selection !== bookmarkSelection) return;
+    pendingBookmarkHtml = html;
+    renderBookmarkPreview(preview);
+    bookmarkImportButton.disabled = !preview.count;
+    bookmarkStatus.textContent = '请核对标题与文件夹层级，再确认导入。';
+  } catch (error) {
+    if (selection === bookmarkSelection) bookmarkStatus.textContent = error.message;
+  }
+});
+
+bookmarkImportButton.addEventListener('click', async () => {
+  if (!pendingBookmarkHtml) return;
+  const html = pendingBookmarkHtml;
+  const selection = bookmarkSelection;
+  bookmarkStatus.textContent = '正在导入书签…';
+  try {
+    const result = await bookmarkRequest('/api/bookmarks/import', html);
+    if (selection === bookmarkSelection) {
+      bookmarkStatus.textContent = `导入完成：新增 ${result.added} 条，已存在 ${result.existing} 条。`;
+    }
+  } catch (error) {
+    if (selection === bookmarkSelection) bookmarkStatus.textContent = error.message;
+  }
+});
 
 const recordMatch = location.pathname.match(/^\/records\/(\d+)$/);
 const profileMatch = location.pathname.match(/^\/profiles\/(person|project)\/(.+)$/);
@@ -463,17 +584,74 @@ if (profileMatch) {
           article.append(content);
         }
       } else {
-        status.textContent = '来源记录';
-        metadata.textContent = [
-          record.created_at,
-          record.occurrence_date ? `发生日期：${record.occurrence_date}` : '',
-          recordTypeLabel(record.record_type),
-          ...(record.projects || (record.project ? [record.project] : [])).map(project => `项目：${project}`),
-          ...(record.people || []).map(person => `人物：${person}`),
-        ].filter(Boolean).join(' · ');
-        const content = document.createElement('pre');
-        content.textContent = record.content;
-        article.append(heading, metadata, content);
+        if (record.record_type === 'bookmark') {
+          status.textContent = '书签详情';
+          metadata.textContent = record.created_at || '';
+          const folder = document.createElement('p');
+          folder.className = 'muted';
+          folder.append(document.createTextNode('文件夹：'));
+          const folderPaths = record.folder_paths?.length
+            ? record.folder_paths
+            : record.folder_path ? [record.folder_path] : [];
+          if (folderPaths.length) {
+            folderPaths.forEach((path, index) => {
+              if (index) folder.append(document.createTextNode(' · '));
+              folder.append(linkedFilter('', path, 'folder'));
+            });
+          } else {
+            folder.append(document.createTextNode('未分类'));
+          }
+          article.append(heading, metadata, folder);
+          if (record.source_url && /^https?:\/\//i.test(record.source_url)) {
+            const originalLink = document.createElement('a');
+            originalLink.href = record.source_url;
+            originalLink.rel = 'noreferrer';
+            originalLink.textContent = '打开原网页';
+            article.append(originalLink);
+          }
+          const noteForm = document.createElement('form');
+          const noteLabel = document.createElement('label');
+          noteLabel.textContent = '个人备注';
+          const note = document.createElement('textarea');
+          note.name = 'content';
+          note.required = true;
+          note.placeholder = '记录这页为什么值得收藏，或补充以后查找时需要的线索';
+          note.value = record.content || '';
+          const saveNote = document.createElement('button');
+          saveNote.textContent = '保存备注';
+          const noteStatus = document.createElement('span');
+          noteStatus.className = 'muted';
+          noteLabel.append(note);
+          noteForm.append(noteLabel, saveNote, noteStatus);
+          noteForm.addEventListener('submit', async event => {
+            event.preventDefault();
+            noteStatus.textContent = '正在保存…';
+            try {
+              const response = await fetch(`/api/records/${record.id}/bookmark-note`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ content: note.value }),
+              });
+              const value = await response.json();
+              if (!response.ok) throw Error(value.error || '无法保存个人备注');
+              record.content = value.content;
+              note.value = value.content;
+              noteStatus.textContent = '备注已保存。';
+            } catch (error) { noteStatus.textContent = error.message; }
+          });
+          article.append(noteForm);
+        } else {
+          status.textContent = '来源记录';
+          metadata.textContent = [
+            record.created_at,
+            record.occurrence_date ? `发生日期：${record.occurrence_date}` : '',
+            recordTypeLabel(record.record_type),
+            ...(record.projects || (record.project ? [record.project] : [])).map(project => `项目：${project}`),
+            ...(record.people || []).map(person => `人物：${person}`),
+          ].filter(Boolean).join(' · ');
+          const content = document.createElement('pre');
+          content.textContent = record.content;
+          article.append(heading, metadata, content);
+        }
       }
       results.append(article);
 
@@ -1813,6 +1991,7 @@ def create_handler(
                         "before": values.get("before", [None])[0],
                         "person": values.get("person", [None])[0],
                         "project": values.get("project", [None])[0],
+                        "folder": values.get("folder", [None])[0],
                     }
                     if values.get("timeline") == ["1"]:
                         self._json(200, store.search_timeline(query, **options))
@@ -1829,6 +2008,19 @@ def create_handler(
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path in {"/api/bookmarks/preview", "/api/bookmarks/import"}:
+                try:
+                    payload = self._body_json()
+                    html = payload.get("html")
+                    if not isinstance(html, str):
+                        raise ValueError("书签 HTML 必须是文本")
+                    if parsed.path.endswith("/preview"):
+                        self._json(200, preview_bookmarks(html))
+                    else:
+                        self._json(200, import_bookmarks(store, html))
+                except (ValueError, TypeError, OSError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "无效的书签导入请求"})
+                return
             if parsed.path == "/api/review-cards" or parsed.path.startswith("/api/review-cards/"):
                 try:
                     payload = self._body_json()
@@ -2072,6 +2264,23 @@ def create_handler(
                 return
             if parsed.path.startswith("/api/records/"):
                 parts = parsed.path.strip("/").split("/")
+                if len(parts) == 4 and parts[1] == "records" and parts[3] == "bookmark-note":
+                    try:
+                        payload = self._body_json()
+                        content = payload.get("content")
+                        if not isinstance(content, str) or not content.strip():
+                            raise ValueError("个人备注不能为空")
+                        record = store.get(unquote(parts[2]))
+                        if record is None:
+                            self._json(404, {"error": "找不到记录"})
+                        elif record.get("record_type") != "bookmark":
+                            self._json(404, {"error": "找不到书签"})
+                        else:
+                            updated = store.edit(unquote(parts[2]), content=content)
+                            self._json(200, updated)
+                    except (ValueError, TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                        self._json(400, {"error": str(error) or "无效的备注"})
+                    return
                 if len(parts) == 4 and parts[1] == "records" and parts[3] == "occurrence-date":
                     try:
                         payload = self._body_json()
