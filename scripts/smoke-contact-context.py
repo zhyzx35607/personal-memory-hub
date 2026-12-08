@@ -14,6 +14,7 @@ import threading
 import time
 from pathlib import Path
 from urllib.error import HTTPError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,6 +39,12 @@ def request_json(
     except HTTPError as error:
         detail = error.read().decode("utf-8", errors="replace")
         raise AssertionError(f"HTTP {error.code} for {url}: {detail}") from error
+
+
+def request_text(url: str) -> str:
+    with urlopen(url, timeout=5) as response:
+        assert response.status == 200
+        return response.read().decode("utf-8")
 
 
 class RealWebApp:
@@ -143,6 +150,12 @@ def main() -> None:
 
         app = RealWebApp(database)
         try:
+            home_page = request_text(app.base + "/")
+            assert 'href="/people"' in home_page and "联系人" in home_page
+            people_page = request_text(app.base + "/people")
+            assert "按姓名或别名查找联系人" in people_page
+            assert "request('/api/people'" in people_page
+
             ada = request_json(
                 app.base + "/api/people", "POST",
                 {
@@ -159,6 +172,11 @@ def main() -> None:
             )
             ada_id, bo_id = int(ada["id"]), int(bo["id"])
 
+            matches = request_json(
+                app.base + "/api/people?" + urlencode({"q": "岚岚"})
+            )
+            assert [int(person["id"]) for person in matches] == [ada_id]
+
             request_json(
                 f"{app.base}/api/people/{ada_id}", "POST",
                 {
@@ -166,14 +184,19 @@ def main() -> None:
                     "remarks": "上次聊到海岸步道；记得问她路线是否开放。",
                 },
             )
-            request_json(
-                f"{app.base}/api/people/{ada_id}/link", "POST",
-                {"memory_id": ada_early_memory["id"]},
-            )
-            request_json(
-                f"{app.base}/api/people/{ada_id}/link", "POST",
-                {"memory_id": ada_recent_memory["id"]},
-            )
+            for memory in (ada_early_memory, ada_recent_memory):
+                search = request_json(
+                    app.base + "/api/search?"
+                    + urlencode({"q": memory["title"], "limit": "30"})
+                )
+                assert isinstance(search, dict)
+                result = next(
+                    item for item in search["results"] if int(item["id"]) == int(memory["id"])
+                )
+                request_json(
+                    f"{app.base}/api/people/{ada_id}/link", "POST",
+                    {"memory_id": result["id"]},
+                )
             request_json(
                 f"{app.base}/api/people/{bo_id}/link", "POST",
                 {"memory_id": bo_memory["id"]},
@@ -217,11 +240,14 @@ def main() -> None:
             assert bo_memory["content"] in bo_page["review_sheet"]
 
             for person_id in (ada_id, bo_id):
-                with urlopen(f"{app.base}/people/{person_id}", timeout=5) as response:
-                    page_html = response.read().decode("utf-8")
-                    assert response.status == 200
-                    assert "复制回顾单" in page_html
-                    assert "source.href = `/records/${memory.id}`;" in page_html
+                page_html = request_text(f"{app.base}/people/{person_id}")
+                assert "复制回顾单" in page_html
+                assert "交流前回顾单" in page_html and "待聊话题" in page_html
+                assert "request(`/api/people/${person.id}/topics`" in page_html
+                assert "request(`/api/people/${person.id}/link`" in page_html
+                assert "navigator.clipboard.writeText(sheetText.value)" in page_html
+                assert "document.execCommand('copy')" in page_html
+                assert "source.href = `/records/${memory.id}`;" in page_html
             for memory in (ada_early_memory, ada_recent_memory, bo_memory):
                 person_page = ada_page if memory["id"] in {
                     ada_early_memory["id"], ada_recent_memory["id"]
@@ -266,7 +292,10 @@ def main() -> None:
         finally:
             app.close()
 
-    print("联系人真实服务 smoke 检查通过：创建、编辑、关联、回顾单、原文跳转和重启读取均正常。")
+    print(
+        "联系人真实服务 smoke 检查通过：导航、别名查找、搜索关联、话题、回顾单与复制控件接线、"
+        "原文跳转和重启读取均正常。"
+    )
 
 
 if __name__ == "__main__":
