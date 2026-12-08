@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
-import shutil
+import os
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -17,19 +18,23 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 BOOKMARKS = ROOT / "examples" / "bookmark_import" / "bookmarks.html"
-CLI = shutil.which("memory-hub")
 FOLDER = "学习资料/网页开发"
 NOTE = "冒烟流程备注：复习后继续看官方教程。"
 
 
 def run_cli(database: Path, *arguments: str) -> object:
-    assert CLI, "请使用 uv run python scripts/smoke-bookmark-import.py 运行"
+    environment = os.environ.copy()
+    source_path = str(ROOT / "src")
+    environment["PYTHONPATH"] = os.pathsep.join(
+        value for value in (source_path, environment.get("PYTHONPATH", "")) if value
+    )
     result = subprocess.run(
-        [CLI, "--db", str(database), *arguments, "--json"],
+        [sys.executable, "-m", "memory_hub", "--db", str(database), *arguments, "--json"],
         cwd=ROOT,
+        env=environment,
         capture_output=True,
         text=True,
-        timeout=15,
+        timeout=45,
     )
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
@@ -47,14 +52,30 @@ def request_json(base: str, path: str, payload: dict[str, object] | None = None)
 
 @contextmanager
 def start_app(database: Path):
-    assert CLI, "未找到 memory-hub 命令"
+    environment = os.environ.copy()
+    source_path = str(ROOT / "src")
+    environment["PYTHONPATH"] = os.pathsep.join(
+        value for value in (source_path, environment.get("PYTHONPATH", "")) if value
+    )
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
     base = f"http://127.0.0.1:{port}"
     process = subprocess.Popen(
-        [CLI, "--db", str(database), "serve", "--host", "127.0.0.1", "--port", str(port)],
+        [
+            sys.executable,
+            "-m",
+            "memory_hub",
+            "--db",
+            str(database),
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+        ],
         cwd=ROOT,
+        env=environment,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         text=True,
@@ -89,7 +110,7 @@ def search(base: str, query: str = "", folder: str = "") -> list[dict[str, objec
 
 def main() -> None:
     html_text = BOOKMARKS.read_text(encoding="utf-8")
-    with tempfile.TemporaryDirectory(prefix="memory-hub-bookmarks-") as directory:
+    with tempfile.TemporaryDirectory(prefix="memory-hub-bookmarks-", dir=ROOT) as directory:
         cli_database = Path(directory) / "cli.db"
         preview = run_cli(cli_database, "import-bookmarks", "preview", str(BOOKMARKS))
         legacy_preview = run_cli(cli_database, "bookmark-import", str(BOOKMARKS), "--preview")
@@ -107,6 +128,13 @@ def main() -> None:
 
         database = Path(directory) / "web.db"
         with start_app(database) as base:
+            with urlopen(base + "/", timeout=10) as response:
+                page = response.read().decode("utf-8")
+            assert 'id="bookmark-file" type="file"' in page
+            assert "预览书签" in page and "确认导入" in page
+            assert "bookmarkRequest('/api/bookmarks/preview'" in page
+            assert "bookmarkRequest('/api/bookmarks/import'" in page
+
             preview = request_json(base, "/api/bookmarks/preview", {"html": html_text})
             assert preview["count"] == 5
             assert preview["items"][1]["folder_path"] == FOLDER
@@ -129,7 +157,8 @@ def main() -> None:
                 detail_page = response.read().decode("utf-8")
             assert "打开原网页" in detail_page
             assert "open.href = record.source_url;" in detail_page
-            assert record["source_url"] == "https://docs.python.org/3/"
+            assert "/bookmark-note" in detail_page
+            assert saved["source_url"] == "https://docs.python.org/3/"
             print("2. Web 预览和导入为 3/2；关键词、目录筛选、备注保存，以及详情页原网址链接绑定通过。")
 
         with start_app(database) as base:
@@ -141,6 +170,7 @@ def main() -> None:
             assert FOLDER in record["folder_paths"]
             repeated = request_json(base, "/api/bookmarks/import", {"html": html_text})
             assert (repeated["added"], repeated["existing"]) == (0, 5)
+            assert len(search(base, "Python", FOLDER)) == 1
             assert request_json(base, f"/api/records/{record_id}")["bookmark_note"] == NOTE
             print("3. 服务停止后重启，原网址、目录、备注均保留；再次导入为 0/5，搜索结果无重复。")
 

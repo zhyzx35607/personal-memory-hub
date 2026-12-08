@@ -319,6 +319,7 @@ for (const [key, value] of initial) {
   const field = form.elements.namedItem(key);
   if (field) field.value = value;
 }
+if (location.pathname === '/' && initial.toString()) search();
 
 const bookmarkFile = document.querySelector('#bookmark-file');
 const bookmarkPreviewButton = document.querySelector('#bookmark-preview-button');

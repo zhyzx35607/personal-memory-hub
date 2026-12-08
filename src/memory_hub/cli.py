@@ -137,7 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_options(markdown_import)
 
     bookmark_import = commands.add_parser(
-        "bookmark-import", help="预览或导入浏览器导出的书签 HTML"
+        "bookmark-import", help="预览或导入浏览器导出的书签 HTML（简写入口）"
     )
     bookmark_import.add_argument("file", help="浏览器导出的 Netscape 书签 HTML 文件")
     bookmark_import.add_argument("--preview", action="store_true", help="只预览书签，不写入记忆库")
@@ -177,7 +177,14 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_options(chatgpt)
 
     bookmark_import = commands.add_parser(
-        "import-bookmarks", help="预览或导入浏览器书签"
+        "import-bookmarks",
+        help="预览或导入浏览器书签",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "示例：\n"
+            "  memory-hub import-bookmarks preview bookmarks.html\n"
+            "  memory-hub import-bookmarks apply bookmarks.html"
+        ),
     )
     bookmark_actions = bookmark_import.add_subparsers(
         dest="bookmark_action", required=True
@@ -188,7 +195,7 @@ def build_parser() -> argparse.ArgumentParser:
     bookmark_preview.add_argument("file", help="浏览器导出的 Netscape 书签 HTML 文件")
     _add_common_options(bookmark_preview)
     bookmark_apply = bookmark_actions.add_parser(
-        "apply", help="导入书签并跳过已导入的网址"
+        "apply", help="导入书签并合并已存在的网址"
     )
     bookmark_apply.add_argument("file", help="浏览器导出的 Netscape 书签 HTML 文件")
     _add_common_options(bookmark_apply)
@@ -252,6 +259,13 @@ def _print_json(value: object) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2))
 
 
+def _print_bookmark_folders(folders: list[dict[str, object]], depth: int = 0) -> None:
+    for folder in folders:
+        indent = "  " * depth
+        print(f"{indent}文件夹：{folder['name']}（{folder['bookmark_count']} 条书签）")
+        _print_bookmark_folders(folder["children"], depth + 1)  # type: ignore[arg-type]
+
+
 def _run_bookmark_preview(file: str, json_output: bool) -> int:
     from memory_hub.bookmark_import import preview_bookmarks
 
@@ -261,13 +275,7 @@ def _run_bookmark_preview(file: str, json_output: bool) -> int:
         return 0
     print(f"共发现 {preview['count']} 条书签。")
 
-    def print_folders(folders: list[dict[str, object]], depth: int = 0) -> None:
-        for folder in folders:
-            indent = "  " * depth
-            print(f"{indent}文件夹：{folder['name']}（{folder['bookmark_count']} 条书签）")
-            print_folders(folder["children"], depth + 1)  # type: ignore[arg-type]
-
-    print_folders(preview["folders"])  # type: ignore[arg-type]
+    _print_bookmark_folders(preview["folders"])  # type: ignore[arg-type]
     for item in preview["items"]:
         folder_path = item.get("folder_path") or item.get("folders") or []
         if isinstance(folder_path, (list, tuple)):
@@ -622,11 +630,13 @@ def _run_bookmark_import(args: argparse.Namespace, db_path: str | Path) -> int:
             "preview_count": preview["count"],
             "source_file": source.name,
             "bookmarks": bookmarks,
+            "folders": preview["folders"],
         }
         if args.json_output:
             _print_json(result)
         else:
             print(f"书签预览：共 {len(bookmarks)} 条（{source.name}）")
+            _print_bookmark_folders(preview["folders"])  # type: ignore[arg-type]
             for bookmark in bookmarks:
                 folder_path = bookmark.get("folder_path") or "（根目录）"
                 print(f"- {bookmark.get('title') or '（无标题）'}")
