@@ -612,13 +612,14 @@ def _run_chatgpt_import(
 
 
 def _run_bookmark_import(args: argparse.Namespace, db_path: str | Path) -> int:
-    from memory_hub.bookmark_import import import_bookmarks, parse_bookmarks
+    from memory_hub.bookmark_import import preview_bookmarks
 
     source = Path(args.file)
-    bookmarks = parse_bookmarks(source.read_text(encoding="utf-8-sig"))
     if args.preview:
+        preview = preview_bookmarks(source)
+        bookmarks = preview["items"]
         result = {
-            "preview_count": len(bookmarks),
+            "preview_count": preview["count"],
             "source_file": source.name,
             "bookmarks": bookmarks,
         }
@@ -628,8 +629,6 @@ def _run_bookmark_import(args: argparse.Namespace, db_path: str | Path) -> int:
             print(f"书签预览：共 {len(bookmarks)} 条（{source.name}）")
             for bookmark in bookmarks:
                 folder_path = bookmark.get("folder_path") or "（根目录）"
-                if isinstance(folder_path, (list, tuple)):
-                    folder_path = " / ".join(str(folder) for folder in folder_path) or "（根目录）"
                 print(f"- {bookmark.get('title') or '（无标题）'}")
                 print(f"  文件夹：{folder_path}")
                 print(f"  网址：{bookmark.get('url', '')}")
@@ -637,12 +636,7 @@ def _run_bookmark_import(args: argparse.Namespace, db_path: str | Path) -> int:
 
     store = MemoryStore(db_path)
     try:
-        result = import_bookmarks(store, bookmarks)
-        if args.json_output:
-            _print_json(result)
-        else:
-            print(f"书签导入完成：新增 {result['added']} 条，已存在 {result['existing']} 条。")
-        return 0
+        return _run_bookmark_apply(str(source), store, args.json_output)
     finally:
         store.close()
 

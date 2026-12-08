@@ -1,4 +1,4 @@
-"""SQLite-backed people, contact notes, linked memories, and topics."""
+"""SQLite-backed people notes and follow-ups."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ def _iso_date(value: str | date) -> str:
 
 
 class PeopleStore:
-    """Store people, their notes, linked memories, topics, and commitments."""
+    """Store people, their notes, linked memories, and follow-up commitments."""
 
     def __init__(self, db_path: str | Path | None = None):
         self.memories = MemoryStore(db_path)
@@ -34,7 +34,6 @@ class PeopleStore:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     name TEXT NOT NULL,
                     display_name TEXT,
-                    remarks TEXT,
                     created_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS person_aliases (
@@ -69,15 +68,6 @@ class PeopleStore:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
-                CREATE TABLE IF NOT EXISTS person_topics (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
-                    content TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    completed_at TEXT
-                );
-                CREATE INDEX IF NOT EXISTS person_topics_by_person
-                    ON person_topics(person_id, created_at, id);
                 CREATE INDEX IF NOT EXISTS follow_ups_open_due
                     ON follow_ups(completed_at, due_date);
                 """
@@ -85,8 +75,6 @@ class PeopleStore:
             people_columns = {row["name"] for row in connection.execute("PRAGMA table_info(people)")}
             if "display_name" not in people_columns:
                 connection.execute("ALTER TABLE people ADD COLUMN display_name TEXT")
-            if "remarks" not in people_columns:
-                connection.execute("ALTER TABLE people ADD COLUMN remarks TEXT")
             note_columns = {row["name"] for row in connection.execute("PRAGMA table_info(person_notes)")}
             if "pinned" not in note_columns:
                 connection.execute(
@@ -107,20 +95,8 @@ class PeopleStore:
             "id": row["id"],
             "name": row["name"],
             "display_name": row["display_name"] or row["name"],
-            "remarks": row["remarks"] or "",
             "aliases": [alias["alias"] for alias in aliases],
             "created_at": row["created_at"],
-        }
-
-    @staticmethod
-    def _topic(row: sqlite3.Row) -> dict[str, object]:
-        return {
-            "id": row["id"],
-            "person_id": row["person_id"],
-            "content": row["content"],
-            "created_at": row["created_at"],
-            "completed_at": row["completed_at"],
-            "completed": row["completed_at"] is not None,
         }
 
     @staticmethod
@@ -180,7 +156,6 @@ class PeopleStore:
         *,
         display_name: str | None = None,
         aliases: list[str] | None = None,
-        remarks: str | None = None,
     ) -> dict[str, object]:
         """Create a person and return their stable database ID."""
         name = name.strip()
@@ -189,13 +164,8 @@ class PeopleStore:
         now = _timestamp()
         with self.memories._connection() as connection:
             cursor = connection.execute(
-                "INSERT INTO people(name, display_name, remarks, created_at) VALUES (?, ?, ?, ?)",
-                (
-                    name,
-                    display_name.strip() or None if display_name else None,
-                    remarks.strip() or None if remarks else None,
-                    now,
-                ),
+                "INSERT INTO people(name, display_name, created_at) VALUES (?, ?, ?)",
+                (name, display_name.strip() or None if display_name else None, now),
             )
             row = connection.execute("SELECT * FROM people WHERE id = ?", (cursor.lastrowid,)).fetchone()
             self._set_aliases(connection, row["id"], aliases or [])
@@ -234,7 +204,6 @@ class PeopleStore:
         display_name: str | None = None,
         clear_display_name: bool = False,
         aliases: list[str] | None = None,
-        remarks: str | None = None,
     ) -> dict[str, object] | None:
         """Update user-authored display details for a person."""
         with self.memories._connection() as connection:
@@ -246,11 +215,6 @@ class PeopleStore:
                 connection.execute(
                     "UPDATE people SET display_name = ? WHERE id = ?",
                     (cleaned or None, person["id"]),
-                )
-            if remarks is not None:
-                connection.execute(
-                    "UPDATE people SET remarks = ? WHERE id = ?",
-                    (remarks.strip() or None, person["id"]),
                 )
             if aliases is not None:
                 self._set_aliases(connection, person["id"], aliases)
@@ -472,10 +436,6 @@ class PeopleStore:
                 "SELECT * FROM follow_ups WHERE person_id = ? ORDER BY due_date, id",
                 (row["id"],),
             ).fetchall()
-            topics = connection.execute(
-                "SELECT * FROM person_topics WHERE person_id = ? ORDER BY created_at, id",
-                (row["id"],),
-            ).fetchall()
             note_records = [self._get_note(connection, note["id"]) for note in notes]
             memory_ids = {
                 item["memory_id"]
@@ -515,51 +475,7 @@ class PeopleStore:
                 "pinned_notes": [note for note in note_records if note["pinned"]],
                 "memories": memories,
                 "follow_ups": [self._follow_up(item) for item in follow_ups],
-                "topics": [self._topic(item) for item in topics],
             }
-
-    def add_topic(self, person_id: int | str, content: str) -> dict[str, object] | None:
-        """Record a user-authored topic to bring up in a future conversation."""
-        cleaned = content.strip()
-        if not cleaned:
-            raise ValueError("topic cannot be empty")
-        now = _timestamp()
-        with self.memories._connection() as connection:
-            person = self._person_row(connection, person_id)
-            if person is None:
-                return None
-            cursor = connection.execute(
-                "INSERT INTO person_topics(person_id, content, created_at) VALUES (?, ?, ?)",
-                (person["id"], cleaned, now),
-            )
-            row = connection.execute(
-                "SELECT * FROM person_topics WHERE id = ?", (cursor.lastrowid,)
-            ).fetchone()
-            return self._topic(row)
-
-    def complete_topic(
-        self, person_id: int | str, topic_id: int | str
-    ) -> dict[str, object] | None:
-        """Mark one of this person's topics as discussed; repeated calls are safe."""
-        try:
-            identifier = int(topic_id)
-        except (TypeError, ValueError):
-            return None
-        now = _timestamp()
-        with self.memories._connection() as connection:
-            person = self._person_row(connection, person_id)
-            if person is None:
-                return None
-            connection.execute(
-                """UPDATE person_topics SET completed_at = coalesce(completed_at, ?)
-                   WHERE id = ? AND person_id = ?""",
-                (now, identifier, person["id"]),
-            )
-            row = connection.execute(
-                "SELECT * FROM person_topics WHERE id = ? AND person_id = ?",
-                (identifier, person["id"]),
-            ).fetchone()
-            return self._topic(row) if row is not None else None
 
     def agenda(self, on: str | date | None = None) -> list[dict[str, object]]:
         """List every open commitment, marking it overdue, due today, or upcoming."""

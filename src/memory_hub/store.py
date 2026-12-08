@@ -140,15 +140,7 @@ class MemoryStore:
                 if name not in columns:
                     connection.execute(f"ALTER TABLE notes ADD COLUMN {name} {declaration}")
 
-            for note in connection.execute(
-                "SELECT id, folder_path FROM notes WHERE record_type = 'bookmark'"
-            ):
-                for folder in str(note["folder_path"] or "").splitlines():
-                    if folder.strip():
-                        connection.execute(
-                            "INSERT OR IGNORE INTO bookmark_folders(note_id, folder_path) VALUES (?, ?)",
-                            (note["id"], folder.strip()),
-                        )
+            bookmark_migration_changed = self._migrate_bookmarks(connection)
 
             expected_fts_columns = {
                 "title", "content", "people", "project", "record_type", "folder_path"
@@ -161,7 +153,7 @@ class MemoryStore:
                 "DROP TRIGGER IF EXISTS notes_fts_delete;"
                 "DROP TRIGGER IF EXISTS notes_fts_update;"
             )
-            if fts_columns != expected_fts_columns:
+            if fts_columns != expected_fts_columns or bookmark_migration_changed:
                 connection.execute("DROP TABLE IF EXISTS notes_fts")
                 connection.execute(
                     "CREATE VIRTUAL TABLE notes_fts USING fts5(title, content, people, project, record_type, folder_path)"
@@ -217,6 +209,99 @@ class MemoryStore:
             self._memory_connection = None
 
     @staticmethod
+    def _json_values(value: object) -> list[str]:
+        """Decode a legacy bookmark list, ignoring malformed values."""
+        if not value:
+            return []
+        try:
+            decoded = json.loads(value) if isinstance(value, str) else value
+        except (TypeError, ValueError):
+            return []
+        if not isinstance(decoded, list):
+            return []
+        values: list[str] = []
+        for item in decoded:
+            text = str(item).strip()
+            if text and text not in values:
+                values.append(text)
+        return values
+
+    @classmethod
+    def _bookmark_metadata(
+        cls, row: sqlite3.Row, connection: sqlite3.Connection
+    ) -> tuple[list[str], list[str]]:
+        """Return canonical folder and title lists for old and new bookmark rows."""
+        folders = [
+            str(item["folder_path"])
+            for item in connection.execute(
+                "SELECT folder_path FROM bookmark_folders WHERE note_id = ? ORDER BY id",
+                (row["id"],),
+            ).fetchall()
+            if str(item["folder_path"]).strip()
+        ]
+        for value in (
+            row["folder_path"],
+            row["bookmark_folder"],
+            *cls._json_values(row["bookmark_folders_json"]),
+        ):
+            for folder in str(value or "").splitlines():
+                folder = "/".join(part.strip() for part in folder.split("/") if part.strip())
+                if folder and folder not in folders:
+                    folders.append(folder)
+        titles = cls._json_values(row["bookmark_titles_json"])
+        title = str(row["title"] or "").strip()
+        if title and title not in titles:
+            titles.insert(0, title)
+        return folders, titles
+
+    @classmethod
+    def _migrate_bookmarks(cls, connection: sqlite3.Connection) -> bool:
+        """Move legacy bookmark columns into the normalized folder and metadata fields."""
+        changed = False
+        rows = connection.execute(
+            "SELECT * FROM notes WHERE record_type = 'bookmark'"
+        ).fetchall()
+        for row in rows:
+            folders, titles = cls._bookmark_metadata(row, connection)
+            for folder in folders:
+                cursor = connection.execute(
+                    "INSERT OR IGNORE INTO bookmark_folders(note_id, folder_path) VALUES (?, ?)",
+                    (row["id"], folder),
+                )
+                changed |= cursor.rowcount > 0
+            note = str(row["bookmark_note"] or "").strip()
+            content = str(row["content"] or "")
+            if not note and content and not content.startswith("网址："):
+                note = content
+            canonical_content = cls._bookmark_content(
+                str(row["source_url"] or ""), folders, titles, note
+            )
+            values = (
+                "\n".join(folders),
+                folders[0] if folders else None,
+                json.dumps(folders, ensure_ascii=False),
+                json.dumps(titles, ensure_ascii=False),
+                note,
+                canonical_content,
+            )
+            if (
+                row["folder_path"] != values[0]
+                or row["bookmark_folder"] != values[1]
+                or row["bookmark_folders_json"] != values[2]
+                or row["bookmark_titles_json"] != values[3]
+                or (row["bookmark_note"] or "") != note
+                or row["content"] != canonical_content
+            ):
+                connection.execute(
+                    """UPDATE notes SET folder_path = ?, bookmark_folder = ?,
+                           bookmark_folders_json = ?, bookmark_titles_json = ?,
+                           bookmark_note = ?, content = ? WHERE id = ?""",
+                    (*values, row["id"]),
+                )
+                changed = True
+        return changed
+
+    @staticmethod
     def _note(row: sqlite3.Row, connection: sqlite3.Connection) -> dict[str, object]:
         tag_rows = connection.execute(
             """
@@ -232,13 +317,10 @@ class MemoryStore:
             for item in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
         people = json.loads(row["people_json"])
-        folder_paths = [
-            str(item["folder_path"])
-            for item in connection.execute(
-                "SELECT folder_path FROM bookmark_folders WHERE note_id = ? ORDER BY id",
-                (row["id"],),
-            ).fetchall()
-        ] if row["record_type"] == "bookmark" else []
+        if row["record_type"] == "bookmark":
+            folder_paths, bookmark_titles = MemoryStore._bookmark_metadata(row, connection)
+        else:
+            folder_paths, bookmark_titles = [], []
         folder_path = folder_paths[0] if folder_paths else row["folder_path"]
         linked_context: list[str] = []
         if {"people", "person_notes", "person_note_memories"} <= tables:
@@ -290,8 +372,8 @@ class MemoryStore:
             "conversation_messages": json.loads(row["conversation_messages"] or "[]"),
             "occurrence_date": row["occurrence_date"],
             "bookmark_folder": row["bookmark_folder"],
-            "bookmark_folders": json.loads(row["bookmark_folders_json"] or "[]"),
-            "bookmark_titles": json.loads(row["bookmark_titles_json"] or "[]"),
+            "bookmark_folders": folder_paths,
+            "bookmark_titles": bookmark_titles,
             "bookmark_note": row["bookmark_note"] or "",
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -396,57 +478,14 @@ class MemoryStore:
         self, title: str, url: str, folder_path: str = ""
     ) -> tuple[dict[str, object], bool]:
         """Save one browser bookmark, reusing an existing bookmark with the same URL."""
-        title = title.strip()
-        url = url.strip()
-        folder_path = folder_path.strip().strip("/")
-        if not title:
-            title = url
-        if not url.casefold().startswith(("http://", "https://")):
-            raise ValueError("书签网址必须以 http:// 或 https:// 开头")
-        now = _timestamp()
-        with self._connection() as connection:
-            cursor = connection.execute(
-                """INSERT OR IGNORE INTO notes(
-                       title, content, created_at, updated_at, people_json, record_type,
-                       source_url, bookmark_folder, bookmark_folders_json, bookmark_titles_json,
-                       bookmark_note
-                   ) VALUES (?, ?, ?, ?, '[]', 'bookmark', ?, ?, ?, ?, '')""",
-                (
-                    title, self._bookmark_content(url, [folder_path], [title]), now, now,
-                    url, folder_path, json.dumps([folder_path], ensure_ascii=False),
-                    json.dumps([title], ensure_ascii=False),
-                ),
-            )
-            row = connection.execute(
-                "SELECT * FROM notes WHERE record_type = 'bookmark' AND source_url = ?",
-                (url,),
-            ).fetchone()
-            folder_paths = json.loads(row["bookmark_folders_json"] or "[]")
-            titles = json.loads(row["bookmark_titles_json"] or "[]")
-            changed = False
-            if folder_path not in folder_paths:
-                folder_paths.append(folder_path)
-                changed = True
-            if title not in titles:
-                titles.append(title)
-                changed = True
-            if changed:
-                connection.execute(
-                    """UPDATE notes SET bookmark_folders_json = ?, bookmark_titles_json = ?,
-                           content = ?, updated_at = ?
-                       WHERE id = ?""",
-                    (
-                        json.dumps(folder_paths, ensure_ascii=False),
-                        json.dumps(titles, ensure_ascii=False),
-                        self._bookmark_content(
-                            url, folder_paths, titles, row["bookmark_note"] or ""
-                        ),
-                        _timestamp(),
-                        row["id"],
-                    ),
-                )
-                row = connection.execute("SELECT * FROM notes WHERE id = ?", (row["id"],)).fetchone()
-            return self._note(row, connection), cursor.rowcount == 1
+        result = self.import_bookmarks(
+            [{"title": title, "url": url, "folder_path": folder_path}]
+        )
+        item = result["items"][0]
+        record = self.get(item["id"])
+        if record is None:
+            raise RuntimeError("bookmark import did not return a record")
+        return record, result["added"] == 1
 
     def save_bookmark_note(self, note_id: int | str, note: str) -> dict[str, object] | None:
         """Replace a bookmark's personal note while keeping its imported metadata searchable."""
@@ -463,12 +502,8 @@ class MemoryStore:
             ).fetchone()
             if row is None:
                 return None
-            content = self._bookmark_content(
-                str(row["source_url"] or ""),
-                json.loads(row["bookmark_folders_json"] or "[]"),
-                json.loads(row["bookmark_titles_json"] or "[]"),
-                cleaned_note,
-            )
+            folders, titles = self._bookmark_metadata(row, connection)
+            content = self._bookmark_content(str(row["source_url"] or ""), folders, titles, cleaned_note)
             connection.execute(
                 "UPDATE notes SET bookmark_note = ?, content = ?, updated_at = ? WHERE id = ?",
                 (cleaned_note, content, _timestamp(), identifier),
@@ -525,13 +560,19 @@ class MemoryStore:
         existing = 0
         results: list[dict[str, object]] = []
         with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             rows = connection.execute(
                 "SELECT id, source_url FROM notes WHERE record_type = 'bookmark'"
             ).fetchall()
-            known = {
-                self._bookmark_url_key(str(row["source_url"])): int(row["id"])
-                for row in rows if row["source_url"]
-            }
+            known: dict[str, int] = {}
+            for row in rows:
+                if not row["source_url"]:
+                    continue
+                try:
+                    key = self._bookmark_url_key(str(row["source_url"]))
+                except ValueError:
+                    continue
+                known[key] = int(row["id"])
             now = _timestamp()
             for entry in entries:
                 if not isinstance(entry, dict):
@@ -542,26 +583,45 @@ class MemoryStore:
                 raw_folder_path = entry.get("folder_path")
                 if raw_folder_path is None:
                     folders = entry.get("folders") or []
-                    raw_folder_path = "/".join(str(folder) for folder in folders)
+                    raw_folder_path = (
+                        "/".join(str(folder) for folder in folders)
+                        if isinstance(folders, (list, tuple))
+                        else str(folders)
+                    )
                 folder_path = "/".join(
                     part.strip() for part in str(raw_folder_path).split("/") if part.strip()
                 )
                 if key in known:
                     note_id = known[key]
-                    if folder_path:
-                        inserted = connection.execute(
+                    row = connection.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone()
+                    folders, titles = self._bookmark_metadata(row, connection)
+                    if folder_path and folder_path not in folders:
+                        folders.append(folder_path)
+                        connection.execute(
                             "INSERT OR IGNORE INTO bookmark_folders(note_id, folder_path) VALUES (?, ?)",
                             (note_id, folder_path),
-                        ).rowcount
-                        if inserted:
-                            paths = connection.execute(
-                                "SELECT folder_path FROM bookmark_folders WHERE note_id = ? ORDER BY id",
-                                (note_id,),
-                            ).fetchall()
-                            connection.execute(
-                                "UPDATE notes SET folder_path = ? WHERE id = ?",
-                                ("\n".join(str(path["folder_path"]) for path in paths), note_id),
-                            )
+                        )
+                    if title not in titles:
+                        titles.append(title)
+                    note = str(row["bookmark_note"] or "").strip()
+                    if not note and row["content"] and not str(row["content"]).startswith("网址："):
+                        note = str(row["content"]).strip()
+                    connection.execute(
+                        """UPDATE notes SET title = ?, folder_path = ?, bookmark_folder = ?,
+                               bookmark_folders_json = ?, bookmark_titles_json = ?, bookmark_note = ?,
+                               content = ?, updated_at = ? WHERE id = ?""",
+                        (
+                            row["title"] or title,
+                            "\n".join(folders),
+                            folders[0] if folders else None,
+                            json.dumps(folders, ensure_ascii=False),
+                            json.dumps(titles, ensure_ascii=False),
+                            note,
+                            self._bookmark_content(str(row["source_url"] or url), folders, titles, note),
+                            _timestamp(),
+                            note_id,
+                        ),
+                    )
                     existing += 1
                     results.append({
                         "id": note_id, "title": title, "url": url,
@@ -570,9 +630,20 @@ class MemoryStore:
                     continue
                 cursor = connection.execute(
                     """INSERT INTO notes(title, content, created_at, updated_at, record_type,
-                           source_url, folder_path)
-                       VALUES (?, '', ?, ?, 'bookmark', ?, ?)""",
-                    (title, now, now, url, folder_path),
+                           source_url, folder_path, bookmark_folder, bookmark_folders_json,
+                           bookmark_titles_json, bookmark_note)
+                       VALUES (?, ?, ?, ?, 'bookmark', ?, ?, ?, ?, ?, '')""",
+                    (
+                        title,
+                        self._bookmark_content(url, [folder_path], [title]),
+                        now,
+                        now,
+                        url,
+                        folder_path,
+                        folder_path or None,
+                        json.dumps([folder_path] if folder_path else [], ensure_ascii=False),
+                        json.dumps([title], ensure_ascii=False),
+                    ),
                 )
                 note_id = int(cursor.lastrowid)
                 known[key] = note_id

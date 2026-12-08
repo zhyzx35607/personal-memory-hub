@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+
+from memory_hub.store import MemoryStore
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -71,7 +74,7 @@ def test_bookmark_preview_search_note_and_repeat_import(tmp_path: Path) -> None:
     imported = run_cli(database, "import-bookmarks", "apply", str(archive), "--json")
     assert imported.returncode == 0, imported.stderr
     import_data = json.loads(imported.stdout)
-    assert (import_data["added"], import_data["existing"]) == (4, 1)
+    assert (import_data["added"], import_data["existing"]) == (3, 2)
     bookmark_id = next(
         item["id"] for item in import_data["items"] if item["title"] == "人工智能基础知识"
     )
@@ -99,7 +102,9 @@ def test_bookmark_preview_search_note_and_repeat_import(tmp_path: Path) -> None:
 
     edited = run_cli(database, "edit", str(bookmark_id), "用于查找书签的个人备注", "--json")
     assert edited.returncode == 0, edited.stderr
-    assert json.loads(edited.stdout)["content"] == "用于查找书签的个人备注"
+    edited_record = json.loads(edited.stdout)
+    assert edited_record["bookmark_note"] == ""
+    assert edited_record["content"] == "用于查找书签的个人备注"
 
     repeated = run_cli(database, "import-bookmarks", "apply", str(archive), "--json")
     assert repeated.returncode == 0, repeated.stderr
@@ -109,10 +114,83 @@ def test_bookmark_preview_search_note_and_repeat_import(tmp_path: Path) -> None:
     reopened = run_cli(database, "show", str(bookmark_id), "--json")
     assert reopened.returncode == 0, reopened.stderr
     reopened_record = json.loads(reopened.stdout)
-    assert reopened_record["content"] == "用于查找书签的个人备注"
+    assert reopened_record["bookmark_note"] == "用于查找书签的个人备注"
+    assert "备注：用于查找书签的个人备注" in reopened_record["content"]
     assert reopened_record["source_url"] == "https://example.com/bookmark-guide"
     assert reopened_record["folder_paths"] == ["工作/资料/检索", "工作/资料/稍后阅读"]
 
     repeated_search = run_cli(database, "search", "智能", "--json")
     assert repeated_search.returncode == 0, repeated_search.stderr
     assert [item["id"] for item in json.loads(repeated_search.stdout)] == [bookmark_id]
+
+
+def test_bookmark_import_migrates_legacy_metadata_and_skips_bad_existing_url(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "legacy-bookmarks.sqlite3"
+    store = MemoryStore(database)
+    legacy, _ = store.add_bookmark("原始标题", "https://example.com/legacy")
+    invalid, _ = store.add_bookmark("历史异常网址", "https://example.com/invalid")
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            """UPDATE notes SET folder_path = '', bookmark_folder = ?,
+                   bookmark_folders_json = ?, bookmark_titles_json = ?,
+                   bookmark_note = '', content = ? WHERE id = ?""",
+            (
+                "历史/目录",
+                json.dumps(["其他/目录"], ensure_ascii=False),
+                json.dumps(["旧标题别名"], ensure_ascii=False),
+                "手写的旧备注",
+                legacy["id"],
+            ),
+        )
+        connection.execute(
+            "UPDATE notes SET source_url = 'https://' WHERE id = ?", (invalid["id"],)
+        )
+    store.close()
+
+    store = MemoryStore(database)
+    migrated = store.get(legacy["id"])
+    assert migrated is not None
+    assert migrated["folder_paths"] == ["历史/目录", "其他/目录"]
+    assert migrated["bookmark_titles"] == ["原始标题", "旧标题别名"]
+    assert migrated["bookmark_note"] == "手写的旧备注"
+    assert [item["id"] for item in store.search("旧标题别名", folder="历史/目录")] == [
+        legacy["id"]
+    ]
+
+    imported = store.import_bookmarks(
+        [
+            {
+                "title": "新标题别名",
+                "url": "https://EXAMPLE.com/legacy#section",
+                "folders": ["新目录", "子目录"],
+            }
+        ]
+    )
+    assert (imported["added"], imported["existing"]) == (0, 1)
+    assert imported["items"][0]["id"] == legacy["id"]
+    updated, added = store.add_bookmark(
+        "包装器别名", "https://example.com/legacy", "包装器目录"
+    )
+    assert not added
+    assert updated["folder_paths"] == ["历史/目录", "其他/目录", "新目录/子目录", "包装器目录"]
+    assert updated["bookmark_titles"] == [
+        "原始标题", "旧标题别名", "新标题别名", "包装器别名"
+    ]
+    assert updated["bookmark_note"] == "手写的旧备注"
+
+    saved = store.save_bookmark_note(legacy["id"], "更新后的备注")
+    assert saved is not None
+    assert saved["bookmark_note"] == "更新后的备注"
+    assert "备注：更新后的备注" in saved["content"]
+    store.close()
+
+    reopened = MemoryStore(database)
+    reopened_record = reopened.get(legacy["id"])
+    assert reopened_record is not None
+    assert reopened_record["bookmark_note"] == "更新后的备注"
+    assert reopened_record["folder_paths"] == updated["folder_paths"]
+    assert reopened_record["bookmark_titles"] == updated["bookmark_titles"]
+    assert len(reopened.search("包装器别名", folder="包装器目录")) == 1
+    reopened.close()
