@@ -213,3 +213,32 @@ def test_person_alias_search_uses_explicit_links_and_unlink_keeps_memory(tmp_pat
     assert memories.search("renewal plan", person="Mo") == []
     people.close()
     memories.close()
+
+
+def test_contact_remarks_and_topics_stay_with_person_after_reopen(tmp_path: Path) -> None:
+    database = tmp_path / "contact-topics.sqlite3"
+    people = PeopleStore(database)
+    morgan = people.add("Morgan Chen", aliases=["Mo"], remarks="Prefers a short written agenda.")
+    ada = people.add("Ada Lovelace")
+    morgan_topic = people.add_topic(morgan["id"], "Ask how the new team is settling in")
+    ada_topic = people.add_topic(ada["id"], "Follow up on the lecture notes")
+
+    assert morgan_topic["completed"] is False
+    assert ada_topic["completed"] is False
+    assert people.complete_topic(morgan["id"], morgan_topic["id"])["completed"] is True
+    assert people.complete_topic(ada["id"], morgan_topic["id"]) is None
+    people.update("Mo", remarks="Ask before sharing the agenda.")
+    people.close()
+
+    reopened = PeopleStore(database)
+    morgan_page = reopened.show("Mo")
+    ada_page = reopened.show(ada["id"])
+
+    assert morgan_page["remarks"] == "Ask before sharing the agenda."
+    assert [(topic["content"], topic["completed"]) for topic in morgan_page["topics"]] == [
+        ("Ask how the new team is settling in", True)
+    ]
+    assert [(topic["content"], topic["completed"]) for topic in ada_page["topics"]] == [
+        ("Follow up on the lecture notes", False)
+    ]
+    reopened.close()

@@ -97,7 +97,11 @@ class MemoryStore:
                     source_conversation_branch TEXT,
                     source_file TEXT,
                     conversation_messages TEXT NOT NULL DEFAULT '[]',
-                    occurrence_date TEXT
+                    occurrence_date TEXT,
+                    bookmark_folder TEXT,
+                    bookmark_folders_json TEXT NOT NULL DEFAULT '[]',
+                    bookmark_titles_json TEXT NOT NULL DEFAULT '[]',
+                    bookmark_note TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS tags (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -128,6 +132,10 @@ class MemoryStore:
                 ("source_file", "TEXT"),
                 ("conversation_messages", "TEXT NOT NULL DEFAULT '[]'"),
                 ("occurrence_date", "TEXT"),
+                ("bookmark_folder", "TEXT"),
+                ("bookmark_folders_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("bookmark_titles_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("bookmark_note", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if name not in columns:
                     connection.execute(f"ALTER TABLE notes ADD COLUMN {name} {declaration}")
@@ -164,6 +172,10 @@ class MemoryStore:
                               folder_path
                        FROM notes"""
                 )
+            connection.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS notes_bookmark_url_unique "
+                "ON notes(source_url) WHERE record_type = 'bookmark' AND source_url IS NOT NULL"
+            )
             connection.executescript(
                 """
                 CREATE TRIGGER notes_fts_insert AFTER INSERT ON notes BEGIN
@@ -277,6 +289,10 @@ class MemoryStore:
             "source_file": row["source_file"],
             "conversation_messages": json.loads(row["conversation_messages"] or "[]"),
             "occurrence_date": row["occurrence_date"],
+            "bookmark_folder": row["bookmark_folder"],
+            "bookmark_folders": json.loads(row["bookmark_folders_json"] or "[]"),
+            "bookmark_titles": json.loads(row["bookmark_titles_json"] or "[]"),
+            "bookmark_note": row["bookmark_note"] or "",
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -364,6 +380,105 @@ class MemoryStore:
             self._save_tags(connection, note_id, tags)
             row = connection.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone()
             return self._note(row, connection)
+
+    @staticmethod
+    def _bookmark_content(
+        url: str, folder_paths: Iterable[str], titles: Iterable[str], note: str = ""
+    ) -> str:
+        parts = [f"网址：{url}"]
+        parts.extend(f"文件夹：{path}" for path in dict.fromkeys(folder_paths) if path)
+        parts.extend(f"书签标题：{title}" for title in dict.fromkeys(titles) if title)
+        if note:
+            parts.append(f"备注：{note}")
+        return "\n".join(parts)
+
+    def add_bookmark(
+        self, title: str, url: str, folder_path: str = ""
+    ) -> tuple[dict[str, object], bool]:
+        """Save one browser bookmark, reusing an existing bookmark with the same URL."""
+        title = title.strip()
+        url = url.strip()
+        folder_path = folder_path.strip().strip("/")
+        if not title:
+            title = url
+        if not url.casefold().startswith(("http://", "https://")):
+            raise ValueError("书签网址必须以 http:// 或 https:// 开头")
+        now = _timestamp()
+        with self._connection() as connection:
+            cursor = connection.execute(
+                """INSERT OR IGNORE INTO notes(
+                       title, content, created_at, updated_at, people_json, record_type,
+                       source_url, bookmark_folder, bookmark_folders_json, bookmark_titles_json,
+                       bookmark_note
+                   ) VALUES (?, ?, ?, ?, '[]', 'bookmark', ?, ?, ?, ?, '')""",
+                (
+                    title, self._bookmark_content(url, [folder_path], [title]), now, now,
+                    url, folder_path, json.dumps([folder_path], ensure_ascii=False),
+                    json.dumps([title], ensure_ascii=False),
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM notes WHERE record_type = 'bookmark' AND source_url = ?",
+                (url,),
+            ).fetchone()
+            folder_paths = json.loads(row["bookmark_folders_json"] or "[]")
+            titles = json.loads(row["bookmark_titles_json"] or "[]")
+            changed = False
+            if folder_path not in folder_paths:
+                folder_paths.append(folder_path)
+                changed = True
+            if title not in titles:
+                titles.append(title)
+                changed = True
+            if changed:
+                connection.execute(
+                    """UPDATE notes SET bookmark_folders_json = ?, bookmark_titles_json = ?,
+                           content = ?, updated_at = ?
+                       WHERE id = ?""",
+                    (
+                        json.dumps(folder_paths, ensure_ascii=False),
+                        json.dumps(titles, ensure_ascii=False),
+                        self._bookmark_content(
+                            url, folder_paths, titles, row["bookmark_note"] or ""
+                        ),
+                        _timestamp(),
+                        row["id"],
+                    ),
+                )
+                row = connection.execute("SELECT * FROM notes WHERE id = ?", (row["id"],)).fetchone()
+            return self._note(row, connection), cursor.rowcount == 1
+
+    def save_bookmark_note(self, note_id: int | str, note: str) -> dict[str, object] | None:
+        """Replace a bookmark's personal note while keeping its imported metadata searchable."""
+        try:
+            identifier = int(note_id)
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(note, str):
+            raise ValueError("备注必须是文本")
+        cleaned_note = note.strip()
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM notes WHERE id = ? AND record_type = 'bookmark'", (identifier,)
+            ).fetchone()
+            if row is None:
+                return None
+            content = self._bookmark_content(
+                str(row["source_url"] or ""),
+                json.loads(row["bookmark_folders_json"] or "[]"),
+                json.loads(row["bookmark_titles_json"] or "[]"),
+                cleaned_note,
+            )
+            connection.execute(
+                "UPDATE notes SET bookmark_note = ?, content = ?, updated_at = ? WHERE id = ?",
+                (cleaned_note, content, _timestamp(), identifier),
+            )
+            updated = connection.execute("SELECT * FROM notes WHERE id = ?", (identifier,)).fetchone()
+            return self._note(updated, connection)
+
+    def set_bookmark_note(self, note_id: int | str, note: str) -> dict[str, object] | None:
+        """Compatibility alias for saving a bookmark's personal note."""
+        return self.save_bookmark_note(note_id, note)
 
     def existing_conversation_ids(self, conversation_ids: Iterable[str]) -> set[str]:
         """Return imported source conversation IDs already present in this memory store."""
@@ -754,12 +869,19 @@ class MemoryStore:
                 "record_type": "Type",
             }[field]
             snippet = f"{prefix}: {fields[field]}"
+        source_href = f"/records/{note['id']}"
+        if note["record_type"] == "conversation":
+            for index, message in enumerate(note["conversation_messages"]):
+                message_content = str(message.get("content") or "")
+                if any(re.search(re.escape(term), message_content, re.IGNORECASE) for term in terms):
+                    source_href += f"#message-{index}"
+                    break
         return {
             **note,
             "snippet": snippet,
             "matched_terms": matched_terms,
             "matched_fields": matched_fields,
-            "source_action": {"label": "Open source record", "href": f"/records/{note['id']}"},
+            "source_action": {"label": "打开来源记录", "href": source_href},
         }
 
     def search_timeline(

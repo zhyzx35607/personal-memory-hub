@@ -136,6 +136,13 @@ def build_parser() -> argparse.ArgumentParser:
     markdown_import.add_argument("--tag", "-t", action="append", default=[], help="为每条导入记忆添加标签")
     _add_common_options(markdown_import)
 
+    bookmark_import = commands.add_parser(
+        "bookmark-import", help="预览或导入浏览器导出的书签 HTML"
+    )
+    bookmark_import.add_argument("file", help="浏览器导出的 Netscape 书签 HTML 文件")
+    bookmark_import.add_argument("--preview", action="store_true", help="只预览书签，不写入记忆库")
+    _add_common_options(bookmark_import)
+
     chat_import = commands.add_parser(
         "import-chat", help="预览或导入导出的对话"
     )
@@ -216,9 +223,18 @@ def build_parser() -> argparse.ArgumentParser:
     for command_parser in (context_commands.choices["list"], context_show, context_save, context_export):
         _add_common_options(command_parser)
 
-    cards = commands.add_parser("cards", help="查看复习卡和今日到期内容")
+    interval_help = (
+        "固定间隔规则：选择“记住了”后，复习间隔依次为 1、3、7、14、30 天，之后每隔 30 天；"
+        "选择“再看一次”会重置进度并安排在次日复习。新卡会在创建当天进入今日队列，"
+        "暂停的卡片不会进入到期队列。"
+    )
+    cards = commands.add_parser(
+        "cards", help="查看复习卡和今日到期内容", epilog=interval_help
+    )
     card_commands = cards.add_subparsers(dest="cards_command", required=True)
-    cards_today = card_commands.add_parser("today", help="查看今日到期的复习卡")
+    cards_today = card_commands.add_parser(
+        "today", help="查看今日到期的复习卡", epilog=interval_help
+    )
     cards_today.add_argument("--date", help="查看指定日期到期的卡片（YYYY-MM-DD，默认今天）")
     _add_common_options(cards_today)
 
@@ -595,12 +611,48 @@ def _run_chatgpt_import(
     return 0
 
 
+def _run_bookmark_import(args: argparse.Namespace, db_path: str | Path) -> int:
+    from memory_hub.bookmark_import import import_bookmarks, parse_bookmarks
+
+    source = Path(args.file)
+    bookmarks = parse_bookmarks(source.read_text(encoding="utf-8-sig"))
+    if args.preview:
+        result = {
+            "preview_count": len(bookmarks),
+            "source_file": source.name,
+            "bookmarks": bookmarks,
+        }
+        if args.json_output:
+            _print_json(result)
+        else:
+            print(f"书签预览：共 {len(bookmarks)} 条（{source.name}）")
+            for bookmark in bookmarks:
+                folder_path = bookmark.get("folder_path") or "（根目录）"
+                if isinstance(folder_path, (list, tuple)):
+                    folder_path = " / ".join(str(folder) for folder in folder_path) or "（根目录）"
+                print(f"- {bookmark.get('title') or '（无标题）'}")
+                print(f"  文件夹：{folder_path}")
+                print(f"  网址：{bookmark.get('url', '')}")
+        return 0
+
+    store = MemoryStore(db_path)
+    try:
+        result = import_bookmarks(store, bookmarks)
+        if args.json_output:
+            _print_json(result)
+        else:
+            print(f"书签导入完成：新增 {result['added']} 条，已存在 {result['existing']} 条。")
+        return 0
+    finally:
+        store.close()
+
+
 def _chat_branch_map(values: list[str]) -> dict[str, str]:
     branches: dict[str, str] = {}
     for value in values:
         conversation_id, separator, branch_id = value.partition("=")
         if not separator or not conversation_id.strip() or not branch_id.strip():
-            raise ValueError(f"invalid --branch {value!r}, expected CONVERSATION_ID=BRANCH_ID")
+            raise ValueError(f"--branch 格式错误：{value!r}，应为 会话ID=分支ID")
         branches[conversation_id.strip()] = branch_id.strip()
     return branches
 
@@ -1027,6 +1079,12 @@ def main(argv: list[str] | None = None) -> int:
             people_args.insert(0, "--json")
         return people_main(people_args)
     db_path = getattr(args, "db_path", None) or default_db_path()
+    if args.command == "bookmark-import":
+        try:
+            return _run_bookmark_import(args, db_path)
+        except (OSError, sqlite3.Error, ValueError) as error:
+            print(f"错误：{error}", file=sys.stderr)
+            return 2
     if args.command == "capture-url":
         return _run_capture_url(args, str(db_path))
     if args.command in {"capture", "review"}:
