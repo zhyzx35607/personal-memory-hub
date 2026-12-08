@@ -132,7 +132,7 @@ memory-hub people show <联系人编号>
 
 浏览器页面还支持联系人备注、话题管理和复制回顾单。命令行通过 `memory-hub people --help` 查看可用操作。
 
-## 收件箱和项目
+## 收件箱、项目与交接资料包
 
 先把想法放入收件箱，再决定是否提升为可搜索记忆：
 
@@ -150,6 +150,25 @@ memory-hub project create "网站发布"
 memory-hub project link "网站发布" <记录编号> --kind decision
 memory-hub project brief "网站发布" --format markdown --out launch.md
 ```
+
+项目资料包适合把已经保存的记忆整理成一份可持续维护、方便交接的项目材料。它与项目简报分开保存：可以填写项目说明，编辑背景、已做决定和待处理事项，将搜索到的记忆作为有序引用加入或移除，并为每条引用补充独立备注。资料包引用保留记忆标题、记录日期、原始来源和正文；移除引用不会删除源记忆。
+
+先在搜索结果或记忆详情中加入需要的记忆，再到浏览器导航的“项目资料包”打开或新建资料包。资料包会保存在当前 SQLite 数据库中，之后可以继续编辑。来源记忆后来被修改时，页面会提示引用内容需要刷新；刷新由用户主动执行。导出的文件是当时内容的快照，后续修改源记忆或资料包都不会悄悄改写已有文件。
+
+也可以通过命令行查看和维护资料包。导出会生成包含项目总览、三个编辑章节以及引用正文的中文 Markdown ZIP 压缩包：
+
+```sh
+memory-hub project-pack list
+memory-hub project-pack create "城市步道地图" --description "整理河岸步道资料，供志愿者交接维护"
+memory-hub search "河岸步道" --json
+memory-hub project-pack add <资料包编号> <记忆编号>
+memory-hub project-pack edit <资料包编号> --background "面向周末徒步者，首批聚焦河岸步道"
+memory-hub project-pack edit <资料包编号> --next-steps "核对季节性封闭日期；复核公交站名称"
+memory-hub project-pack show <资料包编号>
+memory-hub project-pack export <资料包编号> --out handover.zip
+```
+
+`project-pack note` 用于修改某条引用的用户备注，`order` 可按指定顺序排列引用，`remove` 只移除引用，`refresh` 才会用源记忆的当前内容更新引用快照。别名 `project-packs` 也可用于以上命令。原创示例和导入方式见 [`examples/project_packs/README.md`](examples/project_packs/README.md)。
 
 ## 浏览器、API 与 MCP
 

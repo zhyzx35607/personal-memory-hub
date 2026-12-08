@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import sqlite3
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from memory_hub.bookmark_import import import_bookmarks, preview_bookmarks
 from memory_hub.context_packs import ContextPackStore
 from memory_hub.inbox import InboxStore
 from memory_hub.people import PeopleStore
+from memory_hub.project_packs import ProjectPackStore
 from memory_hub.review_cards import ReviewCardStore
 from memory_hub.store import MemoryStore
 
@@ -52,7 +53,7 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 </style>
 <body>
 <h1>个人记忆库</h1>
-<p><a href="/review" id="review-link">今日复习</a> · <a href="/timeline">时间线</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a> · <a href="#bookmark-import">导入书签</a></p>
+<p><a href="/review" id="review-link">今日复习</a> · <a href="/timeline">时间线</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a> · <a href="/project-packs">项目资料包</a> · <a href="#bookmark-import">导入书签</a></p>
 <p class="muted">搜索笔记与收件箱记录，并查看时间线和来源上下文。</p>
 <section class="pack-controls" id="bookmark-import" aria-labelledby="bookmark-import-title">
   <h2 id="bookmark-import-title">导入浏览器书签</h2>
@@ -264,6 +265,10 @@ function card(item, terms = [], isNeighbor = false) {
     : sourceHref;
   sourceLink.textContent = isConversation(item) ? '打开完整对话并定位命中消息' : '打开来源记录';
   actions.append(sourceLink);
+  const addToProject = document.createElement('a');
+  addToProject.href = `/project-packs?add=${encodeURIComponent(item.id)}`;
+  addToProject.textContent = ' · 加入项目资料包';
+  actions.append(addToProject);
   if (item.source_url && /^https?:\/\//i.test(item.source_url)) {
     const originalLink = document.createElement('a');
     originalLink.href = item.source_url;
@@ -640,6 +645,12 @@ if (profileMatch) {
           article.append(heading, metadata, content);
         }
       results.append(article);
+      const projectPackAction = document.createElement('p');
+      const projectPackLink = document.createElement('a');
+      projectPackLink.href = `/project-packs?add=${encodeURIComponent(record.id)}`;
+      projectPackLink.textContent = '加入项目资料包';
+      projectPackAction.append(projectPackLink);
+      results.append(projectPackAction);
 
       const cardsSection = document.createElement('section');
       const cardsHeading = document.createElement('h3');
@@ -1027,6 +1038,131 @@ fetch('/api/review-cards/today').then(response => {
   const link = document.querySelector('#review-link');
   if (link) link.textContent = `今日复习（${value.due_count}）`;
 }).catch(() => {});
+</script>
+</body>
+</html>'''
+
+_PROJECT_PACKS_PAGE = r'''<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>项目资料包 · 个人记忆库</title>
+<style>
+body { font: 16px system-ui,sans-serif; color:#20252d; background:#f4f6f8; max-width:1000px; margin:2rem auto; padding:0 1rem; }
+article,section { background:white; border:1px solid #dce1e6; border-radius:9px; padding:1rem; margin:1rem 0; }
+label { display:block; font-size:.9rem; margin:.55rem 0; }
+input,textarea,select { display:block; width:100%; box-sizing:border-box; padding:.55rem; border:1px solid #b9c2cc; border-radius:5px; margin-top:.2rem; font:inherit; }
+textarea { min-height:5rem; }
+button { padding:.55rem .8rem; background:#145fc0; color:white; border:0; border-radius:5px; cursor:pointer; }
+button.secondary { background:#526171; }
+.layout { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:1rem; }
+.actions { display:flex; gap:.5rem; flex-wrap:wrap; margin:.75rem 0; }
+.muted { color:#65717e; font-size:.9rem; }
+.reference { border-left:3px solid #9eb6d0; }
+.reference.stale { border-left-color:#d88920; }
+pre { white-space:pre-wrap; font:inherit; background:#f7f8fa; padding:.6rem; }
+a { color:#145fc0; }
+</style>
+<body>
+<h1>项目资料包</h1>
+<p><a href="/">返回记忆搜索</a> · 保存可编辑的项目说明和记忆快照，导出时不会覆盖快照中的原文。</p>
+<p id="status" class="muted" aria-live="polite">正在读取资料包…</p>
+<div class="layout">
+  <section>
+    <h2>项目说明</h2>
+    <label>打开已保存的项目资料包<select id="saved"><option value="">请选择…</option></select></label>
+    <div class="actions"><button id="new" class="secondary" type="button">新建项目资料包</button></div>
+    <label>项目名称<input id="name" placeholder="例如：星桥迁移"></label>
+    <label>项目简介<textarea id="description" placeholder="一句话说明项目范围"></textarea></label>
+    <div class="actions"><button id="create" type="button">创建并打开</button><button id="save" type="button">保存项目说明</button><button id="download" class="secondary" type="button">下载 Markdown ZIP</button></div>
+    <label>项目背景<textarea id="background"></textarea></label>
+    <label>已做决定<textarea id="decisions"></textarea></label>
+    <label>待处理事项<textarea id="next-steps"></textarea></label>
+  </section>
+  <section>
+    <h2>从记忆中添加资料</h2>
+    <label>搜索记忆<input id="query" placeholder="输入项目名称或关键词"></label>
+    <div class="actions"><button id="search" type="button">搜索记忆</button></div>
+    <div id="pending"></div>
+    <div id="results"></div>
+  </section>
+</div>
+<section><h2>引用记忆 <span class="muted">使用上下按钮调整导出顺序；移除只会移出资料包，不会删除原记忆。</span></h2><div id="references"></div></section>
+<script>
+const $ = selector => document.querySelector(selector);
+const status = $('#status'), saved = $('#saved'), references = $('#references');
+const fields = { name: $('#name'), description: $('#description'), background: $('#background'), decisions: $('#decisions'), next_steps: $('#next-steps') };
+let activeId = null, items = [], pendingMemory = null, dirty = false;
+for (const field of Object.values(fields)) field.addEventListener('input', () => { dirty = true; });
+async function request(path, options = {}) {
+  const response = await fetch(path, options);
+  const type = response.headers.get('content-type') || '';
+  const value = type.includes('json') ? await response.json() : await response.blob();
+  if (!response.ok) throw Error(type.includes('json') ? value.error : '请求失败');
+  return value;
+}
+function body(value) { return { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(value) }; }
+function appendText(parent, tag, text, className = '') { const node=document.createElement(tag); node.textContent=text || ''; if(className) node.className=className; parent.append(node); return node; }
+async function loadPack(id) {
+  const pack = await request(`/api/project-packs/${encodeURIComponent(id)}`);
+  activeId = pack.id; saved.value = String(pack.id); items = pack.items || [];
+  for (const key of Object.keys(fields)) fields[key].value = pack[key] || '';
+  dirty = false;
+  renderReferences(); status.textContent = `已打开“${pack.name}”。${items.some(item=>item.changed) ? '有引用来源已变化，请检查并主动刷新。' : ''}`;
+}
+async function loadPacks(preferred = null) {
+  const packs = await request('/api/project-packs');
+  saved.replaceChildren(new Option('请选择…',''));
+  for (const pack of packs) saved.add(new Option(pack.name, pack.id));
+  const selected = preferred ?? activeId ?? (packs[0] && packs[0].id);
+  if (selected !== null && selected !== undefined) { saved.value=String(selected); await loadPack(selected); }
+}
+function renderReferences() {
+  references.replaceChildren();
+  items.forEach((item,index) => {
+    const card=document.createElement('article'); card.className=`reference${item.changed ? ' stale' : ''}`;
+    appendText(card,'h3',`${index+1}. ${item.title}`);
+    appendText(card,'p',`日期：${item.memory_date || '未知'} · 来源：${item.source || '未知'}`,'muted');
+    if(item.changed) appendText(card,'p','原始记忆在加入后发生了变化。当前资料包仍保留旧快照；点击“主动刷新”才会更新。','muted');
+    const note=document.createElement('label'); note.textContent='用户备注（与原文分开保存）';
+    const noteInput=document.createElement('textarea'); noteInput.value=item.note || ''; noteInput.dataset.referenceId=item.id; noteInput.addEventListener('input',()=>{dirty=true;}); note.append(noteInput); card.append(note);
+    appendText(card,'h4','原始记忆正文'); appendText(card,'pre',item.content);
+    const actions=document.createElement('div'); actions.className='actions';
+    const button=(label,fn,disabled=false)=>{const b=document.createElement('button');b.type='button';b.className='secondary';b.textContent=label;b.disabled=disabled;b.addEventListener('click',fn);actions.append(b);};
+    button('↑ 上移',async()=>{try{if(!await preserveBeforeLeaving())return;[items[index-1],items[index]]=[items[index],items[index-1]];await saveOrder();}catch(error){status.textContent=error.message;}},index===0);
+    button('↓ 下移',async()=>{try{if(!await preserveBeforeLeaving())return;[items[index+1],items[index]]=[items[index],items[index+1]];await saveOrder();}catch(error){status.textContent=error.message;}},index===items.length-1);
+    button('主动刷新',async()=>{try{if(!await preserveBeforeLeaving())return;await request(`/api/project-pack-references/${item.id}/refresh`,body({}));await loadPack(activeId);}catch(error){status.textContent=error.message;}});
+    button('移除引用',async()=>{try{if(!await preserveBeforeLeaving())return;await request(`/api/project-pack-references/${item.id}`,{method:'DELETE'});await loadPack(activeId);}catch(error){status.textContent=error.message;}});
+    card.append(actions); references.append(card);
+  });
+  if (!items.length) appendText(references,'p','还没有引用记忆。','muted');
+}
+async function saveOrder() {
+  try { await request(`/api/project-packs/${activeId}/order`,body({reference_ids:items.map(item=>item.id)})); await loadPack(activeId); }
+  catch(error) { status.textContent=error.message; }
+}
+async function preserveBeforeLeaving() {
+  if (!dirty) return true;
+  if (activeId !== null) { await savePackEdits(); return true; }
+  return window.confirm('当前尚未创建的项目资料包包含未保存内容。仍要放弃并继续吗？');
+}
+$('#new').addEventListener('click',async()=>{try{if(!await preserveBeforeLeaving())return;activeId=null;saved.value='';items=[];for(const field of Object.values(fields))field.value='';dirty=false;renderReferences();status.textContent='填写名称后创建项目资料包。';}catch(error){status.textContent=error.message;}});
+$('#create').addEventListener('click',async()=>{try{const values=Object.fromEntries(Object.entries(fields).map(([key,field])=>[key,field.value]));const pack=await request('/api/project-packs',body({name:values.name,description:values.description}));await request(`/api/project-packs/${pack.id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(values)});await loadPacks(pack.id);status.textContent=`已创建“${pack.name}”。`;}catch(error){status.textContent=error.message;}});
+async function savePackEdits() {
+  if(activeId===null) throw Error('请先打开项目资料包。');
+  const packId=activeId;
+  await request(`/api/project-packs/${packId}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(Object.entries(fields).map(([key,field])=>[key,field.value])))});
+  for(const input of references.querySelectorAll('textarea[data-reference-id]'))await request(`/api/project-pack-references/${input.dataset.referenceId}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({note:input.value})});
+  await loadPack(packId);
+}
+$('#save').addEventListener('click',async()=>{try{await savePackEdits();status.textContent='项目说明和用户备注已保存。';}catch(error){status.textContent=error.message;}});
+saved.addEventListener('change',async()=>{const target=saved.value;if(!target)return;try{if(!await preserveBeforeLeaving()){saved.value=activeId===null?'':String(activeId);return;}await loadPack(target);}catch(error){saved.value=activeId===null?'':String(activeId);status.textContent=error.message;}});
+$('#download').addEventListener('click',async()=>{if(activeId===null){status.textContent='请先打开项目资料包。';return;}try{await savePackEdits();const blob=await request(`/api/project-packs/${activeId}/download.zip`);const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=`${fields.name.value.trim() || '项目资料包'}.zip`;link.click();URL.revokeObjectURL(link.href);status.textContent='已下载离线 Markdown 资料包。';}catch(error){status.textContent=error.message;}});
+async function addMemory(memory) { if(activeId===null){status.textContent='请先打开或创建一个项目资料包，再加入记忆。';return;}try{if(!await preserveBeforeLeaving())return;await request(`/api/project-packs/${activeId}/memories`,body({memory_id:Number(memory.id)}));await loadPack(activeId);status.textContent=`已将“${memory.title || `记忆 #${memory.id}`}”加入资料包。`;}catch(error){status.textContent=error.message;}}
+$('#search').addEventListener('click',async()=>{const query=$('#query').value.trim();if(!query){status.textContent='请输入关键词搜索记忆。';return;}try{const data=await request('/api/search?'+new URLSearchParams({q:query,limit:'50'}));const target=$('#results');target.replaceChildren();for(const memory of data.results||[]){const card=document.createElement('article');appendText(card,'strong',memory.title||`记忆 #${memory.id}`);appendText(card,'p',memory.snippet||memory.content||'','muted');const link=document.createElement('a');link.href=`/records/${memory.id}`;link.textContent='打开详情';const add=document.createElement('button');add.type='button';add.textContent='加入当前资料包';add.addEventListener('click',()=>addMemory(memory));card.append(link,document.createTextNode(' · '),add);target.append(card);}status.textContent=`找到 ${(data.results||[]).length} 条记忆。`;}catch(error){status.textContent=error.message;}});
+const addId=new URLSearchParams(location.search).get('add');
+async function start() {try{await loadPacks();if(addId){const memory=await request(`/api/records/${encodeURIComponent(addId)}`);pendingMemory=memory;const box=$('#pending');box.replaceChildren();appendText(box,'p',`准备加入：${memory.title || `记忆 #${memory.id}`} · ${(memory.content||'').slice(0,180)}`);const add=document.createElement('button');add.type='button';add.textContent='加入当前资料包';add.addEventListener('click',()=>addMemory(pendingMemory));box.append(add);}}catch(error){status.textContent=error.message;}}
+start();
 </script>
 </body>
 </html>'''
@@ -1866,6 +2002,7 @@ def create_handler(
 
         profile_store = ProfileStore(store.db_path)
     packs = ContextPackStore(store.db_path)
+    project_packs = ProjectPackStore(store.db_path)
     inbox_store = inbox or InboxStore(store.db_path)
     people_data = people_store or PeopleStore(store.db_path)
     review_cards = ReviewCardStore(memory_store=store)
@@ -1882,6 +2019,28 @@ def create_handler(
 
         def _json(self, status: int, value: object) -> None:
             self._send(status, json.dumps(value, ensure_ascii=False), "application/json; charset=utf-8")
+
+        def _bytes(
+            self,
+            status: int,
+            body: bytes,
+            content_type: str,
+            *,
+            download_name: str | None = None,
+        ) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            if download_name is not None:
+                fallback = f"project-pack-{download_name}.zip"
+                encoded = quote(download_name, safe="")
+                self.send_header(
+                    "Content-Disposition",
+                    f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}.zip",
+                )
+            self.end_headers()
+            self.wfile.write(body)
 
         def _body_json(self) -> dict[str, object]:
             length = int(self.headers.get("Content-Length", "0"))
@@ -1910,6 +2069,32 @@ def create_handler(
             ):
                 self._send(200, _PEOPLE_PAGE, "text/html; charset=utf-8")
                 return
+            if parsed.path == "/project-packs":
+                self._send(200, _PROJECT_PACKS_PAGE, "text/html; charset=utf-8")
+                return
+            if parsed.path == "/api/project-packs":
+                self._json(200, project_packs.list())
+                return
+            if parsed.path.startswith("/api/project-packs/"):
+                parts = [unquote(part) for part in parsed.path.strip("/").split("/")]
+                if len(parts) >= 3:
+                    pack_id = parts[2]
+                    try:
+                        if len(parts) == 4 and parts[3] == "download.zip":
+                            pack = project_packs.get(pack_id)
+                            self._bytes(
+                                200,
+                                project_packs.export_zip(pack_id),
+                                "application/zip",
+                                download_name=str(pack["id"]),
+                            )
+                        elif len(parts) == 3:
+                            self._json(200, project_packs.get(pack_id))
+                        else:
+                            self._json(404, {"error": "找不到项目资料包"})
+                    except ValueError as error:
+                        self._json(404, {"error": str(error)})
+                    return
             if parsed.path == "/api/people":
                 values = parse_qs(parsed.query)
                 name = values.get("name", [None])[0]
@@ -2077,6 +2262,57 @@ def create_handler(
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/api/project-packs" or parsed.path.startswith("/api/project-packs/"):
+                try:
+                    payload = self._body_json()
+                    parts = [unquote(part) for part in parsed.path.strip("/").split("/")]
+                    if parsed.path == "/api/project-packs":
+                        name = payload.get("name")
+                        description = payload.get("description", "")
+                        if not isinstance(name, str) or not isinstance(description, str):
+                            raise ValueError("项目名称和简介必须是文本")
+                        self._json(201, project_packs.create(name, description))
+                        return
+                    if len(parts) != 4 or not parts[2].isdigit():
+                        self._json(404, {"error": "找不到项目资料包"})
+                        return
+                    pack_id, action = int(parts[2]), parts[3]
+                    if action == "memories":
+                        memory_id = payload.get("memory_id")
+                        if not isinstance(memory_id, int) or isinstance(memory_id, bool):
+                            raise ValueError("memory_id 必须是整数")
+                        self._json(201, project_packs.add_memory(pack_id, memory_id))
+                    elif action == "order":
+                        reference_ids = payload.get("reference_ids")
+                        if not isinstance(reference_ids, list) or not all(
+                            isinstance(reference_id, int) and not isinstance(reference_id, bool)
+                            for reference_id in reference_ids
+                        ):
+                            raise ValueError("reference_ids 必须是整数列表")
+                        self._json(200, project_packs.reorder(pack_id, reference_ids))
+                    else:
+                        self._json(404, {"error": "找不到项目资料包操作"})
+                        return
+                except ValueError as error:
+                    message = str(error)
+                    status = 404 if "不存在" in message or "已不存在" in message else 400
+                    self._json(status, {"error": message})
+                except (TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "无效的项目资料包请求"})
+                return
+            if parsed.path.startswith("/api/project-pack-references/"):
+                parts = [unquote(part) for part in parsed.path.strip("/").split("/")]
+                if len(parts) != 4 or not parts[2].isdigit() or parts[3] != "refresh":
+                    self._json(404, {"error": "找不到项目资料引用操作"})
+                    return
+                try:
+                    self._body_json()
+                    self._json(200, project_packs.refresh_reference(int(parts[2])))
+                except ValueError as error:
+                    self._json(404, {"error": str(error)})
+                except (TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "无效的刷新请求"})
+                return
             if parsed.path in {"/api/bookmarks/preview", "/api/bookmarks/import"}:
                 try:
                     payload = self._body_json()
@@ -2416,8 +2652,59 @@ def create_handler(
             except (ValueError, TypeError, KeyError, sqlite3.Error, json.JSONDecodeError) as error:
                 self._json(400, {"error": str(error)})
 
+        def do_PATCH(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            if parsed.path.startswith("/api/project-packs/"):
+                parts = [unquote(part) for part in parsed.path.strip("/").split("/")]
+                if len(parts) != 3 or not parts[2].isdigit():
+                    self._json(404, {"error": "找不到项目资料包"})
+                    return
+                try:
+                    payload = self._body_json()
+                    allowed = {"name", "description", "background", "decisions", "next_steps"}
+                    if payload.keys() - allowed:
+                        raise ValueError("项目资料包字段无效")
+                    if not all(isinstance(value, str) for value in payload.values()):
+                        raise ValueError("项目资料包内容必须是文本")
+                    self._json(200, project_packs.save(int(parts[2]), **payload))
+                except ValueError as error:
+                    message = str(error)
+                    status = 404 if "不存在" in message else 400
+                    self._json(status, {"error": message})
+                except (TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "无效的项目资料包请求"})
+                return
+            if parsed.path.startswith("/api/project-pack-references/"):
+                parts = [unquote(part) for part in parsed.path.strip("/").split("/")]
+                if len(parts) != 3 or not parts[2].isdigit():
+                    self._json(404, {"error": "找不到项目资料引用"})
+                    return
+                try:
+                    payload = self._body_json()
+                    note = payload.get("note")
+                    if not isinstance(note, str) or payload.keys() != {"note"}:
+                        raise ValueError("用户备注必须是文本")
+                    self._json(200, project_packs.update_reference(int(parts[2]), note=note))
+                except ValueError as error:
+                    message = str(error)
+                    status = 404 if "不存在" in message else 400
+                    self._json(status, {"error": message})
+                except (TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "无效的项目资料引用请求"})
+                return
+            self._json(404, {"error": "Not found"})
+
         def do_DELETE(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            reference_prefix = "/api/project-pack-references/"
+            reference_id = parsed.path.removeprefix(reference_prefix)
+            if parsed.path.startswith(reference_prefix) and reference_id.isdigit():
+                deleted = project_packs.remove_reference(int(reference_id))
+                self._json(
+                    200 if deleted else 404,
+                    {"deleted": deleted} if deleted else {"error": "找不到项目资料引用"},
+                )
+                return
             prefix = "/api/review-cards/"
             card_id = parsed.path.removeprefix(prefix)
             if parsed.path.startswith(prefix) and card_id.isdigit():

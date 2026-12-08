@@ -230,6 +230,47 @@ def build_parser() -> argparse.ArgumentParser:
     for command_parser in (context_commands.choices["list"], context_show, context_save, context_export):
         _add_common_options(command_parser)
 
+    project_packs = commands.add_parser(
+        "project-pack", aliases=["project-packs"], help="整理并导出可交接的项目资料包"
+    )
+    project_pack_commands = project_packs.add_subparsers(dest="project_pack_command", required=True)
+    project_pack_commands.add_parser("list", help="列出已保存的项目资料包")
+    project_pack_create = project_pack_commands.add_parser("create", help="新建项目资料包")
+    project_pack_create.add_argument("name", help="项目名称")
+    project_pack_create.add_argument("--description", default="", help="项目说明")
+    project_pack_show = project_pack_commands.add_parser("show", help="查看资料包及来源变更提示")
+    project_pack_show.add_argument("pack", help="资料包编号或名称")
+    project_pack_edit = project_pack_commands.add_parser("edit", help="编辑项目说明和资料章节")
+    project_pack_edit.add_argument("pack", help="资料包编号或名称")
+    project_pack_edit.add_argument("--name", help="修改项目名称")
+    project_pack_edit.add_argument("--description", help="修改项目说明")
+    project_pack_edit.add_argument("--background", help="编辑项目背景")
+    project_pack_edit.add_argument("--decisions", help="编辑已做决定")
+    project_pack_edit.add_argument("--next-steps", dest="next_steps", help="编辑待处理事项")
+    project_pack_add = project_pack_commands.add_parser("add", help="从已有记忆加入一条引用")
+    project_pack_add.add_argument("pack", help="资料包编号或名称")
+    project_pack_add.add_argument("memory_id", type=int, help="搜索结果中的记忆编号")
+    project_pack_add.add_argument("--note", default="", help="单独保存的用户备注")
+    project_pack_add.add_argument("--position", type=int, help="资料顺序（从 1 开始；省略时放在末尾）")
+    project_pack_note = project_pack_commands.add_parser("note", help="修改某条引用的用户备注")
+    project_pack_note.add_argument("pack", help="资料包编号或名称")
+    project_pack_note.add_argument("reference_id", type=int, help="引用编号")
+    project_pack_note.add_argument("text", help="新的用户备注；传空字符串可清除")
+    project_pack_remove = project_pack_commands.add_parser("remove", help="从资料包移除一条引用")
+    project_pack_remove.add_argument("pack", help="资料包编号或名称")
+    project_pack_remove.add_argument("reference_id", type=int, help="引用编号，不会删除源记忆")
+    project_pack_order = project_pack_commands.add_parser("order", help="按指定顺序排列资料引用")
+    project_pack_order.add_argument("pack", help="资料包编号或名称")
+    project_pack_order.add_argument("reference_ids", nargs="+", type=int, help="全部引用编号，按目标顺序排列")
+    project_pack_refresh = project_pack_commands.add_parser("refresh", help="主动刷新一条引用的记忆快照")
+    project_pack_refresh.add_argument("pack", help="资料包编号或名称")
+    project_pack_refresh.add_argument("reference_id", type=int, help="引用编号")
+    project_pack_export = project_pack_commands.add_parser("export", help="导出离线 Markdown ZIP 资料包")
+    project_pack_export.add_argument("pack", help="资料包编号或名称")
+    project_pack_export.add_argument("--out", required=True, type=Path, help="ZIP 输出路径")
+    for command_parser in project_pack_commands.choices.values():
+        _add_common_options(command_parser)
+
     interval_help = (
         "固定间隔规则：选择“记住了”后，复习间隔依次为 1、3、7、14、30 天，之后每隔 30 天；"
         "选择“再看一次”会重置进度并安排在次日复习。新卡会在创建当天进入今日队列，"
@@ -1029,6 +1070,130 @@ def _run_context_pack(args: argparse.Namespace, db_path: str | Path, parser: arg
         return 2
 
 
+def _run_project_pack(args: argparse.Namespace, db_path: str | Path) -> int:
+    from memory_hub.project_packs import ProjectPackStore
+
+    try:
+        packs = ProjectPackStore(db_path)
+        try:
+            action = args.project_pack_command
+            if action in {"note", "remove", "refresh"}:
+                parent_pack = packs.get(args.pack)
+                if parent_pack is None:
+                    print(f"未找到项目资料包：{args.pack}", file=sys.stderr)
+                    return 1
+                if not any(item["id"] == args.reference_id for item in parent_pack["items"]):
+                    print(f"引用 #{args.reference_id} 不属于项目资料包 {args.pack}。", file=sys.stderr)
+                    return 1
+            if action == "list":
+                result = packs.list()
+            elif action == "create":
+                result = packs.create(args.name, description=args.description)
+            elif action == "show":
+                result = packs.get(args.pack)
+                if result is None:
+                    print(f"未找到项目资料包：{args.pack}", file=sys.stderr)
+                    return 1
+            elif action == "edit":
+                result = packs.save(
+                    args.pack,
+                    name=args.name,
+                    description=args.description,
+                    background=args.background,
+                    decisions=args.decisions,
+                    next_steps=args.next_steps,
+                )
+            elif action == "add":
+                if args.position is not None and args.position < 1:
+                    raise ValueError("资料顺序必须从 1 开始")
+                result = packs.add_memory(
+                    args.pack,
+                    args.memory_id,
+                    note=args.note,
+                    position=args.position - 1 if args.position is not None else None,
+                )
+            elif action == "note":
+                result = packs.update_reference(args.reference_id, note=args.text)
+            elif action == "remove":
+                result = packs.remove_reference(args.reference_id)
+            elif action == "order":
+                result = packs.reorder(args.pack, args.reference_ids)
+            elif action == "refresh":
+                result = packs.refresh_reference(args.reference_id)
+            elif action == "export":
+                result = packs.get(args.pack)
+                if result is None:
+                    print(f"未找到项目资料包：{args.pack}", file=sys.stderr)
+                    return 1
+                output = args.out.expanduser()
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_bytes(packs.export_zip(args.pack))
+                result = {"id": result["id"], "name": result["name"], "path": str(output)}
+            else:
+                raise ValueError(f"未知的项目资料包操作：{action}")
+
+            if action == "show":
+                changed = packs.changed_references(args.pack)
+                result["changed_references"] = changed
+
+            if args.json_output:
+                _print_json(result)
+            elif action == "list":
+                if not result:
+                    print("还没有保存的项目资料包。")
+                else:
+                    for pack in result:
+                        print(f"#{pack['id']}  {pack['name']}")
+            elif action == "show":
+                changed = result["changed_references"]
+                print(f"项目资料包 #{result['id']}：{result['name']}")
+                if result.get("description"):
+                    print(f"说明：{result['description']}")
+                for label, key in (("项目背景", "background"), ("已做决定", "decisions"), ("待处理事项", "next_steps")):
+                    print(f"\n{label}：")
+                    print(result.get(key) or "（空）")
+                if changed:
+                    print("\n来源记忆已变化；如需更新快照，请对相应引用执行 refresh。")
+                    for reference in changed:
+                        print(f"引用 #{reference['id']}：记忆 #{reference.get('memory_id')} 已变化")
+                references = result.get("items", result.get("references", []))
+                print("\n引用记忆：")
+                for index, reference in enumerate(references, 1):
+                    title = reference.get("title") or "（无标题）"
+                    memory_id = reference.get("memory_id")
+                    date = reference.get("memory_date") or "日期未知"
+                    print(f"{index}. 引用 #{reference['id']} · 记忆 #{memory_id} · {title}（{date}）")
+                    if reference.get("source"):
+                        source = reference["source"]
+                        print(f"   来源：{source}")
+                    if reference.get("content"):
+                        print(f"   原文：{reference['content']}")
+                    if reference.get("note"):
+                        print(f"   备注：{reference['note']}")
+            elif action == "create":
+                print(f"已创建项目资料包 #{result['id']}：{result['name']}")
+            elif action == "edit":
+                print(f"已保存项目资料包：{result['name']}")
+            elif action == "add":
+                print(f"已将记忆 #{args.memory_id} 加入项目资料包，引用编号：{result['id']}。")
+            elif action == "note":
+                print(f"已更新引用 #{args.reference_id} 的备注。")
+            elif action == "remove":
+                print(f"已从资料包移除引用 #{args.reference_id}；源记忆仍保留。")
+            elif action == "order":
+                print("已保存资料顺序。")
+            elif action == "refresh":
+                print(f"已主动刷新引用 #{args.reference_id} 的来源快照。")
+            else:
+                print(f"已导出项目资料包：{result['path']}")
+            return 0
+        finally:
+            packs.close()
+    except (OSError, sqlite3.Error, ValueError) as error:
+        print(f"错误：{error}", file=sys.stderr)
+        return 2
+
+
 def _run_review_cards_today(args: argparse.Namespace, db_path: str | Path) -> int:
     from datetime import date
 
@@ -1158,6 +1323,8 @@ def main(argv: list[str] | None = None) -> int:
             profiles.close()
     if args.command in {"context-pack", "context-packs"}:
         return _run_context_pack(args, db_path, parser)
+    if args.command in {"project-pack", "project-packs"}:
+        return _run_project_pack(args, db_path)
     if args.command == "cards":
         return _run_review_cards_today(args, db_path)
     if args.command == "mcp":

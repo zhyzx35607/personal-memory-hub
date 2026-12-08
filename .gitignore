@@ -1,4 +1,5 @@
 /.smoke/
+/.tmp-test/
 /.venv/
 /venv/
 /node_modules/
