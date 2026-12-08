@@ -638,7 +638,6 @@ if (profileMatch) {
           content.textContent = record.content;
           article.append(heading, metadata, content);
         }
-      }
       results.append(article);
 
       const cardsSection = document.createElement('section');

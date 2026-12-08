@@ -155,6 +155,14 @@ uv run pytest
 python scripts/smoke_review_cards.py
 ```
 
+书签导入的真实冒烟检查可运行：
+
+```sh
+uv run python scripts/smoke-bookmark-import.py
+```
+
+本轮验证结果：CLI 和浏览器页面预览均显示 5 条书签及中文多层目录；首次导入新增 3 条、已存在 2 条，重复导入新增 0 条、已存在 5 条。关键词“Python”和文件夹“学习资料/网页开发”分别命中 1 条和 2 条，组合筛选命中 1 条；备注保存、停止服务后重启读取均通过。真实浏览器点击原网址打开 `https://docs.python.org/3/` 返回 HTTP 200，页面标题为 `Python 3.15.2 documentation`。
+
 请勿把真实导出的聊天文件提交到仓库。
 
 ## 数据位置与隐私
