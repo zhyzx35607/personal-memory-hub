@@ -55,7 +55,7 @@ def test_imported_chatgpt_is_searchable_and_readable_in_browser(tmp_path: Path) 
         assert hit["title"] == "温室传感器讨论"
         assert hit["source_conversation_id"] == "demo-garden-sensor"
         assert hit["source_conversation_branch"] == "garden-assistant-current"
-        assert hit["source_action"]["href"] == f"/records/{hit['id']}"
+        assert hit["source_action"]["href"] == f"/records/{hit['id']}#message-3"
         assert hit["conversation_messages"][-1]["role"] == "assistant"
         assert "ORCHID4917" in hit["conversation_messages"][-1]["content"]
         assert "雨痕传感器" not in json.dumps(hit["conversation_messages"], ensure_ascii=False)
@@ -79,6 +79,7 @@ def test_imported_chatgpt_is_searchable_and_readable_in_browser(tmp_path: Path) 
         assert "打开完整对话" in page
         assert "appendTranscript(article, record.conversation_messages" in page
         assert "for (const message of messages || [])" in page
+        assert "entry.id = `message-${index}`" in page
         assert "message.has_attachments" in page
         assert "包含附件，附件内容未导入" in page
     finally:

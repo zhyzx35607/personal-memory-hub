@@ -157,12 +157,14 @@ function messageLabel(message) {
   return timestamp ? `${roleLabel}${speaker} · ${timestamp}` : `${roleLabel}${speaker}`;
 }
 
-function appendTranscript(target, messages, terms = [], asPre = false) {
+function appendTranscript(target, messages, terms = [], asPre = false, withAnchors = false) {
   const transcript = document.createElement('div');
   transcript.className = 'transcript';
+  let index = 0;
   for (const message of messages || []) {
     const entry = document.createElement('article');
     entry.className = 'transcript-message';
+    if (withAnchors) entry.id = `message-${index}`;
     const heading = document.createElement('div');
     heading.className = 'transcript-heading';
     heading.textContent = messageLabel(message);
@@ -179,6 +181,7 @@ function appendTranscript(target, messages, terms = [], asPre = false) {
       entry.append(attachment);
     }
     transcript.append(entry);
+    index += 1;
   }
   target.append(transcript);
 }
@@ -197,11 +200,13 @@ function card(item, terms = [], isNeighbor = false) {
 
   const excerpt = document.createElement(isNeighbor ? 'div' : 'p');
   const chatMessages = item.conversation_messages;
+  let matchingMessageIndex = -1;
   if (!isNeighbor && isConversation(item) && Array.isArray(chatMessages) && chatMessages.length) {
-    const matching = chatMessages.find(message =>
+    matchingMessageIndex = chatMessages.findIndex(message =>
       terms.some(term => String(message.content || '').toLocaleLowerCase().includes(term.toLocaleLowerCase()))
-    ) || chatMessages[0];
-    appendTranscript(article, [matching], terms);
+    );
+    if (matchingMessageIndex < 0) matchingMessageIndex = 0;
+    appendTranscript(article, [chatMessages[matchingMessageIndex]], terms);
   } else {
     addHighlightedText(excerpt, item.snippet, isNeighbor ? [] : terms);
     article.append(excerpt);
@@ -238,8 +243,11 @@ function card(item, terms = [], isNeighbor = false) {
 
   const actions = document.createElement('p');
   const sourceLink = document.createElement('a');
-  sourceLink.href = item.source_action?.href || `/records/${item.id}`;
-  sourceLink.textContent = isConversation(item) ? '打开完整对话' : '打开来源记录';
+  const sourceHref = item.source_action?.href || `/records/${item.id}`;
+  sourceLink.href = isConversation(item) && matchingMessageIndex >= 0
+    ? (sourceHref.includes('#') ? sourceHref : `${sourceHref}#message-${matchingMessageIndex}`)
+    : sourceHref;
+  sourceLink.textContent = isConversation(item) ? '打开完整对话并定位命中消息' : '打开来源记录';
   actions.append(sourceLink);
   if (item.source_url && /^https?:\/\//i.test(item.source_url)) {
     const originalLink = document.createElement('a');
@@ -456,7 +464,10 @@ if (profileMatch) {
         ].filter(Boolean).join(' · ');
         article.append(heading, metadata);
         if (Array.isArray(record.conversation_messages)) {
-          appendTranscript(article, record.conversation_messages, [], true);
+          appendTranscript(article, record.conversation_messages, [], true, true);
+          if (location.hash) {
+            document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
+          }
         } else {
           const content = document.createElement('pre');
           content.textContent = record.content;
@@ -1810,7 +1821,7 @@ def create_handler(
                             for record in group["results"]:
                                 record.setdefault(
                                     "source_action",
-                                    {"label": "Open source record", "href": f"/records/{record['id']}"},
+                                    {"label": "打开来源记录", "href": f"/records/{record['id']}"},
                                 )
                         self._json(200, timeline)
                         return

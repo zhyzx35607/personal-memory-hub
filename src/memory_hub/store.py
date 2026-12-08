@@ -587,12 +587,19 @@ class MemoryStore:
                 "project": "Project", "linked_context": "Context", "record_type": "Type",
             }[field]
             snippet = f"{prefix}: {fields[field]}"
+        source_href = f"/records/{note['id']}"
+        if note["record_type"] == "conversation":
+            for index, message in enumerate(note["conversation_messages"]):
+                message_content = str(message.get("content") or "")
+                if any(re.search(re.escape(term), message_content, re.IGNORECASE) for term in terms):
+                    source_href += f"#message-{index}"
+                    break
         return {
             **note,
             "snippet": snippet,
             "matched_terms": matched_terms,
             "matched_fields": matched_fields,
-            "source_action": {"label": "Open source record", "href": f"/records/{note['id']}"},
+            "source_action": {"label": "打开来源记录", "href": source_href},
         }
 
     def search_timeline(

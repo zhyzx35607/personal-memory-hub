@@ -541,7 +541,7 @@ def _chat_branch_map(values: list[str]) -> dict[str, str]:
     for value in values:
         conversation_id, separator, branch_id = value.partition("=")
         if not separator or not conversation_id.strip() or not branch_id.strip():
-            raise ValueError(f"invalid --branch {value!r}, expected CONVERSATION_ID=BRANCH_ID")
+            raise ValueError(f"--branch 格式错误：{value!r}，应为 会话ID=分支ID")
         branches[conversation_id.strip()] = branch_id.strip()
     return branches
 
@@ -1140,7 +1140,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run_chatgpt_import(args, store, args.json_output)
         return 0
     except (OSError, sqlite3.Error, ValueError) as error:
-        print(f"error: {error}", file=sys.stderr)
+        prefix = "错误：" if args.command == "import-chatgpt" else "error: "
+        print(f"{prefix}{error}", file=sys.stderr)
         return 2
 
 
