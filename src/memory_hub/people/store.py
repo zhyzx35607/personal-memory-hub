@@ -18,7 +18,7 @@ def _iso_date(value: str | date) -> str:
     try:
         parsed = value if isinstance(value, date) else date.fromisoformat(value)
     except ValueError as error:
-        raise ValueError("dates must use YYYY-MM-DD format") from error
+        raise ValueError("日期格式应为 YYYY-MM-DD") from error
     return parsed.isoformat()
 
 
@@ -155,7 +155,7 @@ class PeopleStore:
                 (value, value, value),
             ).fetchall()
             if len(rows) > 1:
-                raise ValueError(f"person name or alias {value!r} is ambiguous")
+                raise ValueError(f"联系人姓名或别名 {value!r} 存在歧义")
             return rows[0] if rows else None
         return connection.execute("SELECT * FROM people WHERE id = ?", (numeric_id,)).fetchone()
 
@@ -168,12 +168,35 @@ class PeopleStore:
                 (alias,),
             ).fetchone()
             if duplicate is not None and duplicate["person_id"] != person_id:
-                raise ValueError(f"alias {alias!r} is already assigned to another person")
+                raise ValueError(f"别名 {alias!r} 已分配给其他联系人")
+            name_conflict = connection.execute(
+                """SELECT id FROM people
+                   WHERE id != ? AND (name = ? COLLATE NOCASE
+                                      OR display_name = ? COLLATE NOCASE) LIMIT 1""",
+                (person_id, alias, alias),
+            ).fetchone()
+            if name_conflict is not None:
+                raise ValueError(f"别名 {alias!r} 与其他联系人的姓名或显示名重复")
         connection.execute("DELETE FROM person_aliases WHERE person_id = ?", (person_id,))
         connection.executemany(
             "INSERT INTO person_aliases(person_id, alias) VALUES (?, ?)",
             [(person_id, alias) for alias in cleaned],
         )
+
+    @staticmethod
+    def _check_names_against_aliases(
+        connection: sqlite3.Connection, person_id: int | None, names: list[str]
+    ) -> None:
+        for name in names:
+            if not name:
+                continue
+            alias = connection.execute(
+                """SELECT person_id FROM person_aliases
+                   WHERE alias = ? COLLATE NOCASE AND (? IS NULL OR person_id != ?) LIMIT 1""",
+                (name, person_id, person_id),
+            ).fetchone()
+            if alias is not None:
+                raise ValueError(f"姓名或显示名 {name!r} 与其他联系人的别名重复")
 
     def add(
         self,
@@ -186,12 +209,15 @@ class PeopleStore:
         """Create a person and return their stable database ID."""
         name = name.strip()
         if not name:
-            raise ValueError("person name cannot be empty")
+            raise ValueError("联系人姓名不能为空")
+        cleaned_display_name = display_name.strip() if display_name else ""
+        cleaned_remarks = remarks.strip()
         now = _timestamp()
         with self.memories._connection() as connection:
+            self._check_names_against_aliases(connection, None, [name, cleaned_display_name])
             cursor = connection.execute(
                 "INSERT INTO people(name, display_name, remarks, created_at) VALUES (?, ?, ?, ?)",
-                (name, display_name.strip() or None if display_name else None, remarks.strip(), now),
+                (name, cleaned_display_name or None, cleaned_remarks, now),
             )
             row = connection.execute("SELECT * FROM people WHERE id = ?", (cursor.lastrowid,)).fetchone()
             self._set_aliases(connection, row["id"], aliases or [])
@@ -239,6 +265,7 @@ class PeopleStore:
                 return None
             if display_name is not None or clear_display_name:
                 cleaned = display_name.strip() if display_name else ""
+                self._check_names_against_aliases(connection, person["id"], [cleaned])
                 connection.execute(
                     "UPDATE people SET display_name = ? WHERE id = ?",
                     (cleaned or None, person["id"]),
@@ -264,10 +291,10 @@ class PeopleStore:
             try:
                 identifier = int(memory_id)
             except (TypeError, ValueError) as error:
-                raise ValueError("memory ID must be an integer") from error
+                raise ValueError("记忆编号必须是整数") from error
             row = connection.execute("SELECT * FROM notes WHERE id = ?", (identifier,)).fetchone()
             if row is None:
-                raise ValueError(f"memory #{identifier} was not found")
+                raise ValueError(f"未找到记忆 #{identifier}")
             connection.execute(
                 "INSERT OR IGNORE INTO person_memories(person_id, memory_id, created_at) VALUES (?, ?, ?)",
                 (person["id"], identifier, _timestamp()),
@@ -285,7 +312,7 @@ class PeopleStore:
             try:
                 identifier = int(memory_id)
             except (TypeError, ValueError) as error:
-                raise ValueError("memory ID must be an integer") from error
+                raise ValueError("记忆编号必须是整数") from error
             cursor = connection.execute(
                 "DELETE FROM person_memories WHERE person_id = ? AND memory_id = ?",
                 (person["id"], identifier),
@@ -305,9 +332,9 @@ class PeopleStore:
         """Add a person note, links to existing memories, and an optional follow-up."""
         content = content.strip()
         if not content:
-            raise ValueError("note content cannot be empty")
+            raise ValueError("联系人笔记不能为空")
         if commitment and follow_up is None:
-            raise ValueError("a commitment requires a follow-up date")
+            raise ValueError("设置跟进事项时必须指定日期")
         due_date = _iso_date(follow_up) if follow_up is not None else None
         requested_memory_ids = list(dict.fromkeys(int(value) for value in (memory_ids or [])))
         now = _timestamp()
@@ -318,7 +345,7 @@ class PeopleStore:
             for memory_id in requested_memory_ids:
                 exists = connection.execute("SELECT 1 FROM notes WHERE id = ?", (memory_id,)).fetchone()
                 if exists is None:
-                    raise ValueError(f"memory #{memory_id} was not found")
+                    raise ValueError(f"未找到记忆 #{memory_id}")
 
             memory_cursor = connection.execute(
                 """INSERT INTO notes(title, content, created_at, updated_at, people_json,
@@ -413,7 +440,7 @@ class PeopleStore:
     ) -> dict[str, object] | None:
         """Edit the text or pinned state of a user-authored person note."""
         if content is not None and not content.strip():
-            raise ValueError("note content cannot be empty")
+            raise ValueError("联系人笔记不能为空")
         try:
             identifier = int(note_id)
         except (TypeError, ValueError):

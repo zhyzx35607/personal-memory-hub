@@ -50,11 +50,21 @@ def test_people_cli_persists_linked_notes_for_mcp_lookup(tmp_path: Path) -> None
     ada_memory = memory_store.add("Discussed launch timing with Ada")
     grace_memory = memory_store.add("Reviewed the draft with Grace")
 
-    ada = run_people(database, "add", "Ada Lovelace", "--alias", "Lady Ada", "--json")
+    ada = run_people(
+        database,
+        "add",
+        "Ada Lovelace",
+        "--alias",
+        "Lady Ada",
+        "--remarks",
+        "喜欢讨论发布计划。",
+        "--json",
+    )
     grace = run_main_cli(database, "add", "Grace Hopper", "--json")
     assert ada.returncode == 0, ada.stderr
     assert grace.returncode == 0, grace.stderr
     ada_id = json.loads(ada.stdout)["id"]
+    assert json.loads(ada.stdout)["remarks"] == "喜欢讨论发布计划。"
     grace_id = json.loads(grace.stdout)["id"]
 
     ada_note = run_people(

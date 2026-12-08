@@ -102,17 +102,19 @@ class RealWebApp:
 
 
 def assert_person_isolated(
-    base: str, person_id: int, own_memory: dict[str, object], other_memory_id: int,
+    base: str, person_id: int, own_memories: list[dict[str, object]], other_memory_ids: list[int],
     own_topic: str, other_topic: str,
 ) -> dict[str, object]:
     person = request_json(f"{base}/api/people/{person_id}")
     assert isinstance(person, dict)
     memory_ids = [item["id"] for item in person["memories"]]
-    assert memory_ids == [own_memory["id"]], memory_ids
-    assert all(item["id"] != other_memory_id for item in person["memories"])
+    expected_memory_ids = [memory["id"] for memory in own_memories]
+    assert memory_ids == expected_memory_ids, memory_ids
+    assert all(item["id"] not in other_memory_ids for item in person["memories"])
     assert [item["content"] for item in person["topics"]] == [own_topic]
     assert other_topic not in person["review_sheet"]
-    assert person["memories"][0]["source_ref"]["href"] == f"/records/{own_memory['id']}"
+    for memory in person["memories"]:
+        assert memory["source_ref"]["href"] == f"/records/{memory['id']}"
     return person
 
 
@@ -122,10 +124,15 @@ def main() -> None:
     ) as directory:
         database = Path(directory) / "contacts.sqlite3"
         memories = MemoryStore(database)
-        ada_memory = memories.add(
+        ada_early_memory = memories.add(
             "虚构记录：林岚介绍了海岸步道的路线，并答应下次带来地图。",
             title="海岸步道计划",
             created_at="2026-12-01T09:00:00+00:00",
+        )
+        ada_recent_memory = memories.add(
+            "虚构记录：林岚后来确认步道入口正在施工，建议改走北侧路线。",
+            title="步道入口更新",
+            created_at="2026-12-04T09:00:00+00:00",
         )
         bo_memory = memories.add(
             "虚构记录：周屿正在学习陶艺，最近完成了一只蓝釉茶杯。",
@@ -161,7 +168,11 @@ def main() -> None:
             )
             request_json(
                 f"{app.base}/api/people/{ada_id}/link", "POST",
-                {"memory_id": ada_memory["id"]},
+                {"memory_id": ada_early_memory["id"]},
+            )
+            request_json(
+                f"{app.base}/api/people/{ada_id}/link", "POST",
+                {"memory_id": ada_recent_memory["id"]},
             )
             request_json(
                 f"{app.base}/api/people/{bo_id}/link", "POST",
@@ -186,12 +197,12 @@ def main() -> None:
             )
 
             ada_page = assert_person_isolated(
-                app.base, ada_id, ada_memory, int(bo_memory["id"]),
+                app.base, ada_id, [ada_early_memory, ada_recent_memory], [int(bo_memory["id"])],
                 "问问海岸步道是否开放，并确认合适的出行日期。",
                 "请周屿推荐适合初学者的陶艺工具。",
             )
             bo_page = assert_person_isolated(
-                app.base, bo_id, bo_memory, int(ada_memory["id"]),
+                app.base, bo_id, [bo_memory], [int(ada_early_memory["id"]), int(ada_recent_memory["id"])],
                 "请周屿推荐适合初学者的陶艺工具。",
                 "问问海岸步道是否开放，并确认合适的出行日期。",
             )
@@ -200,7 +211,9 @@ def main() -> None:
             assert ada_page["topics"][0]["completed_at"]
             assert "问问海岸步道是否开放" not in ada_page["review_sheet"]
             assert "请周屿推荐适合初学者的陶艺工具。" in bo_page["review_sheet"]
-            assert ada_memory["content"] in ada_page["review_sheet"]
+            assert ada_early_memory["content"] in ada_page["review_sheet"]
+            assert ada_recent_memory["content"] in ada_page["review_sheet"]
+            assert ada_page["review_sheet"].index("海岸步道计划") < ada_page["review_sheet"].index("步道入口更新")
             assert bo_memory["content"] in bo_page["review_sheet"]
 
             for person_id in (ada_id, bo_id):
@@ -209,9 +222,15 @@ def main() -> None:
                     assert response.status == 200
                     assert "复制回顾单" in page_html
                     assert "source.href = `/records/${memory.id}`;" in page_html
-            for memory in (ada_memory, bo_memory):
-                person_page = ada_page if memory["id"] == ada_memory["id"] else bo_page
-                detail_path = person_page["memories"][0]["source_ref"]["href"]
+            for memory in (ada_early_memory, ada_recent_memory, bo_memory):
+                person_page = ada_page if memory["id"] in {
+                    ada_early_memory["id"], ada_recent_memory["id"]
+                } else bo_page
+                detail_path = next(
+                    item["source_ref"]["href"]
+                    for item in person_page["memories"]
+                    if item["id"] == memory["id"]
+                )
                 with urlopen(app.base + detail_path, timeout=5) as response:
                     assert response.status == 200
                 original = request_json(app.base + f"/api/records/{memory['id']}")
@@ -222,24 +241,26 @@ def main() -> None:
         app = RealWebApp(database)
         try:
             ada_after_restart = assert_person_isolated(
-                app.base, ada_id, ada_memory, int(bo_memory["id"]),
+                app.base, ada_id, [ada_early_memory, ada_recent_memory], [int(bo_memory["id"])],
                 "问问海岸步道是否开放，并确认合适的出行日期。",
                 "请周屿推荐适合初学者的陶艺工具。",
             )
             bo_after_restart = assert_person_isolated(
-                app.base, bo_id, bo_memory, int(ada_memory["id"]),
+                app.base, bo_id, [bo_memory], [int(ada_early_memory["id"]), int(ada_recent_memory["id"])],
                 "请周屿推荐适合初学者的陶艺工具。",
                 "问问海岸步道是否开放，并确认合适的出行日期。",
             )
             assert ada_after_restart["remarks"] == "上次聊到海岸步道；记得问她路线是否开放。"
             assert ada_after_restart["aliases"] == ["岚岚", "林同学"]
             assert ada_after_restart["topics"][0]["completed_at"]
-            assert ada_memory["content"] in ada_after_restart["review_sheet"]
+            assert ada_early_memory["content"] in ada_after_restart["review_sheet"]
+            assert ada_recent_memory["content"] in ada_after_restart["review_sheet"]
+            assert ada_after_restart["review_sheet"].index("海岸步道计划") < ada_after_restart["review_sheet"].index("步道入口更新")
             assert bo_memory["content"] in bo_after_restart["review_sheet"]
             assert "复制回顾单" in urlopen(
                 app.base + f"/people/{ada_id}", timeout=5
             ).read().decode("utf-8")
-            for memory in (ada_memory, bo_memory):
+            for memory in (ada_early_memory, ada_recent_memory, bo_memory):
                 original = request_json(app.base + f"/api/records/{memory['id']}")
                 assert original["content"] == memory["content"]
         finally:
