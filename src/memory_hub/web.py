@@ -7,6 +7,8 @@ import sqlite3
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
+from memory_hub.contact_context import ContactContextStore
+from memory_hub.contact_context.page import _CONTACTS_PAGE
 from memory_hub.context_packs import ContextPackStore
 from memory_hub.inbox import InboxStore
 from memory_hub.people import PeopleStore
@@ -51,7 +53,7 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 </style>
 <body>
 <h1>个人记忆库</h1>
-<p><a href="/review" id="review-link">今日复习</a> · <a href="/timeline">时间线</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a></p>
+<p><a href="/review" id="review-link">今日复习</a> · <a href="/timeline">时间线</a> · <a href="/contacts">联系人</a> · <a href="/people">人物</a> · <a href="/inbox">收件箱</a></p>
 <p class="muted">搜索笔记与收件箱记录，并查看时间线和来源上下文。</p>
 <section class="pack-controls" aria-labelledby="bookmark-import-title">
   <h2 id="bookmark-import-title">导入浏览器书签</h2>
@@ -266,6 +268,10 @@ function card(item, terms = [], isNeighbor = false) {
     : sourceHref;
   sourceLink.textContent = isConversation(item) ? '打开完整对话并定位命中消息' : '打开来源记录';
   actions.append(sourceLink);
+  const contactLink = document.createElement('a');
+  contactLink.href = `/contacts?memory_id=${encodeURIComponent(item.id)}`;
+  contactLink.textContent = ' · 关联联系人';
+  actions.append(contactLink);
   if (item.source_url && /^https?:\/\//i.test(item.source_url)) {
     const originalLink = document.createElement('a');
     originalLink.href = item.source_url;
@@ -622,6 +628,10 @@ if (profileMatch) {
         article.append(heading, metadata, content);
       }
       results.append(article);
+      const contactLink = document.createElement('a');
+      contactLink.href = `/contacts?memory_id=${encodeURIComponent(record.id)}`;
+      contactLink.textContent = '关联联系人';
+      results.append(contactLink);
 
       const cardsSection = document.createElement('section');
       const cardsHeading = document.createElement('h3');
@@ -1140,7 +1150,7 @@ pre { white-space: pre-wrap; font: inherit; }
 </style>
 <body>
 <h1>Capture a web page</h1>
-<p><a href="/">Search memories</a> · <a href="/timeline">Timeline</a> · <a href="/inbox">Inbox</a></p>
+<p><a href="/">Search memories</a> · <a href="/timeline">Timeline</a> · <a href="/contacts">联系人</a> · <a href="/inbox">Inbox</a></p>
 <p class="muted">Fetch a public article, review its readable text, then save a searchable snapshot. This does not access sign-ins, bypass paywalls, or read browser profiles.</p>
 <form id="capture-form">
   <label>Public page URL<input name="url" type="url" placeholder="https://example.com/article" required></label>
@@ -1250,7 +1260,7 @@ pre { white-space: pre-wrap; font: inherit; margin-bottom: 0; }
 </style>
 <body>
 <h1>记忆时间线</h1>
-<p><a href="/">搜索</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a></p>
+<p><a href="/">搜索</a> · <a href="/contacts">联系人</a> · <a href="/people">人物</a> · <a href="/inbox">收件箱</a></p>
 <p class="muted">按记录日期或事件发生日期浏览记忆。没有发生日期的记忆会显示在记录日期时间线中。</p>
 <form id="timeline-filters">
   <label>关键词<input name="q" placeholder="搜索记忆"></label>
@@ -1372,8 +1382,8 @@ a { color: #145fc0; }
 pre { white-space: pre-wrap; font: inherit; }
 </style>
 <body>
-<h1><a href="/people">联系人</a></h1>
-<p><a href="/">搜索记忆</a> · <a href="/inbox">收件箱</a></p>
+<h1><a href="/people">人物</a></h1>
+<p><a href="/">搜索记忆</a> · <a href="/contacts">联系人</a> · <a href="/inbox">收件箱</a></p>
 <div id="status" class="muted" aria-live="polite"></div>
 <main id="app"></main>
 <script>
@@ -1762,7 +1772,7 @@ pre { white-space: pre-wrap; font: inherit; }
 </style>
 <body>
 <h1>每日记忆复盘</h1>
-<p><a href="/">搜索记忆</a> · <a href="/people">联系人</a> · <a href="/profiles/">资料页</a></p>
+<p><a href="/">搜索记忆</a> · <a href="/contacts">联系人</a> · <a href="/people">人物</a> · <a href="/profiles/">资料页</a></p>
 <form id="capture">
   <label>记录想法、链接或决定<textarea name="content" required></textarea></label>
   <label>标签（用逗号分隔）<input name="tags"></label>
@@ -1870,6 +1880,7 @@ def create_handler(
     packs = ContextPackStore(store.db_path)
     inbox_store = inbox or InboxStore(store.db_path)
     people_data = people_store or PeopleStore(store.db_path)
+    contact_context = ContactContextStore(store)
     review_cards = ReviewCardStore(memory_store=store)
 
     class Handler(BaseHTTPRequestHandler):
@@ -1906,12 +1917,39 @@ def create_handler(
             if parsed.path == "/review":
                 self._send(200, _REVIEW_PAGE, "text/html; charset=utf-8")
                 return
+            if parsed.path == "/contacts" or (
+                parsed.path.startswith("/contacts/")
+                and parsed.path.removeprefix("/contacts/").isdigit()
+            ):
+                self._send(200, _CONTACTS_PAGE, "text/html; charset=utf-8")
+                return
             if parsed.path == "/people" or (
                 parsed.path.startswith("/people/")
                 and parsed.path.removeprefix("/people/").isdigit()
             ):
                 self._send(200, _PEOPLE_PAGE, "text/html; charset=utf-8")
                 return
+            if parsed.path == "/api/contacts":
+                values = parse_qs(parsed.query)
+                self._json(200, contact_context.list_contacts(values.get("q", [""])[0]))
+                return
+            if parsed.path.startswith("/api/contacts/"):
+                parts = parsed.path.strip("/").split("/")
+                if len(parts) == 3:
+                    contact_id = unquote(parts[2])
+                    contact = contact_context.get_contact(contact_id)
+                    self._json(
+                        200 if contact is not None else 404,
+                        contact if contact is not None else {"error": "找不到联系人"},
+                    )
+                    return
+                if len(parts) == 4 and parts[3] == "brief":
+                    markdown = contact_context.brief(unquote(parts[2]))
+                    self._json(
+                        200 if markdown is not None else 404,
+                        {"markdown": markdown} if markdown is not None else {"error": "找不到联系人"},
+                    )
+                    return
             if parsed.path == "/api/people":
                 values = parse_qs(parsed.query)
                 name = values.get("name", [None])[0]
@@ -2284,6 +2322,74 @@ def create_handler(
                 except (ValueError, TypeError, sqlite3.Error, json.JSONDecodeError) as error:
                     self._json(400, {"error": str(error) or "invalid request"})
                 return
+            if parsed.path == "/api/contacts" or parsed.path.startswith("/api/contacts/"):
+                try:
+                    payload = self._body_json()
+                    if parsed.path == "/api/contacts":
+                        name = payload.get("name")
+                        aliases = payload.get("aliases", [])
+                        notes = payload.get("notes", "")
+                        if not isinstance(name, str):
+                            raise ValueError("联系人姓名不能为空")
+                        if not isinstance(aliases, list) or not all(
+                            isinstance(alias, str) for alias in aliases
+                        ):
+                            raise ValueError("别名必须是字符串列表")
+                        if not isinstance(notes, str):
+                            raise ValueError("备注必须是文本")
+                        contact = contact_context.create_contact(name, aliases, notes)
+                        self._json(201, contact)
+                        return
+
+                    parts = parsed.path.strip("/").split("/")
+                    contact_id = unquote(parts[2])
+                    if len(parts) == 3:
+                        name = payload.get("name")
+                        aliases = payload.get("aliases")
+                        notes = payload.get("notes")
+                        if name is not None and not isinstance(name, str):
+                            raise ValueError("联系人姓名必须是文本")
+                        if aliases is not None and (
+                            not isinstance(aliases, list)
+                            or not all(isinstance(alias, str) for alias in aliases)
+                        ):
+                            raise ValueError("别名必须是字符串列表")
+                        if notes is not None and not isinstance(notes, str):
+                            raise ValueError("备注必须是文本")
+                        contact = contact_context.update_contact(
+                            contact_id, name=name, aliases=aliases, notes=notes
+                        )
+                    elif len(parts) == 4 and parts[3] == "memories":
+                        memory_id = payload.get("memory_id")
+                        if not isinstance(memory_id, int) or isinstance(memory_id, bool):
+                            raise ValueError("记忆编号必须是整数")
+                        contact = contact_context.link_memory(contact_id, memory_id)
+                    elif len(parts) == 4 and parts[3] == "topics":
+                        text = payload.get("text")
+                        if not isinstance(text, str):
+                            raise ValueError("待聊话题不能为空")
+                        contact = contact_context.add_topic(contact_id, text)
+                    elif len(parts) == 5 and parts[3] == "topics":
+                        text = payload.get("text")
+                        done = payload.get("done")
+                        if text is not None and not isinstance(text, str):
+                            raise ValueError("话题内容必须是文本")
+                        if done is not None and not isinstance(done, bool):
+                            raise ValueError("话题状态必须是布尔值")
+                        contact = contact_context.update_topic(
+                            contact_id, parts[4], text=text, done=done
+                        )
+                    else:
+                        self._json(404, {"error": "找不到联系人接口"})
+                        return
+                    self._json(
+                        200 if contact is not None else 404,
+                        contact if contact is not None else {"error": "找不到联系人或话题"},
+                    )
+                except (ValueError, TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "请求无效"})
+                return
+
             if parsed.path == "/api/inbox" or parsed.path.startswith("/api/inbox/"):
                 try:
                     payload = self._body_json()
@@ -2425,6 +2531,25 @@ def create_handler(
 
         def do_DELETE(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path.startswith("/api/contacts/"):
+                parts = parsed.path.strip("/").split("/")
+                if len(parts) == 5 and parts[3] == "memories":
+                    contact = contact_context.unlink_memory(
+                        unquote(parts[2]), parts[4]
+                    )
+                    self._json(
+                        200 if contact is not None else 404,
+                        {"deleted": contact is not None} if contact is not None
+                        else {"error": "找不到联系人"},
+                    )
+                    return
+                if len(parts) == 5 and parts[3] == "topics":
+                    deleted = contact_context.delete_topic(unquote(parts[2]), parts[4])
+                    self._json(
+                        200 if deleted is not None else 404,
+                        {"deleted": deleted} if deleted is not None else {"error": "找不到联系人"},
+                    )
+                    return
             prefix = "/api/review-cards/"
             card_id = parsed.path.removeprefix(prefix)
             if parsed.path.startswith(prefix) and card_id.isdigit():
