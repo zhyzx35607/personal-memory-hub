@@ -70,7 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("--tag", "-t", action="append", default=[], help="按标签筛选，可重复指定")
     search.add_argument("--person", help="按关联人物筛选")
     search.add_argument("--project", help="按关联项目筛选")
-    search.add_argument("--folder", help="按书签文件夹筛选，可填写文件夹名或完整路径")
+    search.add_argument("--folder", help="按书签文件夹筛选；可填写文件夹名或完整路径，例如 工作/资料")
     search.add_argument("--after", "--from", "--date-from", dest="after",
                         help="包含此日期及之后的记忆（YYYY-MM-DD）")
     search.add_argument("--before", "--to", "--date-to", dest="before",
@@ -179,12 +179,14 @@ def build_parser() -> argparse.ArgumentParser:
     bookmark_import = commands.add_parser(
         "import-bookmarks",
         help="预览或导入浏览器书签",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+description="导入浏览器导出的 Netscape 书签 HTML。先预览标题与文件夹层级，再确认写入；相同网址只保存一条。",
         epilog=(
             "示例：\n"
-            "  memory-hub import-bookmarks preview bookmarks.html\n"
-            "  memory-hub import-bookmarks apply bookmarks.html"
+            "  memory-hub import-bookmarks preview examples/bookmark_import/bookmarks.html\n"
+            "  memory-hub import-bookmarks apply examples/bookmark_import/bookmarks.html\n"
+            "  memory-hub search Python --folder 学习资料"
         ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     bookmark_actions = bookmark_import.add_subparsers(
         dest="bookmark_action", required=True

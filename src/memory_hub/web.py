@@ -272,7 +272,8 @@ function card(item, terms = [], isNeighbor = false) {
   if (item.source_url && /^https?:\/\//i.test(item.source_url)) {
     const originalLink = document.createElement('a');
     originalLink.href = item.source_url;
-    originalLink.rel = 'noreferrer';
+    originalLink.target = '_blank';
+    originalLink.rel = 'noopener noreferrer';
     originalLink.textContent = item.record_type === 'bookmark' ? ' · 打开原网页' : ' · 打开原始来源';
     actions.append(originalLink);
   }
@@ -408,7 +409,9 @@ bookmarkPreviewButton.addEventListener('click', async () => {
     pendingBookmarkHtml = html;
     renderBookmarkPreview(preview);
     bookmarkImportButton.disabled = !preview.count;
-    bookmarkStatus.textContent = '请核对标题与文件夹层级，再确认导入。';
+    bookmarkStatus.textContent = preview.count
+      ? '请核对标题与文件夹层级，再确认导入。'
+      : '没有发现书签，请确认这是浏览器导出的 Netscape 书签 HTML 文件。';
   } catch (error) {
     if (selection === bookmarkSelection) bookmarkStatus.textContent = error.message;
   }
@@ -418,14 +421,19 @@ bookmarkImportButton.addEventListener('click', async () => {
   if (!pendingBookmarkHtml) return;
   const html = pendingBookmarkHtml;
   const selection = bookmarkSelection;
+  bookmarkImportButton.disabled = true;
   bookmarkStatus.textContent = '正在导入书签…';
   try {
     const result = await bookmarkRequest('/api/bookmarks/import', html);
     if (selection === bookmarkSelection) {
+      pendingBookmarkHtml = '';
       bookmarkStatus.textContent = `导入完成：新增 ${result.added} 条，已存在 ${result.existing} 条。`;
     }
   } catch (error) {
-    if (selection === bookmarkSelection) bookmarkStatus.textContent = error.message;
+    if (selection === bookmarkSelection) {
+      bookmarkImportButton.disabled = false;
+      bookmarkStatus.textContent = error.message;
+    }
   }
 });
 
@@ -610,8 +618,14 @@ if (profileMatch) {
           .filter(Boolean).join(' · ');
         const open = document.createElement('a');
         open.textContent = '打开原网页';
-        open.rel = 'noreferrer';
-        if (/^https?:\/\//i.test(record.source_url || '')) open.href = record.source_url;
+        if (/^https?:\/\//i.test(record.source_url || '')) {
+          open.href = record.source_url;
+          open.target = '_blank';
+          open.rel = 'noopener noreferrer';
+        } else {
+          open.removeAttribute('href');
+          open.setAttribute('aria-disabled', 'true');
+        }
         article.append(heading, metadata, open);
         const noteForm = document.createElement('form');
         noteForm.innerHTML = '<label>个人备注<textarea name="note" placeholder="补充这条网页书签的个人备注"></textarea></label>' +
