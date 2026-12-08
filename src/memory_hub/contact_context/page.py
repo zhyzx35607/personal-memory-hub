@@ -288,6 +288,23 @@ async function loadContact(identifier) {
       briefText.textContent = value.markdown;
       return value.markdown;
     }
+    async function copyText(value) {
+      try {
+        await navigator.clipboard.writeText(value);
+        return;
+      } catch (_) {
+        const field = document.createElement('textarea');
+        field.value = value;
+        field.setAttribute('readonly', '');
+        field.style.position = 'fixed';
+        field.style.opacity = '0';
+        document.body.append(field);
+        field.select();
+        const copied = document.execCommand('copy');
+        field.remove();
+        if (!copied) throw Error('浏览器不支持自动复制');
+      }
+    }
     refreshBrief.addEventListener('click', async () => {
       try { await loadBrief(); briefStatus.textContent = '回顾单已更新。'; }
       catch (error) { briefStatus.textContent = error.message; }
@@ -295,7 +312,7 @@ async function loadContact(identifier) {
     copyBrief.addEventListener('click', async () => {
       try {
         const value = briefText.textContent || await loadBrief();
-        await navigator.clipboard.writeText(value);
+        await copyText(value);
         briefStatus.textContent = '回顾单已复制。';
       } catch (error) { briefStatus.textContent = `无法复制回顾单：${error.message}`; }
     });

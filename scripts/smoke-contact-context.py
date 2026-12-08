@@ -116,6 +116,7 @@ def verify_contact_page(base_url: str, contact_id: int) -> str:
         "contact.memories",
         "memory.source_ref?.href",
         "navigator.clipboard.writeText(value)",
+        "document.execCommand('copy')",
         "copyBrief.addEventListener('click'",
         "contact.topics",
         "topic.done ? '恢复为待聊' : '标记已聊'",

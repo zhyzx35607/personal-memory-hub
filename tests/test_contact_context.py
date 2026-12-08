@@ -81,7 +81,9 @@ def test_contact_context_api_isolated_and_copyable_after_reload(tmp_path: Path) 
         assert [item["id"] for item in page["memories"]] == [coast["id"]]
         status, html = _read(base + f"/contacts/{lan['id']}")
         assert status == 200
-        assert "复制回顾单" in html and "navigator.clipboard.writeText(value)" in html
+        assert "复制回顾单" in html
+        assert "navigator.clipboard.writeText(value)" in html
+        assert "document.execCommand('copy')" in html
     finally:
         server.shutdown()
         server.server_close()
