@@ -9,6 +9,7 @@
 - 从记忆中选取一段内容，补上问题和答案，创建可回到来源的复习卡。
 - 在“今日复习”中翻面作答，查看待复习数量和下次复习日期；无需模型。
 - 导入自己导出的 ChatGPT 对话，并保留会话标识、消息角色、时间和分支信息。
+- 导入浏览器书签 HTML，保留标题、网址和文件夹路径；可搜索、筛选、备注并打开原网页。
 - 管理收件箱、人物笔记、项目和可导出的 Markdown 上下文包。
 - 附带的示例均为原创虚构内容，不含真实聊天记录。
 
@@ -90,6 +91,32 @@ memory-hub import-chatgpt examples/conversation_import/conversations.json --appl
 ```
 
 导入格式和分支结构见 [`examples/CONVERSATION_IMPORT.md`](examples/CONVERSATION_IMPORT.md)。
+
+## 导入浏览器书签
+
+从浏览器导出书签为 HTML 后，可先查看条目和文件夹路径预览，再执行导入。系统识别常见浏览器使用的 Netscape 书签 HTML 格式，不会抓取网页正文，也不需要安装浏览器扩展。
+
+```sh
+memory-hub bookmark-import ./bookmarks.html --preview
+memory-hub bookmark-import ./bookmarks.html
+```
+
+也可以在 `memory-hub serve` 打开的页面上传文件、检查预览并确认导入。导入后，在搜索页按标题或网址关键词查找，并按原文件夹筛选；命令行搜索也支持 `--folder`：
+
+```sh
+memory-hub search "Python 教程" --folder "学习资料/开发文档/Python"
+```
+
+打开记录详情可补写个人备注，或直接访问原网址。同一网址会合并为一条记录，同时保留不同标题和文件夹路径。再次导入同一文件时会报告新增与已存在的数量，不会重复增加搜索结果。
+
+仓库附带一份原创示例，含中文文件夹、多个层级和重复网址，可用于预览与重复导入验证：
+
+```sh
+memory-hub bookmark-import examples/bookmark_import/bookmarks.html --preview
+memory-hub bookmark-import examples/bookmark_import/bookmarks.html
+```
+
+示例结构和验证步骤见 [`examples/bookmark_import/README.md`](examples/bookmark_import/README.md)。
 
 ## 收件箱、人物和项目
 
