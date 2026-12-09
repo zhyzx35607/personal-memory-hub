@@ -358,7 +358,7 @@ function renderBookmarkPreview(value) {
     }
   }
   const summary = document.createElement('p');
-  summary.textContent = `共 ${value.count} 条书签，涉及 ${folderPaths.size} 个文件夹；包含 ${value.unique_url_count} 个不同网址，重复网址 ${value.duplicate_url_group_count} 组，多出 ${value.duplicate_bookmark_count} 条重复收藏。`;
+  summary.textContent = `共 ${value.count} 条书签，其中 ${value.valid_count} 条有效、${value.invalid_url_count} 条网址无效（导入时跳过）；涉及 ${folderPaths.size} 个文件夹；包含 ${value.unique_url_count} 个不同网址，重复网址 ${value.duplicate_url_group_count} 组，多出 ${value.duplicate_bookmark_count} 条重复收藏。`;
   bookmarkPreview.append(summary);
   const folderHeading = document.createElement('h3');
   folderHeading.textContent = '文件夹层级';
@@ -378,7 +378,7 @@ function renderBookmarkPreview(value) {
   const itemList = document.createElement('ul');
   for (const bookmark of value.items) {
     const item = document.createElement('li');
-    item.textContent = `${bookmark.title} — ${bookmark.folder_path || '未分类'} — ${bookmark.url}`;
+    item.textContent = `${bookmark.title} — ${bookmark.folder_path || '未分类'} — ${bookmark.url}${bookmark.valid ? '' : '（无效网址，将跳过）'}`;
     itemList.append(item);
   }
   bookmarkPreview.append(itemHeading, itemList);
@@ -408,10 +408,10 @@ bookmarkPreviewButton.addEventListener('click', async () => {
     if (selection !== bookmarkSelection) return;
     pendingBookmarkHtml = html;
     renderBookmarkPreview(preview);
-    bookmarkImportButton.disabled = !preview.count;
-    bookmarkStatus.textContent = preview.count
-      ? '请核对标题与文件夹层级，再确认导入。'
-      : '没有发现书签，请确认这是浏览器导出的 Netscape 书签 HTML 文件。';
+    bookmarkImportButton.disabled = !preview.valid_count;
+    bookmarkStatus.textContent = preview.valid_count
+      ? '请核对标题与文件夹层级，再确认导入。无效网址会跳过。'
+      : '没有可导入的 HTTP 或 HTTPS 书签，请确认这是浏览器导出的 Netscape 书签 HTML 文件。';
   } catch (error) {
     if (selection === bookmarkSelection) bookmarkStatus.textContent = error.message;
   }
@@ -427,7 +427,7 @@ bookmarkImportButton.addEventListener('click', async () => {
     const result = await bookmarkRequest('/api/bookmarks/import', html);
     if (selection === bookmarkSelection) {
       pendingBookmarkHtml = '';
-      bookmarkStatus.textContent = `导入完成：新增 ${result.added} 条，已存在 ${result.existing} 条。`;
+      bookmarkStatus.textContent = `导入完成：新增 ${result.added} 条，已存在 ${result.existing} 条，跳过无效网址 ${result.skipped || 0} 条。`;
     }
   } catch (error) {
     if (selection === bookmarkSelection) {

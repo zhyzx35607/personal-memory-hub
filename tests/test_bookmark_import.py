@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from memory_hub.bookmark_import import preview_bookmarks
+from memory_hub.bookmark_import import import_bookmarks, preview_bookmarks
 from memory_hub.cli import build_parser
 from memory_hub.store import MemoryStore
 
@@ -40,6 +40,30 @@ def test_preview_builds_folder_tree_from_store_records() -> None:
             ],
         }
     ]
+
+
+def test_preview_marks_invalid_urls_and_import_skips_them(tmp_path: Path) -> None:
+    bookmarks = [
+        {
+            "title": "可安全打开的书签",
+            "url": "https://example.com/valid",
+            "folder_path": "工作/资料",
+        },
+        {"title": "非网页协议", "url": "javascript:alert(1)"},
+        {"title": "错误端口", "url": "http://example.com:bad/page"},
+    ]
+
+    preview = preview_bookmarks(bookmarks)
+    assert (preview["count"], preview["valid_count"], preview["invalid_url_count"]) == (3, 1, 2)
+    assert [item["valid"] for item in preview["items"]] == [True, False, False]
+
+    store = MemoryStore(tmp_path / "valid-bookmarks.sqlite3")
+    imported = import_bookmarks(store, bookmarks)
+    assert (imported["added"], imported["existing"], imported["skipped"]) == (1, 0, 2)
+    results = store.search("可安全打开的书签", folder="工作/资料")
+    assert len(results) == 1
+    assert results[0]["source_url"] == "https://example.com/valid"
+    store.close()
 
 
 def test_duplicate_preview_matches_import_normalization(tmp_path: Path) -> None:
@@ -83,6 +107,25 @@ def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]
         capture_output=True,
         check=False,
     )
+
+
+def test_import_bookmarks_preview_json_reports_url_validation_counts(tmp_path: Path) -> None:
+    archive = tmp_path / "含无效网址的书签.html"
+    archive.write_text(
+        """<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<DL><p>
+  <DT><A HREF="https://example.com/valid">有效书签</A>
+  <DT><A HREF="javascript:alert(1)">无效书签</A>
+</DL><p>
+""",
+        encoding="utf-8",
+    )
+
+    result = run_cli(tmp_path / "preview.sqlite3", "import-bookmarks", "preview", str(archive), "--json")
+    assert result.returncode == 0, result.stderr
+    preview = json.loads(result.stdout)
+    assert (preview["preview_count"], preview["valid_count"], preview["invalid_url_count"]) == (2, 1, 1)
+    assert [bookmark["valid"] for bookmark in preview["bookmarks"]] == [True, False]
 
 
 def test_bookmark_preview_search_note_and_repeat_import(tmp_path: Path) -> None:

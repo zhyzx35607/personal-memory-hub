@@ -134,23 +134,30 @@ def preview_bookmarks(source: BookmarkSource) -> dict[str, object]:
                 for part in str(raw_folders or "").split("/")
                 if part.strip()
             ]
+        title = str(item.get("title") or "")
+        url = str(item.get("url") or "").strip()
+        try:
+            bookmark_url_key(url)
+            valid = True
+        except ValueError:
+            valid = False
         items.append(
             {
-                "title": str(item.get("title", "")),
-                "url": str(item.get("url", "")),
+                "title": title,
+                "url": url,
                 "folders": folders,
                 "folder_path": "/".join(folders),
+                "valid": valid,
             }
         )
     url_counts: dict[str, int] = {}
+    invalid_url_count = 0
     for item in items:
         url = str(item["url"]).strip()
-        if not url:
+        if not item["valid"]:
+            invalid_url_count += 1
             continue
-        try:
-            key = bookmark_url_key(url)
-        except ValueError:
-            key = url
+        key = bookmark_url_key(url)
         url_counts[key] = url_counts.get(key, 0) + 1
     tree: list[dict[str, object]] = []
     for item in items:
@@ -165,6 +172,8 @@ def preview_bookmarks(source: BookmarkSource) -> dict[str, object]:
     repeated_urls = [count for count in url_counts.values() if count > 1]
     return {
         "count": len(items),
+        "valid_count": len(items) - invalid_url_count,
+        "invalid_url_count": invalid_url_count,
         "unique_url_count": len(url_counts),
         "duplicate_url_group_count": len(repeated_urls),
         "duplicate_bookmark_count": sum(count - 1 for count in repeated_urls),
@@ -174,9 +183,12 @@ def preview_bookmarks(source: BookmarkSource) -> dict[str, object]:
 
 
 def import_bookmarks(store: MemoryStore, source: BookmarkSource) -> dict[str, object]:
-    """Save parsed bookmarks via the store's atomic, URL-deduplicating importer."""
+    """Import valid URLs and report how many preview entries were skipped."""
     records = preview_bookmarks(source)["items"]
-    return store.import_bookmarks(records)  # type: ignore[attr-defined, no-any-return]
+    valid_records = [item for item in records if item["valid"]]
+    result = store.import_bookmarks(valid_records)  # type: ignore[attr-defined]
+    result["skipped"] = len(records) - len(valid_records)
+    return result
 
 
 __all__ = [

@@ -202,10 +202,14 @@ def build_parser() -> argparse.ArgumentParser:
     bookmark_import = commands.add_parser(
         "import-bookmarks",
         help="预览或导入浏览器书签",
-description="导入浏览器导出的 Netscape 书签 HTML。先预览标题与文件夹层级，再确认写入；相同网址只保存一条。",
+        description=(
+            "导入浏览器导出的 Netscape 书签 HTML。先预览标题与文件夹层级，再确认写入；"
+            "只导入 HTTP 或 HTTPS 网址，无效网址会跳过，相同网址只保存一条。"
+        ),
         epilog=(
             "示例：\n"
             "  memory-hub import-bookmarks preview examples/bookmark_import/bookmarks.html\n"
+            "  memory-hub import-bookmarks preview examples/bookmark_import/bookmarks.html --json\n"
             "  memory-hub import-bookmarks apply examples/bookmark_import/bookmarks.html\n"
             "  memory-hub search Python --folder 学习资料\n"
             "  memory-hub search Python --folder \"学习资料/网页开发\""
@@ -340,7 +344,12 @@ def _run_bookmark_preview(file: str, json_output: bool) -> int:
     if json_output:
         _print_json(preview)
         return 0
-    print(f"共发现 {preview['count']} 条书签，包含 {preview['unique_url_count']} 个不同网址。")
+    valid_count = preview.get("valid_count", preview["count"])
+    invalid_url_count = preview.get("invalid_url_count", 0)
+    print(
+        f"书签预览：共发现 {preview['count']} 条，有效 {valid_count} 条，"
+        f"无效网址 {invalid_url_count} 条；包含 {preview['unique_url_count']} 个不同网址。"
+    )
     print(
         f"重复网址 {preview['duplicate_url_group_count']} 组，"
         f"多出 {preview['duplicate_bookmark_count']} 条重复收藏。"
@@ -366,7 +375,11 @@ def _run_bookmark_apply(file: str, store: MemoryStore, json_output: bool) -> int
     if json_output:
         _print_json(result)
     else:
-        print(f"书签导入完成：新增 {result['added']} 条，已存在 {result['existing']} 条。")
+        skipped = result.get("skipped", 0)
+        print(
+            f"书签导入完成：新增 {result['added']} 条，已存在 {result['existing']} 条，"
+            f"跳过 {skipped} 条。"
+        )
     return 0
 
 
@@ -765,6 +778,8 @@ def _run_bookmark_import(args: argparse.Namespace, db_path: str | Path) -> int:
         bookmarks = preview["items"]
         result = {
             "preview_count": preview["count"],
+            "valid_count": preview.get("valid_count", preview["count"]),
+            "invalid_url_count": preview.get("invalid_url_count", 0),
             "unique_url_count": preview["unique_url_count"],
             "duplicate_url_group_count": preview["duplicate_url_group_count"],
             "duplicate_bookmark_count": preview["duplicate_bookmark_count"],
@@ -776,7 +791,9 @@ def _run_bookmark_import(args: argparse.Namespace, db_path: str | Path) -> int:
             _print_json(result)
         else:
             print(
-                f"书签预览：共 {len(bookmarks)} 条，含 {preview['unique_url_count']} 个不同网址，"
+                f"书签预览：共 {len(bookmarks)} 条，有效 {preview.get('valid_count', len(bookmarks))} 条，"
+                f"无效网址 {preview.get('invalid_url_count', 0)} 条，"
+                f"含 {preview['unique_url_count']} 个不同网址，"
                 f"重复网址 {preview['duplicate_url_group_count']} 组，"
                 f"多出 {preview['duplicate_bookmark_count']} 条重复收藏（{source.name}）"
             )

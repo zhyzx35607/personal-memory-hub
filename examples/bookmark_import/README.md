@@ -39,4 +39,16 @@ uv run python scripts/smoke-bookmark-import.py
 
 脚本使用临时数据库，并检查首次导入新增 3 条、已存在 2 条，重启后再次导入新增 0 条、已存在 5 条，搜索结果数量保持不变。
 
+要额外验证真实 Chromium 页面交互（选择文件、预览和导入、按标题与目录搜索、保存备注、点击原网址，以及重启后重复导入），需安装可选的 Playwright 和 Chromium。浏览器文件会暂存于仓库并在流程结束时清理：
+
+```sh
+python3 -m venv "$TMPDIR/venv"
+"$TMPDIR/venv/bin/python" -m pip install playwright
+browser_dir=$(mktemp -d "$PWD/.bookmark-smoke-browsers.XXXXXX")
+trap 'rm -rf "$browser_dir"' EXIT
+export PLAYWRIGHT_BROWSERS_PATH="$browser_dir"
+"$TMPDIR/venv/bin/python" -m playwright install chromium
+"$TMPDIR/venv/bin/python" scripts/smoke-bookmark-browser.py
+```
+
 更完整的功能说明见仓库根目录的[中文主 README](../../README.md#导入浏览器书签)。
