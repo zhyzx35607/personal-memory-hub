@@ -91,6 +91,7 @@ def test_cli_exports_selected_memories_to_markdown(tmp_path: Path) -> None:
     exported = run_cli(
         database,
         "export-markdown", str(first["id"]), str(second["id"]), "--out", str(destination),
+        "--title", "本地归档",
         "--note", f'{first["id"]}=Discussed with the team',
         "--note", f'{second["id"]}=Review before launch', "--json",
     )
@@ -100,6 +101,7 @@ def test_cli_exports_selected_memories_to_markdown(tmp_path: Path) -> None:
         "path": str(destination), "ids": [first["id"], second["id"]], "count": 2,
     }
     markdown = destination.read_text(encoding="utf-8")
+    assert markdown.startswith("# 本地归档\n")
     assert markdown.index("Launch timing") < markdown.index("Migration checklist")
     assert "https://example.com/launch" in markdown
     assert "https://example.com/migration" in markdown

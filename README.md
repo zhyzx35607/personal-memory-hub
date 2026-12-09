@@ -58,9 +58,9 @@ memory-hub delete <记录编号>
 
 ## 导出 Markdown 知识包
 
-启动 `memory-hub serve` 并在首页搜索记忆后，可勾选多条搜索结果加入知识包。导出面板会列出已选记忆，你可以为每条分别填写个人备注，再下载单个 Markdown 文件。知识包按标题组织内容，保留每条记忆的标签、备注和原始来源链接，适合个人归档或导入其他笔记工具。
+运行 `memory-hub serve` 并打开首页，在搜索结果中勾选要打包的记忆。导出面板会列出已选内容；可设置知识包标题，并为每条记忆填写“本次导出备注”，最后点击“下载 Markdown”保存单个文件。文件按标题组织内容，保留每条记忆的标签、已有备注和原始来源链接。新填写的备注只写入本次导出，不会改动记忆库。
 
-命令行可按搜索结果中的记忆编号选择要打包的内容；`--note` 可重复指定，格式为 `记忆编号=备注`：
+命令行可按搜索结果中的记忆编号选择要打包的内容；将下面示例中的 `12`、`18` 换成你自己的编号。`--note` 可重复指定，格式为 `记忆编号=备注`：
 
 ```sh
 memory-hub search "河岸步道"
@@ -73,7 +73,9 @@ memory-hub export-markdown 12 18 --note '12=适合春季周末散步' --note '18
 memory-hub --db ./memory.sqlite3 export-markdown 12 18 --out 河岸步道.md
 ```
 
-省略 `--note` 时仍会保留记忆已有的标题、标签、正文和原始链接。备注仅写入本次导出的文件，不会修改源记忆。
+省略 `--note` 时仍会保留记忆已有的标题、标签、正文、已有备注和原始链接。命令行填写的备注仅写入本次导出的文件，不会修改源记忆。
+
+安装项目依赖后，运行 `python3 scripts/smoke-markdown-bundle.py` 可使用本地演示库副本，通过 CLI 搜索、选择并导出两条记忆，检查生成的 Markdown 文件内容；原始演示库不会被修改。
 
 ## 串联相关记忆
 
@@ -281,6 +283,7 @@ memory-hub mcp
 uv sync --dev
 uv run ruff check
 uv run pytest
+uv run python scripts/smoke-markdown-bundle.py
 uv run python scripts/smoke_review_cards.py
 uv run python scripts/smoke-contact-context.py
 uv run python scripts/smoke-reading-queue.py

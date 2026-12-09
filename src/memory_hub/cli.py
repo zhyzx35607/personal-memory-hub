@@ -171,6 +171,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     markdown_export.add_argument("ids", nargs="+", type=int, help="要导出的记忆编号，可提供多个")
     markdown_export.add_argument("--out", type=Path, required=True, help="Markdown 文件保存路径")
+    markdown_export.add_argument("--title", default="个人记忆知识包", help="知识包标题（默认：个人记忆知识包）")
     markdown_export.add_argument(
         "--note", action="append", type=_parse_memory_note, default=[],
         help="为某条记忆添加个人备注，格式为 ID=备注，可重复指定",
@@ -2003,7 +2004,9 @@ def main(argv: list[str] | None = None) -> int:
 
             destination = args.out.expanduser()
             destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_text(render_bundle(records, notes=notes), encoding="utf-8")
+            destination.write_text(
+                render_bundle(records, notes=notes, title=args.title), encoding="utf-8"
+            )
             if args.json_output:
                 _print_json({"path": str(destination), "ids": args.ids, "count": len(records)})
             else:
@@ -2108,7 +2111,9 @@ def main(argv: list[str] | None = None) -> int:
             return _run_bookmark_apply(args.file, store, args.json_output)
         return 0
     except (OSError, sqlite3.Error, ValueError) as error:
-        prefix = "错误：" if args.command in {"import-bookmarks", "weekly-digest"} else "error: "
+        prefix = "错误：" if args.command in {
+            "export-markdown", "import-bookmarks", "weekly-digest"
+        } else "error: "
         print(f"{prefix}{error}", file=sys.stderr)
         return 2
 

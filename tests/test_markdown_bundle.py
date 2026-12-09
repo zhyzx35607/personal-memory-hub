@@ -14,7 +14,9 @@ def test_bundle_keeps_selected_memory_metadata_and_export_notes() -> None:
         title="Project decision",
         source_url="https://example.com/decision?view=full",
     )
-    second = store.add_bookmark("Reference", "https://example.com/reference")[0]
+    second = store.add_bookmark(
+        "Reference", "https://example.com/reference", folder_path="Reading/Design"
+    )[0]
     store.save_bookmark_note(second["id"], "Read this before the review.")
 
     markdown = render_bundle(
@@ -33,8 +35,12 @@ def test_bundle_keeps_selected_memory_metadata_and_export_notes() -> None:
     assert "Keep this decision visible." in markdown
     assert "## Reference" in markdown
     assert "原始链接：https://example.com/reference" in markdown
+    assert "书签文件夹：Reading/Design" in markdown
+    assert "网址：https://example.com/reference" not in markdown
+    assert "书签标题：Reference" not in markdown
     assert "Read this before the review." in markdown
     assert "Compare this page with the checklist." in markdown
+    assert markdown.count("Read this before the review.") == 1
     assert "A short project decision." in markdown
     store.close()
 

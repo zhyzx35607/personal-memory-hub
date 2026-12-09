@@ -44,6 +44,15 @@ def render_bundle(
         if source_url:
             sections.append(f"原始链接：{source_url}")
 
+        if memory.get("record_type") == "bookmark":
+            folders = memory.get("bookmark_folders") or memory.get("folder_paths") or []
+            if isinstance(folders, str):
+                folders = [folders]
+            if isinstance(folders, Iterable):
+                folder_values = [str(folder).strip() for folder in folders if str(folder).strip()]
+                if folder_values:
+                    sections.append("书签文件夹：" + "、".join(folder_values))
+
         memory_id = memory.get("id")
         saved_note = memory.get("personal_note") or memory.get("note")
         bookmark_note = memory.get("bookmark_note")
@@ -60,7 +69,9 @@ def render_bundle(
                 sections.extend(["", f"### {heading}", "", note_text])
                 included_notes.add(note_text)
 
-        content = str(memory.get("content") or "").strip()
+        content = "" if memory.get("record_type") == "bookmark" else str(
+            memory.get("content") or ""
+        ).strip()
         if content:
             sections.extend(["", "### 内容", "", content])
 
