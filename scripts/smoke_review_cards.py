@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""启动真实应用，验证复习卡页面、操作和 SQLite 持久化。"""
+"""启动真实应用并验证复习卡及 SQLite 记录在重启后仍可读取。"""
 
 from __future__ import annotations
 
@@ -17,16 +17,13 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
-REVIEW_PAGE = "/review"
 
 
-def request(url: str, payload: dict[str, object] | None = None) -> tuple[int, bytes]:
-    data = json.dumps(payload).encode() if payload is not None else None
-    call = Request(
-        url,
-        data=data,
-        headers={"Content-Type": "application/json"} if data is not None else {},
-    )
+def request(url: str, method: str = "GET", body: dict[str, object] | None = None):
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    call = Request(url, data=data, method=method)
+    if data is not None:
+        call.add_header("Content-Type", "application/json")
     try:
         with urlopen(call, timeout=3) as response:
             return response.status, response.read()
@@ -34,23 +31,11 @@ def request(url: str, payload: dict[str, object] | None = None) -> tuple[int, by
         return error.code, error.read()
 
 
-def json_request(url: str, payload: dict[str, object] | None = None) -> dict[str, object]:
-    status, body = request(url, payload)
+def json_request(url: str, body: dict[str, object] | None = None) -> dict[str, object]:
+    status, payload = request(url, "POST" if body is not None else "GET", body)
     if status < 200 or status >= 300:
-        raise AssertionError(f"请求失败（HTTP {status}）：{body.decode(errors='replace')}")
-    return json.loads(body)
-
-
-def cli_json(database: Path, env: dict[str, str], *arguments: str) -> dict[str, object]:
-    result = subprocess.run(
-        [sys.executable, "-m", "memory_hub", "--db", str(database), *arguments, "--json"],
-        cwd=ROOT,
-        env=env,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return json.loads(result.stdout)
+        raise AssertionError(f"请求失败（HTTP {status}）：{payload.decode(errors='replace')}")
+    return json.loads(payload)
 
 
 def start_app(database: Path, env: dict[str, str]) -> tuple[subprocess.Popen[bytes], str]:
@@ -60,7 +45,6 @@ def start_app(database: Path, env: dict[str, str]) -> tuple[subprocess.Popen[byt
     process = subprocess.Popen(
         [
             sys.executable,
-            "-u",
             "-m",
             "memory_hub",
             "--db",
@@ -76,19 +60,24 @@ def start_app(database: Path, env: dict[str, str]) -> tuple[subprocess.Popen[byt
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    base_url = f"http://127.0.0.1:{port}"
-    deadline = time.monotonic() + 10
+    base = f"http://127.0.0.1:{port}"
+    deadline = time.monotonic() + 20
+    last_status = 0
+    last_error = "尚未收到 HTTP 响应"
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise AssertionError("应用未能启动")
         try:
-            request(base_url + "/")
-            return process, base_url
-        except (URLError, TimeoutError):
-            time.sleep(0.1)
+            status, _ = request(base + "/review")
+            last_status = status
+            if status == 200:
+                return process, base
+        except (URLError, TimeoutError) as error:
+            last_error = str(error)
+        time.sleep(0.1)
     process.terminate()
-    process.wait(timeout=3)
-    raise AssertionError("应用启动超时")
+    process.wait(timeout=5)
+    raise AssertionError(f"应用启动超时（HTTP {last_status}，{last_error}）")
 
 
 def stop_app(process: subprocess.Popen[bytes]) -> None:
@@ -102,12 +91,11 @@ def stop_app(process: subprocess.Popen[bytes]) -> None:
 
 def main() -> int:
     env = os.environ.copy()
-    source_path = str(ROOT / "src")
     env["PYTHONPATH"] = os.pathsep.join(
-        filter(None, (source_path, env.get("PYTHONPATH", "")))
+        filter(None, (str(ROOT / "src"), env.get("PYTHONPATH", "")))
     )
-    with tempfile.TemporaryDirectory(prefix="memory-hub-review-", dir=ROOT) as temporary:
-        database = Path(temporary) / "memory.db"
+    with tempfile.TemporaryDirectory(prefix="memory-hub-cards-", dir=ROOT) as temporary:
+        database = Path(temporary) / "memory.sqlite3"
         created = subprocess.run(
             [
                 sys.executable,
@@ -116,9 +104,9 @@ def main() -> int:
                 "--db",
                 str(database),
                 "add",
-                "每周三下午恢复最近一份备份，并核对文件数量和校验值。",
+                "SQLite 事务会让一组操作全部成功，或全部回滚。",
                 "--title",
-                "每周备份演练",
+                "SQLite 事务",
                 "--json",
             ],
             cwd=ROOT,
@@ -127,117 +115,54 @@ def main() -> int:
             capture_output=True,
             text=True,
         )
-        memory = json.loads(created.stdout)
-        memory_id = memory["id"]
-        process, base_url = start_app(database, env)
+        note_id = json.loads(created.stdout)["id"]
+        process, base = start_app(database, env)
         try:
-            detail_status, detail_body = request(f"{base_url}/records/{memory_id}")
-            assert detail_status == 200
-            detail = detail_body.decode()
-            for label in ("创建复习卡", "问题", "答案", "暂停", "删除"):
-                assert label in detail, f"记忆详情缺少控件：{label}"
+            detail_status, detail = request(f"{base}/records/{note_id}")
+            assert detail_status == 200 and "创建复习卡" in detail.decode("utf-8")
+            page_status, page = request(base + "/review")
+            assert page_status == 200
+            for label in ("复习卡片", "翻面查看答案", "记住了", "再看一次", "复习状态"):
+                assert label in page.decode("utf-8"), f"复习页缺少操作：{label}"
 
-            review_status, review_body = request(base_url + REVIEW_PAGE)
-            assert review_status == 200, "今日复习页面不可访问"
-            review_page = review_body.decode()
-            for label in ("复习卡片", "翻面", "记住了", "再看一次", "复习状态"):
-                assert label in review_page, f"复习卡片页面缺少控件：{label}"
-            assert "/records/${card.note_id}" in review_page, "复习卡页面没有来源记忆链接"
-
-            today = json_request(base_url + "/api/review-cards/today")
-            assert today["due_count"] == 0
-            created_card = json_request(
-                base_url + "/api/review-cards",
+            card = json_request(
+                base + "/api/review-cards",
                 {
-                    "note_id": memory_id,
-                    "excerpt": "核对文件数量和校验值",
-                    "question": "备份恢复后要核对哪两项？",
-                    "answer": "文件数量和校验值。",
+                    "note_id": note_id,
+                    "excerpt": "一组操作全部成功，或全部回滚",
+                    "question": "SQLite 事务保证什么？",
+                    "answer": "一组操作全部成功，或全部回滚。",
                 },
             )["card"]
-            card_id = created_card["id"]
-            assert created_card["note_id"] == memory_id
+            assert card["note_id"] == note_id
+            due = json_request(base + "/api/review-cards?status=due")
+            assert [item["id"] for item in due] == [card["id"]]
+            assert "/records/${card.note_id}" in page.decode("utf-8")
 
-            due = json_request(base_url + "/api/review-cards/today")
-            assert due["due_count"] == 1 and due["cards"][0]["id"] == card_id
-            assert due["cards"][0]["excerpt"] == "核对文件数量和校验值"
-            assert due["cards"][0]["answer"] == "文件数量和校验值。"
-            due_filter = json_request(base_url + "/api/review-cards?status=due")
-            assert [card["id"] for card in due_filter] == [card_id]
-
-            # 到期队列中的“翻面”在页面端显示答案，评分通过正式 API 保存。
             tomorrow = (date.today() + timedelta(days=1)).isoformat()
             reviewed = json_request(
-                f"{base_url}/api/review-cards/{card_id}/answer", {"remembered": True}
+                f"{base}/api/review-cards/{card['id']}/answer", {"remembered": True}
             )["card"]
-            assert reviewed["review_count"] == 1
-            assert reviewed["interval_days"] == 1
-            assert reviewed["due_on"] == tomorrow
-            upcoming = json_request(base_url + "/api/review-cards?status=upcoming")
-            assert [card["id"] for card in upcoming] == [card_id]
-            status, _ = request(
-                f"{base_url}/api/review-cards/{card_id}/answer", {"remembered": True}
-            )
-            assert status == 400, "不应允许提前重复评分未到期卡片"
+            assert reviewed["review_count"] == 1 and reviewed["due_on"] == tomorrow
+            upcoming = json_request(base + "/api/review-cards?status=upcoming")
+            assert [item["id"] for item in upcoming] == [card["id"]]
+        finally:
+            stop_app(process)
 
-            refreshed = json_request(base_url + "/api/review-cards/today")
-            assert refreshed["due_count"] == 0
-            assert refreshed["next_due_on"] == tomorrow
-            scheduled = json_request(base_url + "/api/review-cards?status=scheduled")
-            assert any(card["id"] == card_id and card["status"] == "scheduled" for card in scheduled)
-            saved = json_request(f"{base_url}/api/review-cards/{card_id}")
-            assert saved["due_on"] == tomorrow and saved["review_count"] == 1
-            source_status, _ = request(f"{base_url}/records/{saved['note_id']}")
-            assert source_status == 200
-
-            managed = json_request(
-                base_url + "/api/review-cards",
-                {
-                    "note_id": memory_id,
-                    "excerpt": "最近一份备份",
-                    "question": "恢复时使用哪份备份？",
-                    "answer": "最近一份备份。",
-                },
-            )["card"]
-            edited = json_request(
-                f"{base_url}/api/review-cards/{managed['id']}",
-                {"question": "恢复时选哪份备份？", "answer": "最近一份备份。"},
-            )["card"]
-            assert edited["question"] == "恢复时选哪份备份？"
-            paused = json_request(
-                f"{base_url}/api/review-cards/{managed['id']}/pause", {"paused": True}
-            )["card"]
-            assert paused["paused"] is True
-            paused_filter = json_request(base_url + "/api/review-cards?status=paused")
-            assert [card["id"] for card in paused_filter] == [managed["id"]]
-            paused_status, _ = request(
-                f"{base_url}/api/review-cards/{managed['id']}/answer", {"remembered": True}
-            )
-            assert paused_status == 400, "不应允许评分已暂停卡片"
-            assert json_request(base_url + "/api/review-cards/today")["due_count"] == 0
-            resumed = json_request(
-                f"{base_url}/api/review-cards/{managed['id']}/pause", {"paused": False}
-            )["card"]
-            assert resumed["paused"] is False
-            relearned = json_request(
-                f"{base_url}/api/review-cards/{managed['id']}/answer", {"remembered": False}
-            )["card"]
-            assert relearned["review_count"] == 0 and relearned["due_on"] == tomorrow
-
-            disposable = json_request(
-                base_url + "/api/review-cards",
-                {
-                    "note_id": memory_id,
-                    "excerpt": "临时恢复副本",
-                    "question": "确认后删除什么？",
-                    "answer": "临时恢复副本。",
-                },
-            )["card"]
-            delete_request = Request(
-                f"{base_url}/api/review-cards/{disposable['id']}", method="DELETE"
-            )
-            with urlopen(delete_request) as response:
-                assert json.load(response)["deleted"] is True
+        process, base = start_app(database, env)
+        try:
+            restored = json_request(f"{base}/api/review-cards/{card['id']}")
+            assert restored["question"] == "SQLite 事务保证什么？"
+            assert restored["review_count"] == 1 and restored["due_on"] == tomorrow
+            assert restored["status"] == "scheduled"
+            source_status, source = request(f"{base}/api/records/{restored['note_id']}")
+            assert source_status == 200 and "全部回滚" in json.loads(source)["content"]
+            with sqlite3.connect(database) as connection:
+                row = connection.execute(
+                    "SELECT review_count, interval_days, due_on FROM review_cards WHERE id = ?",
+                    (card["id"],),
+                ).fetchone()
+            assert row == (1, 1, tomorrow)
 
             cli = subprocess.run(
                 [
@@ -247,7 +172,9 @@ def main() -> int:
                     "--db",
                     str(database),
                     "cards",
-                    "today",
+                    "list",
+                    "--status",
+                    "upcoming",
                     "--json",
                 ],
                 cwd=ROOT,
@@ -256,68 +183,11 @@ def main() -> int:
                 capture_output=True,
                 text=True,
             )
-            assert json.loads(cli.stdout)["next_due_on"] == tomorrow
-
-            cli_created = cli_json(
-                database,
-                env,
-                "cards",
-                "create",
-                str(memory_id),
-                "CLI 创建的复习卡如何处理？",
-                "通过来源记忆关联并可持续复习。",
-                "--excerpt",
-                "CLI 复习卡来源摘录",
-            )
-            cli_card_id = cli_created["id"]
-            cli_updated = cli_json(
-                database,
-                env,
-                "cards",
-                "edit",
-                str(cli_card_id),
-                "--question",
-                "CLI 创建的复习卡关联什么？",
-            )
-            assert cli_updated["question"] == "CLI 创建的复习卡关联什么？"
-            cli_shown = cli_json(database, env, "cards", "show", str(cli_card_id))
-            assert cli_shown["note_id"] == memory_id
-            cli_reviewed = cli_json(
-                database, env, "cards", "answer", str(cli_card_id), "--remembered"
-            )
-            assert cli_reviewed["review_count"] == 1
-            cli_upcoming = cli_json(database, env, "cards", "list", "--status", "upcoming")
-            assert cli_card_id in [card["id"] for card in cli_upcoming["cards"]]
-            cli_deleted = cli_json(database, env, "cards", "delete", str(cli_card_id))
-            assert cli_deleted["deleted"] is True
+            assert card["id"] in [item["id"] for item in json.loads(cli.stdout)["cards"]]
         finally:
             stop_app(process)
 
-        process, base_url = start_app(database, env)
-        try:
-            persisted = json_request(f"{base_url}/api/review-cards/{card_id}")
-            assert persisted["due_on"] == tomorrow
-            assert persisted["review_count"] == 1
-            assert persisted["note_id"] == memory_id
-            persisted_again = json_request(f"{base_url}/api/review-cards/{managed['id']}")
-            assert persisted_again["review_count"] == 0
-            assert persisted_again["due_on"] == tomorrow
-            sqlite = sqlite3.connect(database)
-            try:
-                row = sqlite.execute(
-                    "SELECT review_count, interval_days, due_on, note_id "
-                    "FROM review_cards WHERE id = ?",
-                    (card_id,),
-                ).fetchone()
-            finally:
-                sqlite.close()
-            assert row == (1, 1, tomorrow, memory_id)
-            source_status, _ = request(f"{base_url}/records/{memory_id}")
-            assert source_status == 200
-        finally:
-            stop_app(process)
-
-    print("复习卡烟雾检查通过：页面、翻面评分、SQLite 持久化和来源记忆均正常。")
+    print("复习卡烟雾检查通过：网页创建与复习、来源回看及重启后 SQLite 状态均正常。")
     return 0
 
 

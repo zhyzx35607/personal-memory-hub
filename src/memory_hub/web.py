@@ -1682,13 +1682,13 @@ function renderCard(card) {
   answer.className = 'answer';
   answer.hidden = true;
   answer.textContent = card.answer;
-  const sourceDetails = document.createElement('details');
+  const excerptDetails = document.createElement('details');
   const sourceSummary = document.createElement('summary');
   sourceSummary.textContent = '查看来源摘录';
   const sourceExcerpt = document.createElement('pre');
   sourceExcerpt.className = 'answer';
   sourceExcerpt.textContent = card.excerpt || '此卡片没有单独摘录，请打开来源记忆查看。';
-  sourceDetails.append(sourceSummary, sourceExcerpt);
+  excerptDetails.append(sourceSummary, sourceExcerpt);
   const reveal = document.createElement('button');
   reveal.type = 'button';
   reveal.textContent = '翻面查看答案';
@@ -1729,7 +1729,7 @@ function renderCard(card) {
       actions.append(button);
     }
   }
-  article.append(source, due, question, reveal, answer, sourceDetails, actions);
+  article.append(source, due, question, reveal, answer, sourceDetails, excerptDetails, actions);
   return article;
 }
 

@@ -180,7 +180,12 @@ class ReviewCardStore:
                    VALUES (?, ?, ?, ?, ?, 1, 0, 0, ?, ?)""",
                 (note_id, excerpt, question, answer, current_day.isoformat(), now, now),
             )
-            return self._select(connection, "WHERE review_cards.id = ?", (cursor.lastrowid,))[0]
+            return self._select(
+                connection,
+                "WHERE review_cards.id = ?",
+                (cursor.lastrowid,),
+                current_day,
+            )[0]
 
     def get(self, card_id: int, today: date | None = None) -> dict[str, object] | None:
         with self._connection() as connection:
@@ -266,7 +271,9 @@ class ReviewCardStore:
                        updated_at = ? WHERE id = ?""",
                 (due_on, interval, review_count, now, card_id),
             )
-            return self._select(connection, "WHERE review_cards.id = ?", (card_id,))[0]
+            return self._select(
+                connection, "WHERE review_cards.id = ?", (card_id,), current_day
+            )[0]
 
     def update(
         self,

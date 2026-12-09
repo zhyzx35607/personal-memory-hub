@@ -56,7 +56,9 @@ def test_review_card_http_flow_survives_application_restart(tmp_path: Path) -> N
     try:
         page = urlopen(base + "/review").read().decode("utf-8")
         assert "复习卡片" in page and "翻面查看答案" in page
-        assert "复习状态" in page
+        assert 'id="status-filter"' in page and "查看来源内容" in page
+        detail = urlopen(base + f"/records/{note['id']}").read().decode("utf-8")
+        assert "创建复习卡" in detail and "保存修改" in detail and "删除卡片" in detail
         source = _request(base + f"/api/records/{note['id']}")
         assert source["content"].startswith("SQLite 用事务")
 
@@ -72,10 +74,25 @@ def test_review_card_http_flow_survives_application_restart(tmp_path: Path) -> N
         )["card"]
         assert created["note_id"] == note["id"]
         assert created["due_on"] == created["created_at"][:10]
+        card_detail = _request(base + f"/api/review-cards/{created['id']}")
+        assert card_detail["source_content"] == note["content"]
+        assert card_detail["source_url"] == "https://example.org/sqlite-transactions"
+
+        edited = _request(
+            base + f"/api/review-cards/{created['id']}",
+            "POST",
+            {
+                "excerpt": "事务中的操作共同提交或回滚。",
+                "question": "SQLite 事务如何保证原子性？",
+                "answer": "事务中的操作要么全部提交，要么全部回滚。",
+            },
+        )["card"]
+        assert edited["question"] == "SQLite 事务如何保证原子性？"
+        assert edited["answer"] == "事务中的操作要么全部提交，要么全部回滚。"
 
         today = _request(base + "/api/review-cards/today")
         assert today["due_count"] == 1
-        assert today["cards"][0]["question"] == "SQLite 事务提供什么保证？"
+        assert today["cards"][0]["question"] == "SQLite 事务如何保证原子性？"
         due = _request(base + "/api/review-cards?status=due")
         assert [card["id"] for card in due] == [created["id"]]
         reviewed = _request(
@@ -107,6 +124,11 @@ def test_review_card_http_flow_survives_application_restart(tmp_path: Path) -> N
         assert "已到期" in _expect_bad_request(
             base + f"/api/review-cards/{paused_card['id']}/answer", {"remembered": True}
         )["error"]
+        deleted = _request(
+            base + f"/api/review-cards/{paused_card['id']}", "DELETE"
+        )
+        assert deleted["deleted"] is True
+        assert _request(base + "/api/review-cards?status=paused") == []
     finally:
         _stop(server, thread)
         store.close()
@@ -119,7 +141,9 @@ def test_review_card_http_flow_survives_application_restart(tmp_path: Path) -> N
             reopened_base + f"/api/review-cards?note_id={note['id']}"
         )[0]
         assert restored["id"] == created["id"]
-        assert restored["answer"] == "一组操作要么全部成功，要么全部回滚。"
+        assert restored["question"] == "SQLite 事务如何保证原子性？"
+        assert restored["answer"] == "事务中的操作要么全部提交，要么全部回滚。"
+        assert restored["excerpt"] == "事务中的操作共同提交或回滚。"
         assert restored["review_count"] == 1
         assert restored["interval_days"] == 1
         assert restored["due_on"] == reviewed["due_on"]
