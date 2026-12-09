@@ -87,11 +87,16 @@ memory-hub search "最终正文中的关键词"
 
 ## 创建与复习卡片
 
-在记忆详情页选中一段原文，填写问题和答案即可创建卡片。复习卡保留原文及来源记忆链接，可在详情页编辑、暂停或删除。打开网页导航中的“今日复习”即可查看到期内容，也可以用命令行查看队列：
+在记忆详情页选中一段原文，填写问题和答案即可创建卡片。复习卡保留原文及来源记忆链接，可在详情页编辑、暂停或删除。打开网页导航中的“今日复习”，可以按“待复习”“已安排”“已暂停”或“全部卡片”筛选；每张卡片都能翻面查看答案、标记“记住了”或“再看一次”，并直接打开来源记忆。命令行也可以按状态查看、创建和评分：
 
 ```sh
-memory-hub cards today
+memory-hub cards list --status due
+memory-hub cards create 12 "SQLite 事务提供什么保证？" "一组操作要么全部成功，要么全部回滚。" --excerpt "SQLite 用事务保证一组数据库操作要么全部成功，要么全部回滚。"
+memory-hub cards answer 3 --remembered
 ```
+
+`cards create` 的首个参数是来源记忆编号；`cards answer` 使用卡片编号，`--remembered` 表示记住了，`--again` 表示再看一次。也可用 `memory-hub cards list --status all` 查看全部卡片，或用 `memory-hub cards today` 查看今日到期队列。
+示例中的记忆编号和卡片编号需要替换为你自己的实际编号。
 
 演示用的原创记忆和卡片见 [`examples/review_cards/示例.md`](examples/review_cards/示例.md)。执行 `python scripts/smoke_review_cards.py` 可启动真实应用并检查建卡、翻面、评分、数据库持久化及来源链接。
 

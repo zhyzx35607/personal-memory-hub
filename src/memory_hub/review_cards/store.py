@@ -161,6 +161,27 @@ class ReviewCardStore:
                 connection, "WHERE review_cards.note_id = ? ORDER BY review_cards.id", (note_id,)
             )
 
+    def list(
+        self, status: str | None = None, today: date | None = None
+    ) -> list[dict[str, object]]:
+        """按到期、即将到期、暂停或全部状态列出卡片。"""
+        selected_status = "all" if status is None else status
+        day = _today(today).isoformat()
+        filters = {
+            "all": ("", ()),
+            "due": ("WHERE review_cards.paused = 0 AND review_cards.due_on <= ?", (day,)),
+            "upcoming": ("WHERE review_cards.paused = 0 AND review_cards.due_on > ?", (day,)),
+            "paused": ("WHERE review_cards.paused = 1", ()),
+        }
+        try:
+            where, values = filters[selected_status]
+        except KeyError:
+            raise ValueError("状态必须是 all、due、upcoming 或 paused") from None
+
+        ordering = "ORDER BY review_cards.due_on, review_cards.id"
+        with self._connection() as connection:
+            return self._select(connection, f"{where} {ordering}", values)
+
     def due(self, today: date | None = None) -> list[dict[str, object]]:
         day = _today(today).isoformat()
         with self._connection() as connection:
@@ -196,10 +217,12 @@ class ReviewCardStore:
         now = _timestamp()
         with self._connection() as connection:
             row = connection.execute(
-                "SELECT review_count FROM review_cards WHERE id = ?", (card_id,)
+                "SELECT review_count, due_on, paused FROM review_cards WHERE id = ?", (card_id,)
             ).fetchone()
             if row is None:
                 raise LookupError(f"找不到编号为 {card_id} 的复习卡")
+            if row["paused"] or row["due_on"] > current_day.isoformat():
+                raise ValueError("只有未暂停且已到期的复习卡可以评分")
             if remembered:
                 review_count = row["review_count"] + 1
                 interval = _INTERVALS[min(review_count - 1, len(_INTERVALS) - 1)]

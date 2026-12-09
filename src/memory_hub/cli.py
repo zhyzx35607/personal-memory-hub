@@ -335,6 +335,44 @@ def build_parser() -> argparse.ArgumentParser:
     cards_today.add_argument("--date", help="查看指定日期到期的卡片（YYYY-MM-DD，默认今天）")
     _add_common_options(cards_today)
 
+    cards_list = card_commands.add_parser("list", help="按复习状态查看卡片")
+    cards_list.add_argument(
+        "--status", default="all",
+        choices=("all", "due", "upcoming", "paused", "全部", "待复习", "已安排", "未到期", "已暂停"),
+        help="筛选状态：全部、待复习、已安排或已暂停（默认：全部）",
+    )
+    cards_list.add_argument("--date", help="按此日期筛选到期状态（YYYY-MM-DD，默认今天）")
+    _add_common_options(cards_list)
+
+    cards_create = card_commands.add_parser("create", help="从一条记忆创建复习卡")
+    cards_create.add_argument("note_id", type=int, help="来源记忆编号")
+    cards_create.add_argument("question", help="要自测的问题")
+    cards_create.add_argument("answer", help="问题答案")
+    cards_create.add_argument("--excerpt", help="来源摘录；省略时使用答案")
+    _add_common_options(cards_create)
+
+    cards_show = card_commands.add_parser("show", help="查看复习卡问题、答案和来源")
+    cards_show.add_argument("card_id", type=int, help="复习卡编号")
+    _add_common_options(cards_show)
+
+    cards_edit = card_commands.add_parser("edit", help="修改复习卡内容")
+    cards_edit.add_argument("card_id", type=int, help="复习卡编号")
+    cards_edit.add_argument("--question", help="修改问题")
+    cards_edit.add_argument("--answer", help="修改答案")
+    cards_edit.add_argument("--excerpt", help="修改来源摘录")
+    _add_common_options(cards_edit)
+
+    cards_answer = card_commands.add_parser("answer", help="记录一次复习结果")
+    cards_answer.add_argument("card_id", type=int, help="复习卡编号")
+    rating = cards_answer.add_mutually_exclusive_group(required=True)
+    rating.add_argument("--remembered", action="store_true", help="标记为记住了")
+    rating.add_argument("--again", action="store_true", help="标记为再看一次")
+    _add_common_options(cards_answer)
+
+    cards_delete = card_commands.add_parser("delete", help="删除复习卡")
+    cards_delete.add_argument("card_id", type=int, help="复习卡编号")
+    _add_common_options(cards_delete)
+
     reading = commands.add_parser(
         "reading", aliases=["reading-queue"], help="管理待读资料和阅读进度"
     )
@@ -1500,6 +1538,7 @@ def _run_review_cards_today(args: argparse.Namespace, db_path: str | Path) -> in
 
     from memory_hub.review_cards import ReviewCardStore
 
+    cards = None
     try:
         today = date.fromisoformat(args.date) if args.date else date.today()
         cards = ReviewCardStore(db_path)
@@ -1525,6 +1564,98 @@ def _run_review_cards_today(args: argparse.Namespace, db_path: str | Path) -> in
     except (OSError, sqlite3.Error, ValueError) as error:
         print(f"错误：{error}", file=sys.stderr)
         return 2
+    finally:
+        if cards is not None:
+            cards.close()
+
+
+def _run_review_cards_command(args: argparse.Namespace, db_path: str | Path) -> int:
+    from datetime import date
+
+    from memory_hub.review_cards import ReviewCardStore
+
+    if args.cards_command == "today":
+        return _run_review_cards_today(args, db_path)
+    cards = None
+    try:
+        cards = ReviewCardStore(db_path)
+        if args.cards_command == "list":
+            today = date.fromisoformat(args.date) if args.date else date.today()
+            status = {
+                "全部": "all", "待复习": "due", "已安排": "upcoming",
+                "未到期": "upcoming", "已暂停": "paused",
+            }.get(args.status, args.status)
+            values = cards.list(status=status, today=today)
+            result = {"status": status, "count": len(values), "cards": values}
+            if args.json_output:
+                _print_json(result)
+            elif not values:
+                print("没有符合条件的复习卡。")
+            else:
+                label = {"all": "全部", "due": "待复习", "upcoming": "已安排", "paused": "已暂停"}[status]
+                print(f"{label}：{len(values)} 张复习卡（日期：{today.isoformat()}）")
+                for card in values:
+                    title = card.get("title") or "无标题"
+                    state = "已暂停" if card.get("paused") else (
+                        "待复习" if card.get("due_on", "9999") <= today.isoformat() else "已安排"
+                    )
+                    print(f"\n卡片 #{card['id']} · {state} · 来源记忆 #{card['note_id']}《{title}》")
+                    print(f"问题：{card['question']} · 到期日期：{card['due_on']}")
+                    print(f"来源：/records/{card['note_id']}")
+            return 0
+        if args.cards_command == "create":
+            card = cards.create(args.note_id, args.excerpt or args.answer, args.question, args.answer)
+            if args.json_output:
+                _print_json(card)
+            else:
+                print(f"已创建复习卡 #{card['id']}，关联来源记忆 #{card['note_id']}。")
+            return 0
+        if args.cards_command == "show":
+            card = cards.get(args.card_id)
+            if card is None:
+                raise LookupError(f"找不到编号为 {args.card_id} 的复习卡")
+            if args.json_output:
+                _print_json(card)
+            else:
+                print(f"复习卡 #{card['id']} · 来源记忆 #{card['note_id']}《{card.get('title') or '无标题'}》")
+                print(f"问题：{card['question']}\n答案：{card['answer']}\n来源摘录：{card['excerpt']}")
+                print(f"到期日期：{card['due_on']} · 已复习 {card['review_count']} 次")
+                print(f"来源：/records/{card['note_id']}")
+            return 0
+        if args.cards_command == "edit":
+            if not any((args.question, args.answer, args.excerpt)):
+                raise ValueError("请至少提供 --question、--answer 或 --excerpt")
+            card = cards.update(args.card_id, question=args.question, answer=args.answer,
+                                excerpt=args.excerpt)
+            if args.json_output:
+                _print_json(card)
+            else:
+                print(f"已更新复习卡 #{card['id']}。")
+            return 0
+        if args.cards_command == "answer":
+            card = cards.answer(args.card_id, bool(args.remembered))
+            if args.json_output:
+                _print_json(card)
+            else:
+                rating = "记住了" if args.remembered else "再看一次"
+                print(f"已记录“{rating}”：复习卡 #{card['id']}，下次复习日期 {card['due_on']}。")
+            return 0
+        if args.cards_command == "delete":
+            deleted = cards.delete(args.card_id)
+            if not deleted:
+                raise LookupError(f"找不到编号为 {args.card_id} 的复习卡")
+            if args.json_output:
+                _print_json({"id": args.card_id, "deleted": True})
+            else:
+                print(f"已删除复习卡 #{args.card_id}。")
+            return 0
+        return 2
+    except (OSError, sqlite3.Error, ValueError, LookupError) as error:
+        print(f"错误：{error}", file=sys.stderr)
+        return 2
+    finally:
+        if cards is not None:
+            cards.close()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1631,7 +1762,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command in {"project-pack", "project-packs"}:
         return _run_project_pack(args, db_path)
     if args.command == "cards":
-        return _run_review_cards_today(args, db_path)
+        return _run_review_cards_command(args, db_path)
     if args.command == "mcp":
         try:
             from memory_hub.mcp_server import run_server
