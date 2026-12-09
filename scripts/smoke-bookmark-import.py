@@ -89,7 +89,14 @@ def start_app(database: Path):
                 request_json(base, "/api/search")
                 break
             except URLError:
-                assert time.monotonic() < deadline, "等待服务启动超时"
+                if time.monotonic() >= deadline:
+                    process.send_signal(signal.SIGINT)
+                    try:
+                        _, error_output = process.communicate(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        _, error_output = process.communicate()
+                    raise AssertionError(f"等待服务启动超时：{error_output}")
                 time.sleep(0.05)
         yield base
     finally:
@@ -157,6 +164,8 @@ def main() -> None:
                 detail_page = response.read().decode("utf-8")
             assert "打开原网页" in detail_page
             assert "open.href = record.source_url;" in detail_page
+            assert "open.target = '_blank';" in detail_page
+            assert "open.rel = 'noopener noreferrer';" in detail_page
             assert "/bookmark-note" in detail_page
             assert saved["source_url"] == "https://docs.python.org/3/"
             print("2. Web 预览和导入为 3/2；关键词、目录筛选、备注保存，以及详情页原网址链接绑定通过。")
