@@ -142,10 +142,18 @@ def main() -> None:
         with start_app(database) as base:
             with urlopen(base + "/", timeout=10) as response:
                 page = response.read().decode("utf-8")
+            assert 'href="#bookmark-import"' in page
+            assert 'id="bookmark-import"' in page
             assert 'id="bookmark-file" type="file"' in page
             assert "预览书签" in page and "确认导入" in page
-            assert "bookmarkRequest('/api/bookmarks/preview'" in page
-            assert "bookmarkRequest('/api/bookmarks/import'" in page
+            assert "bookmarkFile.addEventListener('change'" in page
+            assert "bookmarkPreviewButton.addEventListener('click'" in page
+            assert "const html = await file.text();" in page
+            assert "bookmarkRequest('/api/bookmarks/preview', html)" in page
+            assert "bookmarkImportButton.addEventListener('click'" in page
+            assert "bookmarkRequest('/api/bookmarks/import', html)" in page
+            assert "renderBookmarkPreview(preview)" in page
+            assert "sourceHref = item.source_action?.href || `/records/${item.id}`" in page
 
             preview = request_json(base, "/api/bookmarks/preview", {"html": html_text})
             assert preview["count"] == 5
