@@ -270,6 +270,10 @@ function card(item, terms = [], isNeighbor = false) {
   addToProject.href = `/project-packs?add=${encodeURIComponent(item.id)}`;
   addToProject.textContent = ' · 加入项目资料包';
   actions.append(addToProject);
+  const knowledgeLink = document.createElement('a');
+  knowledgeLink.href = `/records/${item.id}#knowledge-links`;
+  knowledgeLink.textContent = ' · 查看知识脉络';
+  actions.append(knowledgeLink);
   if (item.source_url && /^https?:\/\//i.test(item.source_url)) {
     const originalLink = document.createElement('a');
     originalLink.href = item.source_url;
@@ -693,6 +697,134 @@ if (profileMatch) {
           }
         }
       results.append(article);
+      const knowledgeSection = document.createElement('section');
+      knowledgeSection.id = 'knowledge-links';
+      const knowledgeHeading = document.createElement('h3');
+      knowledgeHeading.textContent = '知识脉络';
+      const knowledgeStatus = document.createElement('p');
+      knowledgeStatus.className = 'muted';
+      const knowledgeList = document.createElement('div');
+      knowledgeSection.append(knowledgeHeading, knowledgeStatus, knowledgeList);
+      results.append(knowledgeSection);
+      if (location.hash === '#knowledge-links') {
+        requestAnimationFrame(() => knowledgeSection.scrollIntoView());
+      }
+
+      function relationRequest(path, method, payload) {
+        return fetch(path, {
+          method,
+          headers: { 'Content-Type': 'application/json' },
+          body: payload ? JSON.stringify(payload) : undefined,
+        }).then(async response => {
+          const value = await response.json();
+          if (!response.ok) throw Error(value.error || '关联操作失败');
+          return value;
+        });
+      }
+
+      function renderRelation(relation) {
+        const item = document.createElement('article');
+        const title = document.createElement('p');
+        const link = document.createElement('a');
+        link.href = `/records/${relation.related_id}#knowledge-links`;
+        link.textContent = relation.title || `记忆 #${relation.related_id}`;
+        title.append(link);
+        title.append(document.createTextNode(' · 打开关联记忆'));
+        const editForm = document.createElement('form');
+        editForm.innerHTML = '<label>关联说明<textarea name="description" maxlength="300" placeholder="说明这两条记忆如何关联"></textarea></label>' +
+          '<button>保存说明</button>';
+        editForm.elements.description.value = relation.description || '';
+        editForm.addEventListener('submit', async event => {
+          event.preventDefault();
+          knowledgeStatus.textContent = '正在保存说明…';
+          try {
+            await relationRequest(`/api/records/${record.id}/knowledge-links/${relation.related_id}`, 'PATCH', {
+              description: editForm.elements.description.value,
+            });
+            knowledgeStatus.textContent = '关联说明已保存。';
+            await loadKnowledgeLinks();
+          } catch (error) { knowledgeStatus.textContent = error.message; }
+        });
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'secondary';
+        remove.textContent = '移除关联';
+        remove.addEventListener('click', async () => {
+          try {
+            await relationRequest(`/api/records/${record.id}/knowledge-links/${relation.related_id}`, 'DELETE');
+            knowledgeStatus.textContent = '关联已移除。';
+            await loadKnowledgeLinks();
+          } catch (error) { knowledgeStatus.textContent = error.message; }
+        });
+        item.append(title, editForm, remove);
+        return item;
+      }
+
+      async function loadKnowledgeLinks() {
+        try {
+          const response = await relationRequest(`/api/records/${record.id}/knowledge-links`, 'GET');
+          const relations = response.links || [];
+          knowledgeList.replaceChildren();
+          let count = 0;
+          for (const relation of relations) {
+            knowledgeList.append(renderRelation(relation));
+            count += 1;
+          }
+          const statusLine = document.createElement('p');
+          statusLine.className = 'muted';
+          statusLine.textContent = count ? `共 ${count} 条关联记忆。` : '还没有关联记忆。';
+          knowledgeList.append(statusLine);
+        } catch (error) {
+          knowledgeStatus.textContent = error.message;
+        }
+      }
+
+      const relationSearch = document.createElement('form');
+      relationSearch.innerHTML = '<label>搜索要关联的记忆<input name="query" placeholder="输入标题或关键词" required></label>' +
+        '<button type="submit">搜索记忆</button>' +
+        '<label>选择记忆<select name="target_id"><option value="">先搜索记忆…</option></select></label>' +
+        '<label>关联说明（可选）<textarea name="description" maxlength="300" placeholder="例如：这条资料支持上面的决定"></textarea></label>' +
+        '<button>关联</button>';
+      relationSearch.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (event.submitter === relationSearch.querySelector('button[type="submit"]')) {
+          const select = relationSearch.elements.target_id;
+          select.replaceChildren(new Option('正在搜索…', ''));
+          try {
+            const values = await relationRequest('/api/search?' + new URLSearchParams({
+              q: relationSearch.elements.query.value,
+              limit: '50',
+            }), 'GET');
+            const matches = (values.results || []).filter(value => Number(value.id) !== Number(record.id));
+            select.replaceChildren(new Option(matches.length ? '请选择一条记忆…' : '没有可关联的结果', ''));
+            for (const match of matches) {
+              const option = document.createElement('option');
+              option.value = match.id;
+              option.textContent = `#${match.id} ${match.title || '无标题'} — ${match.snippet || ''}`;
+              select.append(option);
+            }
+            knowledgeStatus.textContent = matches.length ? `找到 ${matches.length} 条记忆，请选择后添加关联。` : '没有找到其他可关联记忆。';
+          } catch (error) { knowledgeStatus.textContent = error.message; }
+          return;
+        }
+        const targetId = Number(relationSearch.elements.target_id.value);
+        if (!targetId) {
+          knowledgeStatus.textContent = '请先搜索并选择一条记忆。';
+          return;
+        }
+        try {
+          await relationRequest(`/api/records/${record.id}/knowledge-links`, 'POST', {
+            related_id: targetId,
+            description: relationSearch.elements.description.value,
+          });
+          relationSearch.elements.description.value = '';
+          knowledgeStatus.textContent = '关联已添加。';
+          await loadKnowledgeLinks();
+        } catch (error) { knowledgeStatus.textContent = error.message; }
+      });
+      knowledgeSection.append(relationSearch);
+      loadKnowledgeLinks();
+
       const projectPackAction = document.createElement('p');
       const projectPackLink = document.createElement('a');
       projectPackLink.href = `/project-packs?add=${encodeURIComponent(record.id)}`;
@@ -2698,6 +2830,18 @@ def create_handler(
                 except (ValueError, TypeError) as error:
                     self._json(400, {"error": str(error)})
                 return
+            parts = parsed.path.strip("/").split("/")
+            if len(parts) == 4 and parts[:2] == ["api", "records"] and parts[3] == "knowledge-links":
+                memory_id = unquote(parts[2])
+                record = store.get(memory_id)
+                if record is None:
+                    self._json(404, {"error": "找不到记忆"})
+                else:
+                    try:
+                        self._json(200, {"links": store.list_knowledge_links(memory_id)})
+                    except (ValueError, TypeError, sqlite3.Error) as error:
+                        self._json(400, {"error": str(error)})
+                return
             if parsed.path.startswith("/api/records/"):
                 record = store.get(parsed.path.removeprefix("/api/records/"))
                 self._json(200 if record is not None else 404, record or {"error": "Record not found"})
@@ -3085,6 +3229,25 @@ def create_handler(
                 return
             if parsed.path.startswith("/api/records/"):
                 parts = parsed.path.strip("/").split("/")
+                if len(parts) == 4 and parts[1] == "records" and parts[3] == "knowledge-links":
+                    try:
+                        payload = self._body_json()
+                        related_id = payload.get("related_id")
+                        description = payload.get("description", "")
+                        if not isinstance(related_id, int) or isinstance(related_id, bool):
+                            raise ValueError("related_id 必须是整数")
+                        if not isinstance(description, str):
+                            raise ValueError("关联说明必须是文本")
+                        link = store.add_knowledge_link(
+                            unquote(parts[2]), related_id, description
+                        )
+                        self._json(
+                            201 if link is not None else 404,
+                            link if link is not None else {"error": "找不到记忆"},
+                        )
+                    except (ValueError, TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                        self._json(400, {"error": str(error) or "无效的关联请求"})
+                    return
                 if len(parts) == 4 and parts[1] == "records" and parts[3] == "bookmark-note":
                     try:
                         payload = self._body_json()
@@ -3148,6 +3311,24 @@ def create_handler(
 
         def do_PATCH(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path.startswith("/api/records/"):
+                parts = parsed.path.strip("/").split("/")
+                if len(parts) == 5 and parts[1] == "records" and parts[3] == "knowledge-links":
+                    try:
+                        payload = self._body_json()
+                        description = payload.get("description")
+                        if not isinstance(description, str):
+                            raise ValueError("关联说明必须是文本")
+                        link = store.update_knowledge_link(
+                            unquote(parts[2]), unquote(parts[4]), description
+                        )
+                        self._json(
+                            200 if link is not None else 404,
+                            link if link is not None else {"error": "找不到关联"},
+                        )
+                    except (ValueError, TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                        self._json(400, {"error": str(error) or "无效的关联请求"})
+                    return
             if parsed.path.startswith("/api/reading-queue/"):
                 memory_id = unquote(parsed.path.removeprefix("/api/reading-queue/"))
                 if not memory_id.isdigit() or int(memory_id) < 1:
@@ -3223,6 +3404,20 @@ def create_handler(
 
         def do_DELETE(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path.startswith("/api/records/"):
+                parts = parsed.path.strip("/").split("/")
+                if len(parts) == 5 and parts[1] == "records" and parts[3] == "knowledge-links":
+                    try:
+                        deleted = store.remove_knowledge_link(
+                            unquote(parts[2]), unquote(parts[4])
+                        )
+                        self._json(
+                            200 if deleted else 404,
+                            {"deleted": True} if deleted else {"error": "找不到关联"},
+                        )
+                    except (ValueError, TypeError, sqlite3.Error) as error:
+                        self._json(400, {"error": str(error) or "无效的关联请求"})
+                    return
             reference_prefix = "/api/project-pack-references/"
             reference_id = parsed.path.removeprefix(reference_prefix)
             if parsed.path.startswith(reference_prefix) and reference_id.isdigit():

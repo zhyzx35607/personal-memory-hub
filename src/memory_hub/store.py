@@ -119,6 +119,18 @@ class MemoryStore:
                     folder_path TEXT NOT NULL,
                     UNIQUE (note_id, folder_path)
                 );
+                CREATE TABLE IF NOT EXISTS knowledge_links (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    first_note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+                    second_note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+                    description TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    CHECK (first_note_id < second_note_id),
+                    UNIQUE (first_note_id, second_note_id)
+                );
+                CREATE INDEX IF NOT EXISTS knowledge_links_second_note
+                    ON knowledge_links(second_note_id);
                 """
             )
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(notes)")}
@@ -1085,6 +1097,142 @@ class MemoryStore:
         with self._connection() as connection:
             row = connection.execute("SELECT * FROM notes WHERE id = ?", (identifier,)).fetchone()
             return self._note(row, connection) if row is not None else None
+
+    @staticmethod
+    def _knowledge_link_ids(memory_id: int | str, related_id: int | str) -> tuple[int, int]:
+        try:
+            memory = int(memory_id)
+            related = int(related_id)
+        except (TypeError, ValueError) as error:
+            raise ValueError("记忆编号必须是正整数") from error
+        if memory < 1 or related < 1:
+            raise ValueError("记忆编号必须是正整数")
+        if memory == related:
+            raise ValueError("不能把记忆关联到自身")
+        return min(memory, related), max(memory, related)
+
+    @staticmethod
+    def _clean_link_description(description: str) -> str:
+        if not isinstance(description, str):
+            raise ValueError("关联说明必须是文本")
+        cleaned = description.strip()
+        if len(cleaned) > 300:
+            raise ValueError("关联说明不能超过 300 个字符")
+        return cleaned
+
+    @staticmethod
+    def _knowledge_link_row(
+        row: sqlite3.Row, memory_id: int
+    ) -> dict[str, object]:
+        """Shape one shared relation from the current memory's point of view."""
+        return {
+            "id": int(row["link_id"]),
+            "link_id": int(row["link_id"]),
+            "source_id": int(row["source_id"]),
+            "target_id": int(row["target_id"]),
+            "memory_id": memory_id,
+            "related_id": int(row["related_id"]),
+            "description": row["description"],
+            "link_created_at": row["link_created_at"],
+            "link_updated_at": row["link_updated_at"],
+            "title": row["title"],
+            "content": row["content"],
+            "record_type": row["record_type"],
+            "source_url": row["source_url"],
+            "note_created_at": row["note_created_at"],
+        }
+
+    @staticmethod
+    def _knowledge_link_select() -> str:
+        return """
+            SELECT links.id AS link_id, links.first_note_id AS source_id,
+                   links.second_note_id AS target_id, links.description,
+                   links.created_at AS link_created_at,
+                   links.updated_at AS link_updated_at,
+                   related.id AS related_id, related.title, related.content,
+                   related.record_type, related.source_url,
+                   related.created_at AS note_created_at
+            FROM knowledge_links AS links
+            JOIN notes AS related ON related.id = CASE
+                WHEN links.first_note_id = ? THEN links.second_note_id
+                ELSE links.first_note_id END
+            WHERE links.first_note_id = ? OR links.second_note_id = ?
+            ORDER BY related.created_at DESC, related.id DESC
+        """
+
+    def list_knowledge_links(self, memory_id: int | str) -> list[dict[str, object]]:
+        """List linked memories from either endpoint, with the shared explanation."""
+        try:
+            identifier = int(memory_id)
+        except (TypeError, ValueError):
+            return []
+        if identifier < 1:
+            return []
+        with self._connection() as connection:
+            rows = connection.execute(
+                self._knowledge_link_select(), (identifier, identifier, identifier)
+            ).fetchall()
+            return [self._knowledge_link_row(row, identifier) for row in rows]
+
+    def add_knowledge_link(
+        self, memory_id: int | str, related_id: int | str, description: str = ""
+    ) -> dict[str, object] | None:
+        """Create a symmetric link; return None if either memory is missing."""
+        first, second = self._knowledge_link_ids(memory_id, related_id)
+        cleaned = self._clean_link_description(description)
+        now = _timestamp()
+        with self._connection() as connection:
+            count = connection.execute(
+                "SELECT count(*) FROM notes WHERE id IN (?, ?)", (first, second)
+            ).fetchone()[0]
+            if count != 2:
+                return None
+            connection.execute(
+                """INSERT INTO knowledge_links(first_note_id, second_note_id, description,
+                       created_at, updated_at) VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(first_note_id, second_note_id) DO UPDATE SET
+                       description = excluded.description, updated_at = excluded.updated_at""",
+                (first, second, cleaned, now, now),
+            )
+            row = connection.execute(
+                self._knowledge_link_select(), (int(memory_id), int(memory_id), int(memory_id))
+            )
+            for item in row.fetchall():
+                if int(item["related_id"]) == int(related_id):
+                    return self._knowledge_link_row(item, int(memory_id))
+        return None
+
+    def update_knowledge_link(
+        self, memory_id: int | str, related_id: int | str, description: str
+    ) -> dict[str, object] | None:
+        """Edit a shared link explanation from either memory endpoint."""
+        first, second = self._knowledge_link_ids(memory_id, related_id)
+        cleaned = self._clean_link_description(description)
+        with self._connection() as connection:
+            cursor = connection.execute(
+                "UPDATE knowledge_links SET description = ?, updated_at = ? "
+                "WHERE first_note_id = ? AND second_note_id = ?",
+                (cleaned, _timestamp(), first, second),
+            )
+            if not cursor.rowcount:
+                return None
+            rows = connection.execute(
+                self._knowledge_link_select(), (int(memory_id), int(memory_id), int(memory_id))
+            ).fetchall()
+            for row in rows:
+                if int(row["related_id"]) == int(related_id):
+                    return self._knowledge_link_row(row, int(memory_id))
+        return None
+
+    def remove_knowledge_link(self, memory_id: int | str, related_id: int | str) -> bool:
+        """Remove the symmetric link between two memories, regardless of endpoint order."""
+        first, second = self._knowledge_link_ids(memory_id, related_id)
+        with self._connection() as connection:
+            cursor = connection.execute(
+                "DELETE FROM knowledge_links WHERE first_note_id = ? AND second_note_id = ?",
+                (first, second),
+            )
+            return cursor.rowcount > 0
 
     def edit(
         self,

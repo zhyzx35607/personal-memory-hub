@@ -354,6 +354,26 @@ def build_parser() -> argparse.ArgumentParser:
     reading_update.add_argument("--review", help="保存个人短评；传入空文本可清除")
     _add_common_options(reading_update)
 
+    links = commands.add_parser("links", help="浏览和管理记忆之间的知识关联")
+    link_commands = links.add_subparsers(dest="links_command", required=True)
+    link_add = link_commands.add_parser("add", help="关联两条记忆并添加说明")
+    link_add.add_argument("memory_id", type=int, help="第一条记忆编号")
+    link_add.add_argument("related_id", type=int, help="要关联的记忆编号")
+    link_add.add_argument("--description", default="", help="简短的关联说明")
+    _add_common_options(link_add)
+    link_list = link_commands.add_parser("list", help="查看一条记忆的所有双向关联")
+    link_list.add_argument("memory_id", type=int, help="记忆编号")
+    _add_common_options(link_list)
+    link_edit = link_commands.add_parser("edit", help="修改两条记忆之间的关联说明")
+    link_edit.add_argument("memory_id", type=int, help="第一条记忆编号")
+    link_edit.add_argument("related_id", type=int, help="已关联的记忆编号")
+    link_edit.add_argument("--description", required=True, help="新的简短关联说明")
+    _add_common_options(link_edit)
+    link_remove = link_commands.add_parser("remove", help="移除两条记忆之间的关联")
+    link_remove.add_argument("memory_id", type=int, help="第一条记忆编号")
+    link_remove.add_argument("related_id", type=int, help="要取消关联的记忆编号")
+    _add_common_options(link_remove)
+
     mcp = commands.add_parser("mcp", help="通过 MCP 标准输入/输出提供记忆工具")
     mcp.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite 数据库路径")
 
@@ -419,6 +439,72 @@ def _run_reading_command(args: argparse.Namespace, db_path: str | Path) -> int:
         return 2
     finally:
         queue.close()
+
+
+def _format_knowledge_link(item: dict[str, object]) -> str:
+    title = str(item.get("title") or "（无标题）")
+    content = str(item.get("content") or "").strip().replace("\n", " ")
+    if len(content) > 180:
+        content = content[:177] + "…"
+    lines = [f"#{item['related_id']}  {title}"]
+    if item.get("description"):
+        lines.append(f"关联说明：{item['description']}")
+    if content:
+        lines.append(content)
+    if item.get("source_url"):
+        lines.append(f"网址：{item['source_url']}")
+    return "\n".join(lines)
+
+
+def _run_links_command(args: argparse.Namespace, db_path: str | Path) -> int:
+    store = MemoryStore(db_path)
+    try:
+        action = args.links_command
+        if action == "add":
+            result = store.add_knowledge_link(args.memory_id, args.related_id, args.description)
+            if result is None:
+                print("错误：请确认两条记忆都存在。", file=sys.stderr)
+                return 1
+        elif action == "edit":
+            result = store.update_knowledge_link(
+                args.memory_id, args.related_id, args.description
+            )
+            if result is None:
+                print("错误：没有找到这两条记忆之间的关联。", file=sys.stderr)
+                return 1
+        elif action == "remove":
+            removed = store.remove_knowledge_link(args.memory_id, args.related_id)
+            if not removed:
+                print("错误：没有找到这两条记忆之间的关联。", file=sys.stderr)
+                return 1
+            result = {"memory_id": args.memory_id, "related_id": args.related_id, "removed": True}
+        else:
+            if store.get(args.memory_id) is None:
+                print(f"错误：没有找到记忆 #{args.memory_id}。", file=sys.stderr)
+                return 1
+            result = store.list_knowledge_links(args.memory_id)
+
+        if args.json_output:
+            _print_json(result)
+        elif isinstance(result, list):
+            if not result:
+                print("尚无关联记忆。")
+            else:
+                print("\n\n".join(_format_knowledge_link(item) for item in result))
+        elif action == "remove":
+            print(f"已移除记忆 #{args.memory_id} 与 #{args.related_id} 之间的关联。")
+        else:
+            print(
+                f"记忆 #{args.memory_id} 已关联记忆 #{result['related_id']}。"
+                if action == "add" else
+                f"已更新记忆 #{args.memory_id} 与 #{result['related_id']} 的关联说明。"
+            )
+        return 0
+    except (OSError, sqlite3.Error, ValueError) as error:
+        print(f"错误：{error}", file=sys.stderr)
+        return 2
+    finally:
+        store.close()
 
 
 def _print_bookmark_folders(folders: list[dict[str, object]], depth: int = 0) -> None:
@@ -1465,6 +1551,8 @@ def main(argv: list[str] | None = None) -> int:
     db_path = getattr(args, "db_path", None) or default_db_path()
     if args.command in {"reading", "reading-queue"}:
         return _run_reading_command(args, db_path)
+    if args.command == "links":
+        return _run_links_command(args, db_path)
     if args.command == "bookmark-import":
         try:
             return _run_bookmark_import(args, db_path)
