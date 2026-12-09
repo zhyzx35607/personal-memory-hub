@@ -45,6 +45,13 @@ def _parse_reading_status(value: str) -> str:
     return status
 
 
+def _parse_memory_note(value: str) -> tuple[int, str]:
+    memory_id, separator, note = value.partition("=")
+    if not separator or not memory_id.isdigit() or int(memory_id) < 1:
+        raise argparse.ArgumentTypeError("备注格式必须是 ID=备注")
+    return int(memory_id), note
+
+
 def _add_common_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite 数据库路径")
     parser.add_argument("--json", dest="json_output", action="store_true", default=argparse.SUPPRESS,
@@ -158,6 +165,17 @@ def build_parser() -> argparse.ArgumentParser:
     show = commands.add_parser("show", help="按编号查看记忆")
     show.add_argument("id", help="记忆编号")
     _add_common_options(show)
+
+    markdown_export = commands.add_parser(
+        "export-markdown", help="将选中的记忆打包导出为 Markdown"
+    )
+    markdown_export.add_argument("ids", nargs="+", type=int, help="要导出的记忆编号，可提供多个")
+    markdown_export.add_argument("--out", type=Path, required=True, help="Markdown 文件保存路径")
+    markdown_export.add_argument(
+        "--note", action="append", type=_parse_memory_note, default=[],
+        help="为某条记忆添加个人备注，格式为 ID=备注，可重复指定",
+    )
+    _add_common_options(markdown_export)
 
     profile = commands.add_parser("profile", help="查看或导出人物/项目档案")
     profile.add_argument("--name", required=True, help="人物或项目名称")
@@ -361,30 +379,6 @@ def build_parser() -> argparse.ArgumentParser:
     cards_add.add_argument("--answer", required=True, help="卡片答案")
     cards_add.add_argument("--excerpt", help="来源摘录；省略时使用记忆正文")
     _add_common_options(cards_add)
-    cards_list = card_commands.add_parser("list", help="按复习状态查看卡片")
-    cards_list.add_argument("--status", choices=("all", "due", "scheduled", "paused"),
-                            default="all", help="筛选状态：全部、待复习、已安排或已暂停")
-    _add_common_options(cards_list)
-    cards_show = card_commands.add_parser("show", help="查看复习卡和来源记忆")
-    cards_show.add_argument("card_id", type=int, help="复习卡编号")
-    _add_common_options(cards_show)
-    cards_answer = card_commands.add_parser("answer", help="记录本次复习结果")
-    cards_answer.add_argument("card_id", type=int, help="复习卡编号")
-    answer_result = cards_answer.add_mutually_exclusive_group(required=True)
-    answer_result.add_argument("--remembered", dest="remembered", action="store_true",
-                               help="记住了，按间隔安排下次复习")
-    answer_result.add_argument("--again", dest="remembered", action="store_false",
-                               help="还要再看一次，明天重新复习")
-    _add_common_options(cards_answer)
-    cards_edit = card_commands.add_parser("edit", help="修改复习卡问题、答案或摘录")
-    cards_edit.add_argument("card_id", type=int, help="复习卡编号")
-    cards_edit.add_argument("--question", help="新的问题")
-    cards_edit.add_argument("--answer", help="新的答案")
-    cards_edit.add_argument("--excerpt", help="新的来源摘录")
-    _add_common_options(cards_edit)
-    cards_delete = card_commands.add_parser("delete", help="删除复习卡")
-    cards_delete.add_argument("card_id", type=int, help="复习卡编号")
-    _add_common_options(cards_delete)
     cards_pause = card_commands.add_parser("pause", help="暂停或恢复复习卡")
     cards_pause.add_argument("card_id", type=int, help="复习卡编号")
     pause_action = cards_pause.add_mutually_exclusive_group(required=True)
@@ -395,7 +389,7 @@ def build_parser() -> argparse.ArgumentParser:
     cards_list = card_commands.add_parser("list", help="按复习状态查看卡片")
     cards_list.add_argument(
         "--status", default="all",
-        choices=("all", "due", "upcoming", "paused", "全部", "待复习", "已安排", "未到期", "已暂停"),
+        choices=("all", "due", "scheduled", "upcoming", "paused", "全部", "待复习", "已安排", "未到期", "已暂停"),
         help="筛选状态：全部、待复习、已安排或已暂停（默认：全部）",
     )
     cards_list.add_argument("--date", help="按此日期筛选到期状态（YYYY-MM-DD，默认今天）")
@@ -422,8 +416,8 @@ def build_parser() -> argparse.ArgumentParser:
     cards_answer = card_commands.add_parser("answer", help="记录一次复习结果")
     cards_answer.add_argument("card_id", type=int, help="复习卡编号")
     rating = cards_answer.add_mutually_exclusive_group(required=True)
-    rating.add_argument("--remembered", action="store_true", help="标记为记住了")
-    rating.add_argument("--again", action="store_true", help="标记为再看一次")
+    rating.add_argument("--remembered", dest="remembered", action="store_true", help="标记为记住了")
+    rating.add_argument("--again", dest="remembered", action="store_false", help="标记为再看一次")
     _add_common_options(cards_answer)
 
     cards_delete = card_commands.add_parser("delete", help="删除复习卡")
@@ -1639,8 +1633,8 @@ def _run_review_cards_command(args: argparse.Namespace, db_path: str | Path) -> 
         if args.cards_command == "list":
             today = date.fromisoformat(args.date) if args.date else date.today()
             status = {
-                "全部": "all", "待复习": "due", "已安排": "upcoming",
-                "未到期": "upcoming", "已暂停": "paused",
+                "全部": "all", "待复习": "due", "已安排": "scheduled",
+                "未到期": "scheduled", "upcoming": "scheduled", "已暂停": "paused",
             }.get(args.status, args.status)
             values = cards.list(status=status, today=today)
             result = {"status": status, "count": len(values), "cards": values}
@@ -1649,7 +1643,7 @@ def _run_review_cards_command(args: argparse.Namespace, db_path: str | Path) -> 
             elif not values:
                 print("没有符合条件的复习卡。")
             else:
-                label = {"all": "全部", "due": "待复习", "upcoming": "已安排", "paused": "已暂停"}[status]
+                label = {"all": "全部", "due": "待复习", "scheduled": "已安排", "paused": "已暂停"}[status]
                 print(f"{label}：{len(values)} 张复习卡（日期：{today.isoformat()}）")
                 for card in values:
                     title = card.get("title") or "无标题"
@@ -1659,6 +1653,21 @@ def _run_review_cards_command(args: argparse.Namespace, db_path: str | Path) -> 
                     print(f"\n卡片 #{card['id']} · {state} · 来源记忆 #{card['note_id']}《{title}》")
                     print(f"问题：{card['question']} · 到期日期：{card['due_on']}")
                     print(f"来源：/records/{card['note_id']}")
+            return 0
+        if args.cards_command == "add":
+            source_store = MemoryStore(db_path)
+            try:
+                note = source_store.get(args.memory_id)
+            finally:
+                source_store.close()
+            if note is None:
+                raise LookupError(f"找不到编号为 {args.memory_id} 的记忆")
+            excerpt = args.excerpt if args.excerpt is not None else note["content"]
+            card = cards.create(args.memory_id, excerpt, args.question, args.answer)
+            if args.json_output:
+                _print_json(card)
+            else:
+                print(f"已创建复习卡 #{card['id']}，关联来源记忆 #{card['note_id']}。")
             return 0
         if args.cards_command == "create":
             card = cards.create(args.note_id, args.excerpt or args.answer, args.question, args.answer)
@@ -1705,6 +1714,14 @@ def _run_review_cards_command(args: argparse.Namespace, db_path: str | Path) -> 
                 _print_json({"id": args.card_id, "deleted": True})
             else:
                 print(f"已删除复习卡 #{args.card_id}。")
+            return 0
+        if args.cards_command == "pause":
+            card = cards.set_paused(args.card_id, args.paused)
+            if args.json_output:
+                _print_json(card)
+            else:
+                state = "已暂停" if args.paused else "已恢复"
+                print(f"复习卡 #{card['id']}{state}。")
             return 0
         return 2
     except (OSError, sqlite3.Error, ValueError, LookupError) as error:
@@ -1965,6 +1982,33 @@ def main(argv: list[str] | None = None) -> int:
 
     store = MemoryStore(db_path)
     try:
+        if args.command == "export-markdown":
+            from memory_hub.markdown_bundle import render_bundle
+
+            notes = dict(args.note)
+            selected_ids = set(args.ids)
+            unselected_notes = notes.keys() - selected_ids
+            if unselected_notes:
+                identifiers = ", ".join(str(value) for value in sorted(unselected_notes))
+                print(f"备注对应的记忆未包含在导出列表中：{identifiers}", file=sys.stderr)
+                return 2
+
+            records = []
+            for memory_id in args.ids:
+                record = store.get(memory_id)
+                if record is None:
+                    print(f"找不到编号为 {memory_id} 的记忆。", file=sys.stderr)
+                    return 1
+                records.append(record)
+
+            destination = args.out.expanduser()
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(render_bundle(records, notes=notes), encoding="utf-8")
+            if args.json_output:
+                _print_json({"path": str(destination), "ids": args.ids, "count": len(records)})
+            else:
+                print(f"已将 {len(records)} 条记忆导出到 {destination}")
+            return 0
         if args.command == "timeline":
             return _run_timeline(args, store, parser)
         if args.command == "weekly-digest":

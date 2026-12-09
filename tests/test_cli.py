@@ -75,6 +75,39 @@ def test_cli_add_search_edit_delete_persist_between_processes(tmp_path: Path) ->
     assert json.loads(run_cli(database, "search", "deploy", "--json").stdout) == []
 
 
+def test_cli_exports_selected_memories_to_markdown(tmp_path: Path) -> None:
+    database = tmp_path / "markdown-bundle.sqlite3"
+    destination = tmp_path / "archive" / "selected.md"
+    store = MemoryStore(database)
+    first = store.add(
+        "The project should launch in May.", title="Launch timing", tags=["project", "plan"],
+        source_url="https://example.com/launch",
+    )
+    second = store.add(
+        "Keep the migration checklist with the release notes.", title="Migration checklist",
+        tags=["release"], source_url="https://example.com/migration",
+    )
+
+    exported = run_cli(
+        database,
+        "export-markdown", str(first["id"]), str(second["id"]), "--out", str(destination),
+        "--note", f'{first["id"]}=Discussed with the team',
+        "--note", f'{second["id"]}=Review before launch', "--json",
+    )
+
+    assert exported.returncode == 0, exported.stderr
+    assert json.loads(exported.stdout) == {
+        "path": str(destination), "ids": [first["id"], second["id"]], "count": 2,
+    }
+    markdown = destination.read_text(encoding="utf-8")
+    assert markdown.index("Launch timing") < markdown.index("Migration checklist")
+    assert "https://example.com/launch" in markdown
+    assert "https://example.com/migration" in markdown
+    assert "project" in markdown and "release" in markdown
+    assert "Discussed with the team" in markdown
+    assert "Review before launch" in markdown
+
+
 def test_cli_duplicate_review_merge_search_and_keep(tmp_path: Path) -> None:
     database = tmp_path / "duplicates.sqlite3"
     store = MemoryStore(database)

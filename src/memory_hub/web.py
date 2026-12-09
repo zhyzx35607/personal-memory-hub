@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 from memory_hub.bookmark_import import import_bookmarks, preview_bookmarks
 from memory_hub.context_packs import ContextPackStore
 from memory_hub.inbox import InboxStore
+from memory_hub.markdown_bundle import render_bundle
 from memory_hub.people import PeopleStore
 from memory_hub.project_packs import ProjectPackStore
 from memory_hub.reading_queue import ReadingQueueStore
@@ -41,6 +42,11 @@ button { padding: .6rem; background: #145fc0; color: white; border: 0; border-ra
 .pack-section label { display: block; font-weight: 600; }
 .pack-actions { display: flex; gap: .5rem; flex-wrap: wrap; margin: .7rem 0; }
 .muted { color: #65717e; font-size: .9rem; }
+.bundle-choice { display: flex; align-items: start; gap: .45rem; margin: .65rem 0; }
+.bundle-choice input { width: auto; margin: .2rem 0; }
+.bundle-selected { border-top: 1px solid #dce1e6; padding-top: .7rem; margin-top: .7rem; }
+.bundle-selected label { display: block; font-weight: 600; }
+.bundle-selected textarea { min-height: 3.5rem; }
 .meta { display: flex; gap: .4rem; flex-wrap: wrap; }
 .pill { background: #edf2f7; padding: .2rem .5rem; border-radius: 1rem; font-size: .82rem; }
 mark { background: #ffdf74; }
@@ -107,12 +113,94 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
   <label>结束日期<input name="before" type="date"></label>
   <button>搜索时间线</button>
 </form>
+<section class="pack-controls" id="markdown-bundle" aria-labelledby="markdown-bundle-title">
+  <h2 id="markdown-bundle-title">Markdown 知识包</h2>
+  <label>知识包标题<input id="bundle-title" value="个人记忆知识包"></label>
+  <div id="bundle-selected" aria-live="polite"><p class="muted">从下方搜索结果选择记忆。</p></div>
+  <div class="pack-actions"><button id="bundle-download" type="button" disabled>下载 Markdown</button></div>
+  <p id="bundle-status" class="muted" aria-live="polite"></p>
+</section>
 <div id="status" class="muted"></div>
 <main id="results"></main>
 <script>
 const form = document.querySelector('#search');
 const results = document.querySelector('#results');
 const status = document.querySelector('#status');
+const bundleSelected = document.querySelector('#bundle-selected');
+const bundleTitle = document.querySelector('#bundle-title');
+const bundleDownload = document.querySelector('#bundle-download');
+const bundleStatus = document.querySelector('#bundle-status');
+const selectedMemories = new Map();
+
+function renderBundleSelection() {
+  bundleSelected.replaceChildren();
+  bundleDownload.disabled = selectedMemories.size === 0;
+  if (!selectedMemories.size) {
+    const empty = document.createElement('p');
+    empty.className = 'muted';
+    empty.textContent = '从下方搜索结果选择记忆。';
+    bundleSelected.append(empty);
+    return;
+  }
+  for (const [id, memory] of selectedMemories) {
+    const entry = document.createElement('div');
+    entry.className = 'bundle-selected';
+    const heading = document.createElement('strong');
+    heading.textContent = memory.title || `记忆 #${id}`;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'secondary';
+    remove.textContent = '移除';
+    remove.addEventListener('click', () => {
+      selectedMemories.delete(id);
+      document.querySelectorAll('[data-bundle-id]').forEach(checkbox => {
+        if (checkbox.dataset.bundleId === String(id)) checkbox.checked = false;
+      });
+      renderBundleSelection();
+    });
+    const label = document.createElement('label');
+    label.textContent = '本次导出备注';
+    const note = document.createElement('textarea');
+    note.placeholder = '可选，添加仅写入本次知识包的备注';
+    note.value = memory.exportNote || '';
+    note.addEventListener('input', () => { memory.exportNote = note.value; });
+    entry.append(heading, document.createTextNode(' '), remove, label, note);
+    bundleSelected.append(entry);
+  }
+}
+
+bundleDownload.addEventListener('click', async () => {
+  if (!selectedMemories.size) return;
+  bundleDownload.disabled = true;
+  bundleStatus.textContent = '正在生成 Markdown 知识包…';
+  try {
+    const response = await fetch('/api/markdown-bundle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ids: [...selectedMemories.keys()].map(Number),
+        title: bundleTitle.value,
+        notes: Object.fromEntries([...selectedMemories].map(([id, memory]) => [id, memory.exportNote || ''])),
+      }),
+    });
+    if (!response.ok) {
+      const error = await response.json();
+      throw Error(error.error || '无法生成 Markdown 知识包');
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${(bundleTitle.value.trim() || '个人记忆知识包').replace(/[\\/:*?"<>|]/g, '-')}.md`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    bundleStatus.textContent = `已导出 ${selectedMemories.size} 条记忆。`;
+  } catch (error) {
+    bundleStatus.textContent = error.message;
+  } finally {
+    bundleDownload.disabled = selectedMemories.size === 0;
+  }
+});
 
 function addHighlightedText(target, value, terms = []) {
   const content = String(value || '');
@@ -258,6 +346,27 @@ function card(item, terms = [], isNeighbor = false) {
     }
   }
   article.append(metadata);
+
+  if (Number.isSafeInteger(Number(item.id)) && Number(item.id) > 0) {
+    const choice = document.createElement('label');
+    choice.className = 'bundle-choice';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.dataset.bundleId = String(item.id);
+    checkbox.checked = selectedMemories.has(Number(item.id));
+    checkbox.addEventListener('change', () => {
+      const id = Number(item.id);
+      if (checkbox.checked) {
+        if (!selectedMemories.has(id)) selectedMemories.set(id, { title: item.title || '', exportNote: '' });
+      } else {
+        selectedMemories.delete(id);
+      }
+      renderBundleSelection();
+      checkbox.checked = selectedMemories.has(id);
+    });
+    choice.append(checkbox, document.createTextNode('加入 Markdown 知识包'));
+    article.append(choice);
+  }
 
   const actions = document.createElement('p');
   const sourceLink = document.createElement('a');
@@ -3071,6 +3180,58 @@ def create_handler(
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/api/markdown-bundle":
+                try:
+                    payload = self._body_json()
+                    ids = payload.get("ids")
+                    if not isinstance(ids, list) or not ids or not all(
+                        isinstance(memory_id, int)
+                        and not isinstance(memory_id, bool)
+                        and memory_id > 0
+                        for memory_id in ids
+                    ):
+                        raise ValueError("ids 必须是非空正整数列表")
+                    if len(set(ids)) != len(ids):
+                        raise ValueError("ids 不能重复")
+                    title = payload.get("title", "个人记忆知识包")
+                    if not isinstance(title, str):
+                        raise ValueError("知识包标题必须是文本")
+                    raw_notes = payload.get("notes", {})
+                    if not isinstance(raw_notes, dict) or not all(
+                        isinstance(note, str) for note in raw_notes.values()
+                    ):
+                        raise ValueError("notes 必须是文本备注映射")
+
+                    memories = []
+                    notes: dict[int, str] = {}
+                    for memory_id in ids:
+                        memory = store.get(memory_id)
+                        if memory is None:
+                            self._json(404, {"error": f"找不到记忆 #{memory_id}"})
+                            return
+                        memories.append(memory)
+                        note = raw_notes.get(str(memory_id), raw_notes.get(memory_id))
+                        if note:
+                            notes[memory_id] = note
+
+                    markdown = render_bundle(memories, notes=notes, title=title)
+                    body = markdown.encode("utf-8")
+                    filename_title = " ".join(title.splitlines()).strip() or "个人记忆知识包"
+                    filename_title = filename_title.replace("/", "-").replace("\\", "-")
+                    filename = quote(f"{filename_title}.md", safe="")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/markdown; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header(
+                        "Content-Disposition",
+                        f"attachment; filename=\"memory-bundle.md\"; filename*=UTF-8''{filename}",
+                    )
+                    self.end_headers()
+                    self.wfile.write(body)
+                except (ValueError, TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "无效的 Markdown 知识包请求"})
+                return
             if parsed.path == "/api/reading-queue":
                 try:
                     payload = self._body_json()

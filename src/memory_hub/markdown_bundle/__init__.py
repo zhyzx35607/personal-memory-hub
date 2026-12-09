@@ -1,0 +1,73 @@
+"""Build portable Markdown documents from selected memories."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+
+
+def _plain_heading(value: object, fallback: str) -> str:
+    text = str(value or "").strip()
+    return " ".join(text.splitlines()) or fallback
+
+
+def render_bundle(
+    memories: Iterable[Mapping[str, object]],
+    notes: Mapping[int, str] | None = None,
+    title: str = "个人记忆知识包",
+) -> str:
+    """Render selected memory records as a portable Markdown knowledge bundle.
+
+    Memory dictionaries use the same fields returned by ``MemoryStore.get``.
+    ``notes`` supplies optional per-memory export notes keyed by memory ID.
+    Saved memory and bookmark notes remain separate sections when present.
+    """
+    records = list(memories)
+    if not records:
+        raise ValueError("至少选择一条记忆才能生成 Markdown 知识包")
+
+    sections = [f"# {_plain_heading(title, '个人记忆知识包')}"]
+    for position, memory in enumerate(records, start=1):
+        memory_title = _plain_heading(
+            memory.get("title"), f"无标题记忆 #{memory.get('id') or position}"
+        )
+        sections.extend(["", f"## {memory_title}"])
+
+        tags = memory.get("tags")
+        if isinstance(tags, str):
+            tags = [tags]
+        if isinstance(tags, Iterable):
+            tag_values = [str(tag).strip() for tag in tags if str(tag).strip()]
+            if tag_values:
+                sections.append("标签：" + "、".join(tag_values))
+
+        source_url = str(memory.get("source_url") or "").strip()
+        if source_url:
+            sections.append(f"原始链接：{source_url}")
+
+        memory_id = memory.get("id")
+        saved_note = memory.get("personal_note") or memory.get("note")
+        bookmark_note = memory.get("bookmark_note")
+        export_note = notes.get(memory_id) if notes is not None and memory_id in notes else None
+        note_sections = (
+            ("个人备注", saved_note),
+            ("书签备注", bookmark_note),
+            ("本次导出备注", export_note),
+        )
+        included_notes: set[str] = set()
+        for heading, note in note_sections:
+            note_text = str(note or "").strip()
+            if note_text and note_text not in included_notes:
+                sections.extend(["", f"### {heading}", "", note_text])
+                included_notes.add(note_text)
+
+        content = str(memory.get("content") or "").strip()
+        if content:
+            sections.extend(["", "### 内容", "", content])
+
+    return "\n".join(sections).rstrip() + "\n"
+
+
+render_markdown_bundle = render_bundle
+
+
+__all__ = ["render_bundle", "render_markdown_bundle"]
