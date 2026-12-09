@@ -122,6 +122,11 @@ def main() -> None:
         preview = run_cli(cli_database, "import-bookmarks", "preview", str(BOOKMARKS))
         legacy_preview = run_cli(cli_database, "bookmark-import", str(BOOKMARKS), "--preview")
         assert preview["count"] == legacy_preview["preview_count"] == 5
+        assert (
+            preview["unique_url_count"],
+            preview["duplicate_url_group_count"],
+            preview["duplicate_bookmark_count"],
+        ) == (3, 1, 2)
         assert preview["items"] == legacy_preview["bookmarks"]
         assert preview["items"][1]["folder_path"] == FOLDER
         assert not cli_database.exists(), "预览不应创建数据库"
@@ -144,6 +149,12 @@ def main() -> None:
 
             preview = request_json(base, "/api/bookmarks/preview", {"html": html_text})
             assert preview["count"] == 5
+            assert (
+                preview["unique_url_count"],
+                preview["duplicate_url_group_count"],
+                preview["duplicate_bookmark_count"],
+            ) == (3, 1, 2)
+            assert "重复网址" in page
             assert preview["items"][1]["folder_path"] == FOLDER
             assert preview["items"][4]["folder_path"] == "生活与灵感/城市散步"
             imported = request_json(base, "/api/bookmarks/import", {"html": html_text})

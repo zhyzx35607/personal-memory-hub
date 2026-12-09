@@ -15,10 +15,12 @@ from memory_hub.store import MemoryStore, default_db_path
 
 
 class _ChineseArgumentParser(argparse.ArgumentParser):
-    """Keep argparse's built-in help action in the same language as command help."""
+    """Keep argparse's built-in help headings and action in Chinese."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self._positionals.title = "位置参数"
+        self._optionals.title = "选项"
         for action in self._actions:
             if action.option_strings == ["-h", "--help"]:
                 action.help = "显示此帮助信息并退出"
@@ -338,7 +340,11 @@ def _run_bookmark_preview(file: str, json_output: bool) -> int:
     if json_output:
         _print_json(preview)
         return 0
-    print(f"共发现 {preview['count']} 条书签。")
+    print(f"共发现 {preview['count']} 条书签，包含 {preview['unique_url_count']} 个不同网址。")
+    print(
+        f"重复网址 {preview['duplicate_url_group_count']} 组，"
+        f"多出 {preview['duplicate_bookmark_count']} 条重复收藏。"
+    )
 
     _print_bookmark_folders(preview["folders"])  # type: ignore[arg-type]
     for item in preview["items"]:
@@ -759,6 +765,9 @@ def _run_bookmark_import(args: argparse.Namespace, db_path: str | Path) -> int:
         bookmarks = preview["items"]
         result = {
             "preview_count": preview["count"],
+            "unique_url_count": preview["unique_url_count"],
+            "duplicate_url_group_count": preview["duplicate_url_group_count"],
+            "duplicate_bookmark_count": preview["duplicate_bookmark_count"],
             "source_file": source.name,
             "bookmarks": bookmarks,
             "folders": preview["folders"],
@@ -766,7 +775,11 @@ def _run_bookmark_import(args: argparse.Namespace, db_path: str | Path) -> int:
         if args.json_output:
             _print_json(result)
         else:
-            print(f"书签预览：共 {len(bookmarks)} 条（{source.name}）")
+            print(
+                f"书签预览：共 {len(bookmarks)} 条，含 {preview['unique_url_count']} 个不同网址，"
+                f"重复网址 {preview['duplicate_url_group_count']} 组，"
+                f"多出 {preview['duplicate_bookmark_count']} 条重复收藏（{source.name}）"
+            )
             _print_bookmark_folders(preview["folders"])  # type: ignore[arg-type]
             for bookmark in bookmarks:
                 folder_path = bookmark.get("folder_path") or "（根目录）"

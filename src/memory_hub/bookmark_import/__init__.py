@@ -6,6 +6,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, TypeAlias
 
+from memory_hub.bookmark_urls import bookmark_url_key
+
 if TYPE_CHECKING:
     from memory_hub.store import MemoryStore
 
@@ -140,6 +142,16 @@ def preview_bookmarks(source: BookmarkSource) -> dict[str, object]:
                 "folder_path": "/".join(folders),
             }
         )
+    url_counts: dict[str, int] = {}
+    for item in items:
+        url = str(item["url"]).strip()
+        if not url:
+            continue
+        try:
+            key = bookmark_url_key(url)
+        except ValueError:
+            key = url
+        url_counts[key] = url_counts.get(key, 0) + 1
     tree: list[dict[str, object]] = []
     for item in items:
         siblings = tree
@@ -150,7 +162,15 @@ def preview_bookmarks(source: BookmarkSource) -> dict[str, object]:
                 siblings.append(node)
             node["bookmark_count"] = int(node["bookmark_count"]) + 1
             siblings = node["children"]  # type: ignore[assignment]
-    return {"count": len(items), "folders": tree, "items": items}
+    repeated_urls = [count for count in url_counts.values() if count > 1]
+    return {
+        "count": len(items),
+        "unique_url_count": len(url_counts),
+        "duplicate_url_group_count": len(repeated_urls),
+        "duplicate_bookmark_count": sum(count - 1 for count in repeated_urls),
+        "folders": tree,
+        "items": items,
+    }
 
 
 def import_bookmarks(store: MemoryStore, source: BookmarkSource) -> dict[str, object]:

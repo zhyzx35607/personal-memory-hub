@@ -358,7 +358,7 @@ function renderBookmarkPreview(value) {
     }
   }
   const summary = document.createElement('p');
-  summary.textContent = `共 ${value.count} 条书签，涉及 ${folderPaths.size} 个文件夹。`;
+  summary.textContent = `共 ${value.count} 条书签，涉及 ${folderPaths.size} 个文件夹；包含 ${value.unique_url_count} 个不同网址，重复网址 ${value.duplicate_url_group_count} 组，多出 ${value.duplicate_bookmark_count} 条重复收藏。`;
   bookmarkPreview.append(summary);
   const folderHeading = document.createElement('h3');
   folderHeading.textContent = '文件夹层级';

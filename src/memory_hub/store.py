@@ -10,7 +10,8 @@ from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
-from urllib.parse import urlsplit, urlunsplit
+
+from memory_hub.bookmark_urls import bookmark_url_key
 
 
 def default_db_path() -> Path:
@@ -546,23 +547,7 @@ class MemoryStore:
 
     @staticmethod
     def _bookmark_url_key(url: str) -> str:
-        parsed = urlsplit(url.strip())
-        scheme = parsed.scheme.casefold()
-        if scheme not in {"http", "https"} or not parsed.hostname:
-            raise ValueError("bookmark URL must use http or https")
-        host = parsed.hostname.casefold()
-        try:
-            port = parsed.port
-        except ValueError as error:
-            raise ValueError("bookmark URL has an invalid port") from error
-        if port and not (scheme == "http" and port == 80 or scheme == "https" and port == 443):
-            host = f"{host}:{port}"
-        if parsed.username:
-            credentials = parsed.username
-            if parsed.password:
-                credentials += f":{parsed.password}"
-            host = f"{credentials}@{host}"
-        return urlunsplit((scheme, host, parsed.path or "/", parsed.query, ""))
+        return bookmark_url_key(url)
 
     def import_bookmarks(self, records: Iterable[dict[str, object]]) -> dict[str, object]:
         """Import bookmark entries once per URL, preserving existing records and notes."""

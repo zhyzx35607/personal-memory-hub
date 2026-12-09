@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from memory_hub.bookmark_import import preview_bookmarks
+from memory_hub.cli import build_parser
 from memory_hub.store import MemoryStore
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +25,9 @@ def test_preview_builds_folder_tree_from_store_records() -> None:
     )
 
     assert preview["count"] == 2
+    assert preview["unique_url_count"] == 2
+    assert preview["duplicate_url_group_count"] == 0
+    assert preview["duplicate_bookmark_count"] == 0
     assert preview["items"][0]["folders"] == ["工作", "资料"]
     assert preview["items"][0]["folder_path"] == "工作/资料"
     assert preview["folders"] == [
@@ -36,6 +40,36 @@ def test_preview_builds_folder_tree_from_store_records() -> None:
             ],
         }
     ]
+
+
+def test_duplicate_preview_matches_import_normalization(tmp_path: Path) -> None:
+    bookmarks = [
+        {"title": "大写域名和默认端口", "url": "https://EXAMPLE.com:443/page#first"},
+        {"title": "去掉片段", "url": "https://example.com/page#second"},
+        {"title": "IPv6 地址和端口", "url": "http://[::1]:8080/page"},
+        {"title": "另一个 IPv6 地址", "url": "http://[::1:8080]/page"},
+        {"title": "显式零端口", "url": "http://example.com:0/page"},
+        {"title": "没有端口", "url": "http://example.com/page"},
+    ]
+    preview = preview_bookmarks(bookmarks)
+    assert (
+        preview["unique_url_count"],
+        preview["duplicate_url_group_count"],
+        preview["duplicate_bookmark_count"],
+    ) == (5, 1, 1)
+
+    store = MemoryStore(tmp_path / "url-normalization.sqlite3")
+    imported = store.import_bookmarks(preview["items"])
+    assert (imported["added"], imported["existing"]) == (5, 1)
+    store.close()
+
+
+def test_cli_help_headings_are_simplified_chinese() -> None:
+    help_text = build_parser().format_help()
+    assert "位置参数:" in help_text
+    assert "选项:" in help_text
+    assert "positional arguments:" not in help_text
+    assert "options:" not in help_text
 
 
 def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
@@ -89,6 +123,9 @@ def test_bookmark_preview_search_note_and_repeat_import(tmp_path: Path) -> None:
     assert preview.returncode == 0, preview.stderr
     preview_data = json.loads(preview.stdout)
     assert preview_data["count"] == 5
+    assert preview_data["unique_url_count"] == 3
+    assert preview_data["duplicate_url_group_count"] == 2
+    assert preview_data["duplicate_bookmark_count"] == 2
     resources = preview_data["folders"][0]["children"][0]
     collision_folder = next(folder for folder in resources["children"] if folder["name"] == "书签数")
     assert collision_folder["bookmark_count"] == 1
