@@ -77,6 +77,89 @@ def test_browser_api_and_source_record_navigation(tmp_path: Path) -> None:
         thread.join(timeout=2)
 
 
+def test_browser_duplicate_review_merge_search_and_keep(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path / "duplicates.sqlite3")
+    first = store.add(
+        "Rotate the archive backup each Friday and verify a restore from the saved copy.",
+        title="Friday archive backup",
+        source_url="https://example.com/backup-runbook",
+    )
+    second = store.add(
+        "Each Friday, rotate the archive backup and verify restoring the saved copy.",
+        title="Archive backup on Friday",
+        source_url="https://example.com/restore-checklist",
+    )
+    keep_first = store.add(
+        "The product review meeting is held each Monday morning in room Cedar.",
+        title="Monday product review",
+    )
+    keep_second = store.add(
+        "Every Monday morning, hold the product review meeting in room Cedar.",
+        title="Product review on Monday",
+    )
+    server = HTTPServer(("127.0.0.1", 0), create_handler(store))
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    headers = {"Content-Type": "application/json"}
+    try:
+        with urlopen(base + "/duplicates") as response:
+            assert "相似记忆审阅" in response.read().decode("utf-8")
+        with urlopen(base + "/api/duplicates") as response:
+            groups = json.load(response)
+        assert any(
+            {record["id"] for record in group["records"]} == {first["id"], second["id"]}
+            for group in groups
+        )
+
+        final_content = "Every Friday, rotate the archive backup and verify a restore from the saved copy."
+        merge = Request(
+            base + "/api/duplicates/merge",
+            data=json.dumps({
+                "keep_id": first["id"], "merge_ids": [second["id"]], "content": final_content,
+            }).encode(),
+            headers=headers,
+        )
+        with urlopen(merge) as response:
+            merged = json.load(response)
+        assert merged["record"]["content"] == final_content
+
+        with urlopen(base + f"/api/records/{first['id']}") as response:
+            detail = json.load(response)
+        source_text = json.dumps(detail["merged_sources"])
+        assert "Rotate the archive backup each Friday" in source_text
+        assert "Each Friday, rotate the archive backup" in source_text
+        assert "https://example.com/backup-runbook" in source_text
+        assert "https://example.com/restore-checklist" in source_text
+        with urlopen(base + "/api/search?q=archive+Friday+backup") as response:
+            search = json.load(response)
+        assert [record["id"] for record in search["results"]] == [first["id"]]
+
+        keep = Request(
+            base + "/api/duplicates/keep",
+            data=json.dumps({"ids": [keep_first["id"], keep_second["id"]]}).encode(),
+            headers=headers,
+        )
+        with urlopen(keep) as response:
+            assert json.load(response)["kept_ids"] == [keep_first["id"], keep_second["id"]]
+        with urlopen(base + "/api/duplicates") as response:
+            remaining = json.load(response)
+        assert not any(
+            {record["id"] for record in group["records"]}
+            == {keep_first["id"], keep_second["id"]}
+            for group in remaining
+        )
+        with urlopen(base + "/api/search?q=product+review+Monday+morning") as response:
+            kept_search = json.load(response)
+        assert {record["id"] for record in kept_search["results"]} >= {
+            keep_first["id"], keep_second["id"],
+        }
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
 def test_browser_context_pack_preview_save_and_markdown_export(tmp_path: Path) -> None:
     database = tmp_path / "browser-context-pack.sqlite3"
     store = MemoryStore(database)

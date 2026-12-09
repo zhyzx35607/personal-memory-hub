@@ -316,6 +316,16 @@ class MemoryStore:
             item["name"]
             for item in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
+        merged_sources = []
+        if "duplicate_review_sources" in tables:
+            merged_sources = [
+                json.loads(item["source_json"])
+                for item in connection.execute(
+                    "SELECT source_json FROM duplicate_review_sources "
+                    "WHERE note_id = ? ORDER BY position",
+                    (row["id"],),
+                )
+            ]
         people = json.loads(row["people_json"])
         if row["record_type"] == "bookmark":
             folder_paths, bookmark_titles = MemoryStore._bookmark_metadata(row, connection)
@@ -375,6 +385,7 @@ class MemoryStore:
             "bookmark_folders": folder_paths,
             "bookmark_titles": bookmark_titles,
             "bookmark_note": row["bookmark_note"] or "",
+            "merged_sources": merged_sources,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }

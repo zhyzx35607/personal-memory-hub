@@ -80,6 +80,24 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("--limit", type=int, default=20, help="最多返回数量（默认：20）")
     _add_common_options(search)
 
+    duplicates = commands.add_parser("duplicates", help="并排审阅相似记忆，选择合并或保留")
+    duplicate_actions = duplicates.add_subparsers(dest="duplicates_action")
+    duplicate_list = duplicate_actions.add_parser("list", help="列出相似记忆组及原文来源")
+    duplicate_list.add_argument("--threshold", type=float, default=0.48,
+                                help="相似度阈值（默认：0.48）")
+    _add_common_options(duplicate_list)
+    duplicate_keep = duplicate_actions.add_parser("keep", help="确认所列记忆分别保留")
+    duplicate_keep.add_argument("ids", nargs="+", type=int, help="要分别保留的记忆编号")
+    _add_common_options(duplicate_keep)
+    duplicate_merge = duplicate_actions.add_parser("merge", help="将若干条记忆合并到指定主条目")
+    duplicate_merge.add_argument("keep_id", type=int, help="合并后保留的主记忆编号")
+    duplicate_merge.add_argument("merge_ids", nargs="+", type=int,
+                                 help="要并入主条目的记忆编号")
+    duplicate_merge.add_argument("--content", required=True, help="确认后的完整合并正文")
+    _add_common_options(duplicate_merge)
+    duplicates.set_defaults(duplicates_action="list")
+    _add_common_options(duplicates)
+
     timeline = commands.add_parser("timeline", help="按记录日期或事件日期浏览记忆")
     timeline.add_argument("query", nargs="?", default="", help="要查找的记忆文本")
     timeline.add_argument("--tag", "-t", action="append", default=[], help="按标签筛选，可重复指定")
@@ -377,6 +395,72 @@ def _format_note(note: dict[str, object]) -> str:
     lines.append("")
     lines.append(str(note["content"]))
     return "\n".join(lines)
+
+
+def _run_duplicates(args: argparse.Namespace, store: MemoryStore) -> int:
+    from memory_hub.duplicate_review import find_groups, mark_kept, merge_records
+
+    action = args.duplicates_action
+    if action == "list":
+        groups = find_groups(store, threshold=getattr(args, "threshold", 0.48))
+        if args.json_output:
+            _print_json(groups)
+        elif not groups:
+            print("没有找到达到相似度阈值的记忆组。")
+        else:
+            for group in groups:
+                print(f"相似记忆组（相似度 {float(group['score']):.2f}）：")
+                for record in group["records"]:
+                    print(_format_note(record))
+                    if record.get("source_file"):
+                        print(f"来源文件：{record['source_file']}")
+                    if record.get("source_conversation_id"):
+                        print(f"来源对话：{record['source_conversation_id']}")
+                    print()
+        return 0
+    if action == "keep":
+        records = [store.get(note_id) for note_id in args.ids]
+        if any(record is None for record in records):
+            missing = [note_id for note_id, record in zip(args.ids, records) if record is None]
+            raise ValueError(f"找不到记忆编号：{', '.join(map(str, missing))}")
+        mark_kept(store, args.ids)
+        result = {"decision": "keep", "kept": records}
+        if args.json_output:
+            _print_json(result)
+        else:
+            print("已确认分别保留以下记忆：")
+            for record in records:
+                print(_format_note(record))
+        return 0
+    if action == "merge":
+        result = merge_records(store, args.keep_id, args.merge_ids, args.content)
+        if args.json_output:
+            _print_json(result)
+        else:
+            record = result.get("record", result) if isinstance(result, dict) else result
+            _print_result(record, False)
+            merged_sources = result.get("merged_sources", []) if isinstance(result, dict) else []
+            _print_merged_sources(merged_sources)
+            print("合并完成，更新后的记忆已可搜索。")
+        return 0
+    raise ValueError(f"未知的相似记忆操作：{action}")
+
+
+def _print_merged_sources(sources: object) -> None:
+    if not isinstance(sources, list) or not sources:
+        return
+    print("合并前的原始条目：")
+    for source in sources:
+        if not isinstance(source, dict):
+            print(f"  {source}")
+            continue
+        print(f"  #{source.get('id')} {source.get('title') or '（无标题）'}")
+        for field, label in (("source_url", "网址"), ("source_file", "文件"),
+                             ("source_conversation_id", "来源对话")):
+            if source.get(field):
+                print(f"    {label}：{source[field]}")
+        if source.get("content"):
+            print(f"    原文：{source['content']}")
 
 
 def _print_result(value: object, json_output: bool) -> None:
@@ -1397,12 +1481,16 @@ def main(argv: list[str] | None = None) -> int:
                 filters["folder"] = args.folder
             result = search_method(args.query, **filters)
             _print_search_result(result, args.json_output, args.timeline)
+        elif args.command == "duplicates":
+            return _run_duplicates(args, store)
         elif args.command == "show":
             result = store.get(args.id)
             if result is None:
                 print(f"Note #{args.id} was not found.", file=sys.stderr)
                 return 1
             _print_result(result, args.json_output)
+            if not args.json_output:
+                _print_merged_sources(result.get("merged_sources"))
         elif args.command == "edit":
             if args.content is not None and args.text is not None:
                 parser.error("provide replacement text either positionally or with --text, not both")

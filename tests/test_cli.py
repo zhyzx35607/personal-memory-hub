@@ -75,6 +75,95 @@ def test_cli_add_search_edit_delete_persist_between_processes(tmp_path: Path) ->
     assert json.loads(run_cli(database, "search", "deploy", "--json").stdout) == []
 
 
+def test_cli_duplicate_review_merge_search_and_keep(tmp_path: Path) -> None:
+    database = tmp_path / "duplicates.sqlite3"
+    store = MemoryStore(database)
+    first = store.add(
+        "Rotate the archive backup each Friday and verify a restore from the saved copy.",
+        title="Friday archive backup",
+        tags=["operations"],
+        source_url="https://example.com/backup-runbook",
+    )
+    second = store.add(
+        "Each Friday, rotate the archive backup and verify restoring the saved copy.",
+        title="Archive backup on Friday",
+        tags=["backup"],
+        source_url="https://example.com/restore-checklist",
+    )
+    keep_first = store.add(
+        "The product review meeting is held each Monday morning in room Cedar.",
+        title="Monday product review",
+        source_url="https://example.com/product-review",
+    )
+    keep_second = store.add(
+        "Every Monday morning, hold the product review meeting in room Cedar.",
+        title="Product review on Monday",
+        source_url="https://example.com/meeting-room",
+    )
+
+    listed = run_cli(database, "duplicates", "list", "--json")
+    assert listed.returncode == 0, listed.stderr
+    groups = json.loads(listed.stdout)
+    matching_group = next(
+        group for group in groups
+        if {record["id"] for record in group["records"]} >= {first["id"], second["id"]}
+    )
+    listed_records = {record["id"]: record for record in matching_group["records"]}
+    assert "saved copy" in listed_records[first["id"]]["content"]
+    assert listed_records[second["id"]]["source_url"] == "https://example.com/restore-checklist"
+
+    final_content = (
+        "Every Friday, rotate the archive backup and verify a restore from the saved copy. "
+        "Use the restore checklist when validating recovery."
+    )
+    merged = run_cli(
+        database,
+        "duplicates", "merge", str(first["id"]), str(second["id"]),
+        "--content", final_content, "--json",
+    )
+    assert merged.returncode == 0, merged.stderr
+    merge_result = json.loads(merged.stdout)
+    merged_record = merge_result["record"]
+    assert merged_record["id"] == first["id"]
+    assert merged_record["content"] == final_content
+    merged_sources = json.dumps(merge_result["merged_sources"])
+    assert "https://example.com/backup-runbook" in merged_sources
+    assert "https://example.com/restore-checklist" in merged_sources
+    assert "Rotate the archive backup each Friday" in merged_sources
+    assert "Each Friday, rotate the archive backup" in merged_sources
+    assert merge_result["merged_ids"] == [second["id"]]
+    shown_after_merge = run_cli(database, "show", str(first["id"]))
+    assert shown_after_merge.returncode == 0, shown_after_merge.stderr
+    assert "Rotate the archive backup each Friday" in shown_after_merge.stdout
+    assert "Each Friday, rotate the archive backup" in shown_after_merge.stdout
+    assert "https://example.com/backup-runbook" in shown_after_merge.stdout
+    assert "https://example.com/restore-checklist" in shown_after_merge.stdout
+    searched = run_cli(database, "search", "archive Friday backup", "--json")
+    assert searched.returncode == 0, searched.stderr
+    assert [record["id"] for record in json.loads(searched.stdout)] == [first["id"]]
+
+    kept = run_cli(
+        database, "duplicates", "keep", str(keep_first["id"]), str(keep_second["id"]), "--json"
+    )
+    assert kept.returncode == 0, kept.stderr
+    assert [item["id"] for item in json.loads(kept.stdout)["kept"]] == [
+        keep_first["id"], keep_second["id"]
+    ]
+    assert run_cli(database, "show", str(keep_first["id"]), "--json").returncode == 0
+    assert run_cli(database, "show", str(keep_second["id"]), "--json").returncode == 0
+    after_keep = run_cli(database, "duplicates", "list", "--json")
+    assert after_keep.returncode == 0, after_keep.stderr
+    assert not any(
+        {record["id"] for record in group["records"]} >= {keep_first["id"], keep_second["id"]}
+        for group in json.loads(after_keep.stdout)
+    )
+    kept_search = run_cli(database, "search", "product review Monday morning", "--json")
+    assert kept_search.returncode == 0, kept_search.stderr
+    assert {record["id"] for record in json.loads(kept_search.stdout)} >= {
+        keep_first["id"], keep_second["id"]
+    }
+
+
 def test_cli_timeline_search_filters_linked_records(tmp_path: Path) -> None:
     database = tmp_path / "timeline.sqlite3"
     store = MemoryStore(database)

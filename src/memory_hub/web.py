@@ -53,7 +53,7 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 </style>
 <body>
 <h1>个人记忆库</h1>
-<p><a href="/review" id="review-link">今日复习</a> · <a href="/timeline">时间线</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a> · <a href="/project-packs">项目资料包</a> · <a href="#bookmark-import">导入书签</a></p>
+<p><a href="/review" id="review-link">今日复习</a> · <a href="/duplicates">相似记忆审阅</a> · <a href="/timeline">时间线</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a> · <a href="/project-packs">项目资料包</a> · <a href="#bookmark-import">导入书签</a></p>
 <p class="muted">搜索笔记与收件箱记录，并查看时间线和来源上下文。</p>
 <section class="pack-controls" id="bookmark-import" aria-labelledby="bookmark-import-title">
   <h2 id="bookmark-import-title">导入浏览器书签</h2>
@@ -657,6 +657,39 @@ if (profileMatch) {
           const content = document.createElement('pre');
           content.textContent = record.content;
           article.append(heading, metadata, content);
+          if (Array.isArray(record.merged_sources) && record.merged_sources.length) {
+            const mergedSection = document.createElement('section');
+            const mergedHeading = document.createElement('h3');
+            mergedHeading.textContent = '合并前的原文与来源';
+            mergedSection.append(mergedHeading);
+            for (const source of record.merged_sources) {
+              const sourceArticle = document.createElement('article');
+              const sourceHeading = document.createElement('h4');
+              sourceHeading.textContent = source.title || `记忆 #${source.id}`;
+              const sourceMetadata = document.createElement('p');
+              sourceMetadata.className = 'muted';
+              sourceMetadata.textContent = [
+                source.created_at ? `记录时间：${source.created_at}` : '',
+                source.source_file ? `来源文件：${source.source_file}` : '',
+                source.source_conversation_id ? `会话：${source.source_conversation_id}` : '',
+                source.source_conversation_branch ? `分支：${source.source_conversation_branch}` : '',
+                source.source_url ? `来源网址：${source.source_url}` : '',
+              ].filter(Boolean).join(' · ') || '未记录外部来源';
+              const sourceContent = document.createElement('pre');
+              sourceContent.textContent = source.content || '';
+              sourceArticle.append(sourceHeading, sourceMetadata, sourceContent);
+              if (/^https?:\/\//i.test(source.source_url || '')) {
+                const sourceLink = document.createElement('a');
+                sourceLink.href = source.source_url;
+                sourceLink.target = '_blank';
+                sourceLink.rel = 'noopener noreferrer';
+                sourceLink.textContent = '打开原始来源';
+                sourceArticle.append(sourceLink);
+              }
+              mergedSection.append(sourceArticle);
+            }
+            article.append(mergedSection);
+          }
         }
       results.append(article);
       const projectPackAction = document.createElement('p');
@@ -2004,6 +2037,216 @@ load();
 </html>'''
 
 
+_DUPLICATES_PAGE = r'''<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>相似记忆审阅 · 个人记忆库</title>
+<style>
+body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 1100px; margin: 2rem auto; padding: 0 1rem; }
+header, article, .group { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+a { color: #145fc0; }
+button { padding: .6rem .8rem; background: #145fc0; color: white; border: 0; border-radius: 5px; cursor: pointer; }
+button.secondary { background: #526171; }
+button:disabled { opacity: .6; cursor: wait; }
+input[type="radio"] { display: inline; width: auto; margin: .2rem .35rem .2rem 0; }
+.group-header, .actions, .meta { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: .8rem; }
+.comparison article { margin: 0; }
+.comparison h3 { margin-top: 0; }
+.muted { color: #65717e; font-size: .9rem; }
+.pill { background: #edf2f7; padding: .2rem .5rem; border-radius: 1rem; font-size: .82rem; }
+.source { overflow-wrap: anywhere; }
+.content { white-space: pre-wrap; overflow-wrap: anywhere; }
+textarea { display: block; width: 100%; box-sizing: border-box; min-height: 12rem; padding: .6rem; border: 1px solid #b9c2cc; border-radius: 5px; font: inherit; }
+.actions { margin-top: .8rem; }
+</style>
+<body>
+<header>
+  <h1>相似记忆审阅</h1>
+  <p>逐组对照完整原文与来源。确认合并时可编辑合并正文；选择分别保留后，该组将从待审列表中移除。</p>
+  <p><a href="/">返回记忆搜索</a> · <a href="/timeline">时间线</a></p>
+  <button id="refresh" class="secondary" type="button">刷新候选组</button>
+  <p id="status" class="muted" aria-live="polite">正在查找相似记忆…</p>
+</header>
+<main id="groups"></main>
+<script>
+const status = document.querySelector('#status');
+const groups = document.querySelector('#groups');
+
+async function request(path, options) {
+  const response = await fetch(path, options);
+  const value = await response.json();
+  if (!response.ok) throw Error(value.error || '请求失败');
+  return value;
+}
+
+function appendMetadata(target, record) {
+  for (const tag of record.tags || []) {
+    const pill = document.createElement('span');
+    pill.className = 'pill';
+    pill.textContent = `#${tag}`;
+    target.append(pill);
+  }
+  for (const value of [record.record_type, record.created_at && `记录时间：${record.created_at}`,
+                       record.occurrence_date && `发生日期：${record.occurrence_date}`]) {
+    if (!value) continue;
+    const pill = document.createElement('span');
+    pill.className = 'pill';
+    pill.textContent = value;
+    target.append(pill);
+  }
+}
+
+function sourceDetails(target, record) {
+  const source = document.createElement('p');
+  source.className = 'muted source';
+  const labels = [];
+  if (record.source_file) labels.push(`来源文件：${record.source_file}`);
+  if (record.source_conversation_id) labels.push(`会话：${record.source_conversation_id}`);
+  if (record.source_conversation_branch) labels.push(`分支：${record.source_conversation_branch}`);
+  if (record.source_url) labels.push(`来源网址：${record.source_url}`);
+  source.textContent = labels.length ? labels.join(' · ') : '未记录外部来源';
+  target.append(source);
+  if (record.source_url && /^https?:\/\//i.test(record.source_url)) {
+    const link = document.createElement('a');
+    link.href = record.source_url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = '打开原始来源';
+    target.append(link, document.createTextNode(' · '));
+  }
+  const details = document.createElement('a');
+  details.href = `/records/${encodeURIComponent(record.id)}`;
+  details.textContent = '打开记忆详情';
+  target.append(details);
+}
+
+function renderRecord(record, group, index) {
+  const article = document.createElement('article');
+  const heading = document.createElement('h3');
+  heading.textContent = record.title || `记忆 #${record.id}`;
+  article.append(heading);
+  const choice = document.createElement('label');
+  const radio = document.createElement('input');
+  radio.type = 'radio';
+  radio.name = `keep-${group.id}`;
+  radio.value = record.id;
+  radio.checked = index === 0;
+  choice.append(radio, document.createTextNode(' 将此条作为合并后的记忆'));
+  article.append(choice);
+  const metadata = document.createElement('div');
+  metadata.className = 'meta';
+  appendMetadata(metadata, record);
+  article.append(metadata);
+  sourceDetails(article, record);
+  const content = document.createElement('pre');
+  content.className = 'content';
+  content.textContent = record.content || '';
+  article.append(content);
+  return article;
+}
+
+function renderGroup(group) {
+  const section = document.createElement('section');
+  section.className = 'group';
+  const heading = document.createElement('div');
+  heading.className = 'group-header';
+  const title = document.createElement('h2');
+  title.textContent = `相似候选组（${group.records.length} 条）`;
+  const score = document.createElement('span');
+  score.className = 'pill';
+  score.textContent = `相似度 ${(Number(group.score) * 100).toFixed(0)}%`;
+  heading.append(title, score);
+  section.append(heading);
+  const comparison = document.createElement('div');
+  comparison.className = 'comparison';
+  for (const [index, record] of group.records.entries()) comparison.append(renderRecord(record, group, index));
+  section.append(comparison);
+
+  const mergeLabel = document.createElement('label');
+  mergeLabel.textContent = '确认后的正文（合并时会附上所有原文和来源信息）';
+  const mergedContent = document.createElement('textarea');
+  mergedContent.value = group.records[0].content || '';
+  mergeLabel.append(mergedContent);
+  section.append(mergeLabel);
+
+  const actions = document.createElement('div');
+  actions.className = 'actions';
+  const merge = document.createElement('button');
+  merge.textContent = '确认合并';
+  merge.addEventListener('click', async () => {
+    const keepId = Number(section.querySelector(`input[name="keep-${CSS.escape(String(group.id))}"]:checked`)?.value);
+    const mergeIds = group.records.map(record => Number(record.id)).filter(id => id !== keepId);
+    if (!keepId || !mergeIds.length || !mergedContent.value.trim()) {
+      status.textContent = '请选择保留条目，并填写非空的合并正文。';
+      return;
+    }
+    merge.disabled = true;
+    status.textContent = '正在合并…';
+    try {
+      const result = await request('/api/duplicates/merge', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keep_id: keepId, merge_ids: mergeIds, content: mergedContent.value }),
+      });
+      await loadGroups('已合并，并更新了候选列表。');
+      status.replaceChildren(document.createTextNode('已合并。'));
+      const search = document.createElement('a');
+      const query = result.record?.title || mergedContent.value.trim().split(/\s+/).slice(0, 8).join(' ');
+      search.href = '/?' + new URLSearchParams({ q: query });
+      search.textContent = '搜索合并后的记忆';
+      status.append(document.createTextNode(' '), search);
+    } catch (error) {
+      status.textContent = error.message;
+      merge.disabled = false;
+    }
+  });
+  const keep = document.createElement('button');
+  keep.className = 'secondary';
+  keep.textContent = '分别保留这些条目';
+  keep.addEventListener('click', async () => {
+    keep.disabled = true;
+    status.textContent = '正在记录审阅结果…';
+    try {
+      await request('/api/duplicates/keep', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: group.records.map(record => Number(record.id)) }),
+      });
+      await loadGroups('已标记为分别保留。');
+    } catch (error) {
+      status.textContent = error.message;
+      keep.disabled = false;
+    }
+  });
+  actions.append(merge, keep);
+  section.append(actions);
+  return section;
+}
+
+async function loadGroups(message) {
+  groups.replaceChildren();
+  status.textContent = '正在查找相似记忆…';
+  try {
+    const values = await request('/api/duplicates');
+    const candidates = Array.isArray(values) ? values : values.groups;
+    if (!candidates?.length) {
+      status.textContent = message || '没有待审阅的相似记忆。';
+      return;
+    }
+    status.textContent = message || `找到 ${candidates.length} 组相似记忆。`;
+    for (const group of candidates) groups.append(renderGroup(group));
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
+document.querySelector('#refresh').addEventListener('click', () => loadGroups());
+loadGroups();
+</script>
+</body>
+</html>'''
+
+
 def create_handler(
     store: MemoryStore,
     profile_store: object | None = None,
@@ -2020,6 +2263,7 @@ def create_handler(
     inbox_store = inbox or InboxStore(store.db_path)
     people_data = people_store or PeopleStore(store.db_path)
     review_cards = ReviewCardStore(memory_store=store)
+    from memory_hub.duplicate_review import find_groups, mark_kept, merge_records
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status: int, body: str, content_type: str) -> None:
@@ -2076,6 +2320,9 @@ def create_handler(
                 return
             if parsed.path == "/review":
                 self._send(200, _REVIEW_PAGE, "text/html; charset=utf-8")
+                return
+            if parsed.path == "/duplicates":
+                self._send(200, _DUPLICATES_PAGE, "text/html; charset=utf-8")
                 return
             if parsed.path == "/people" or (
                 parsed.path.startswith("/people/")
@@ -2219,6 +2466,12 @@ def create_handler(
             if parsed.path == "/api/context-packs":
                 self._json(200, packs.list())
                 return
+            if parsed.path == "/api/duplicates":
+                try:
+                    self._json(200, find_groups(store))
+                except (ValueError, TypeError, sqlite3.Error) as error:
+                    self._json(400, {"error": str(error)})
+                return
             if parsed.path.startswith("/api/context-packs/"):
                 pack_path = unquote(parsed.path.removeprefix("/api/context-packs/"))
                 if pack_path.endswith("/markdown"):
@@ -2276,6 +2529,43 @@ def create_handler(
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path in {"/api/duplicates/merge", "/api/duplicates/keep"}:
+                try:
+                    payload = self._body_json()
+                    if parsed.path.endswith("/merge"):
+                        keep_id = payload.get("keep_id")
+                        merge_ids = payload.get("merge_ids")
+                        content = payload.get("content")
+                        if not isinstance(keep_id, int) or isinstance(keep_id, bool):
+                            raise ValueError("keep_id 必须是整数")
+                        if not isinstance(merge_ids, list) or not merge_ids or not all(
+                            isinstance(record_id, int) and not isinstance(record_id, bool)
+                            for record_id in merge_ids
+                        ):
+                            raise ValueError("merge_ids 必须是非空整数列表")
+                        if keep_id in merge_ids or len(set(merge_ids)) != len(merge_ids):
+                            raise ValueError("合并条目编号不能重复，也不能包含保留条目")
+                        if not isinstance(content, str) or not content.strip():
+                            raise ValueError("合并正文不能为空")
+                        result = merge_records(store, keep_id, merge_ids, content)
+                        self._json(200, result)
+                    else:
+                        ids = payload.get("ids")
+                        if not isinstance(ids, list) or len(ids) < 2 or not all(
+                            isinstance(record_id, int) and not isinstance(record_id, bool)
+                            for record_id in ids
+                        ):
+                            raise ValueError("ids 必须是至少包含两个整数的列表")
+                        if len(set(ids)) != len(ids):
+                            raise ValueError("ids 不能重复")
+                        self._json(200, mark_kept(store, ids))
+                except ValueError as error:
+                    message = str(error)
+                    self._json(404 if "不存在" in message or "找不到" in message else 400,
+                               {"error": message})
+                except (TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "无效的相似记忆请求"})
+                return
             if parsed.path == "/api/project-packs" or parsed.path.startswith("/api/project-packs/"):
                 try:
                     payload = self._body_json()
