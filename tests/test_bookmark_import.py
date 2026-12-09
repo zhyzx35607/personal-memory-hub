@@ -9,9 +9,33 @@ import subprocess
 import sys
 from pathlib import Path
 
+from memory_hub.bookmark_import import preview_bookmarks
 from memory_hub.store import MemoryStore
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_preview_builds_folder_tree_from_store_records() -> None:
+    preview = preview_bookmarks(
+        [
+            {"title": "页面一", "url": "https://example.com/one", "folder_path": "工作/资料"},
+            {"title": "页面二", "url": "https://example.com/two", "folders": ["工作", "稍后阅读"]},
+        ]
+    )
+
+    assert preview["count"] == 2
+    assert preview["items"][0]["folders"] == ["工作", "资料"]
+    assert preview["items"][0]["folder_path"] == "工作/资料"
+    assert preview["folders"] == [
+        {
+            "name": "工作",
+            "bookmark_count": 2,
+            "children": [
+                {"name": "资料", "bookmark_count": 1, "children": []},
+                {"name": "稍后阅读", "bookmark_count": 1, "children": []},
+            ],
+        }
+    ]
 
 
 def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]:

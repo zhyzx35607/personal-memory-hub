@@ -119,15 +119,27 @@ def _records(source: BookmarkSource) -> list[Bookmark]:
 
 def preview_bookmarks(source: BookmarkSource) -> dict[str, object]:
     """Build a compact import preview with entries and the folder hierarchy."""
-    items = [
-        {
-            "title": str(item.get("title", "")),
-            "url": str(item.get("url", "")),
-            "folders": [str(folder) for folder in item.get("folders", [])],
-            "folder_path": folder_path(item),
-        }
-        for item in _records(source)
-    ]
+    items: list[dict[str, object]] = []
+    for item in _records(source):
+        raw_folders = item.get("folders")
+        if not raw_folders:
+            raw_folders = item.get("folder_path", "")
+        if isinstance(raw_folders, (list, tuple)):
+            folders = [str(folder).strip() for folder in raw_folders if str(folder).strip()]
+        else:
+            folders = [
+                part.strip()
+                for part in str(raw_folders or "").split("/")
+                if part.strip()
+            ]
+        items.append(
+            {
+                "title": str(item.get("title", "")),
+                "url": str(item.get("url", "")),
+                "folders": folders,
+                "folder_path": "/".join(folders),
+            }
+        )
     tree: list[dict[str, object]] = []
     for item in items:
         siblings = tree

@@ -1,12 +1,34 @@
 # 浏览器书签导入示例
 
-`bookmarks.html` 是项目原创的 Netscape 格式书签文件，全部使用虚构整理目录和公开示例网址。文件含 5 个书签条目、3 个不同网址，覆盖中文目录、多级子目录和跨目录重复网址，可用于检查文件夹路径与重复计数。
+`bookmarks.html` 是项目原创的 Netscape 格式书签文件，目录和标题为示例内容，网址指向公开页面。文件含 5 条书签和 3 个不同网址，覆盖中文目录、多级目录及跨目录重复网址。相同网址会归并到同一条记忆，同时保留各处的标题和文件夹路径。
 
-先预览文件夹层级与条目，再导入：
+## 预览与导入
+
+安装项目后，在仓库根目录运行：
 
 ```sh
-memory-hub import-bookmarks preview examples/bookmark_import/bookmarks.html
-memory-hub import-bookmarks apply examples/bookmark_import/bookmarks.html
+memory-hub --db /tmp/bookmark-demo.sqlite3 import-bookmarks preview examples/bookmark_import/bookmarks.html
+memory-hub --db /tmp/bookmark-demo.sqlite3 import-bookmarks apply examples/bookmark_import/bookmarks.html
 ```
 
-首次导入时，重复网址合并到同一条记忆，预期新增 3 条、已存在 2 条；再次导入预期新增 0 条、已存在 5 条。再次导入后可确认已保存的个人备注仍在。浏览器页面流程和完整功能说明见仓库根目录 [`README.md`](../../README.md#导入浏览器书签)。
+预览会列出条目及文件夹层级，不写入数据库。首次导入预期新增 3 条、已存在 2 条。重复导入同一文件时预期新增 0 条、已存在 5 条。
+
+再次导入可核对已存在数量，随后按标题和完整文件夹路径搜索：
+
+```sh
+memory-hub --db /tmp/bookmark-demo.sqlite3 import-bookmarks apply examples/bookmark_import/bookmarks.html
+memory-hub --db /tmp/bookmark-demo.sqlite3 search Python --folder '学习资料/网页开发'
+memory-hub --db /tmp/bookmark-demo.sqlite3 search MDN --folder '学习资料/网页开发'
+```
+
+## 浏览器页面
+
+启动本地页面后，在“导入浏览器书签”区域选择 `bookmarks.html`，先预览再确认导入：
+
+```sh
+memory-hub --db /tmp/bookmark-demo.sqlite3 serve
+```
+
+打开 `http://127.0.0.1:8000`，搜索 `MDN` 并按 `学习资料/网页开发` 筛选。打开搜索结果详情可补写个人备注，并通过“打开原网页”访问书签网址。再次导入不会覆盖备注。
+
+更完整的功能说明见仓库根目录的[中文主 README](../../README.md#导入浏览器书签)。
