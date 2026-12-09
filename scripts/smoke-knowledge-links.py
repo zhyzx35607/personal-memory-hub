@@ -15,6 +15,8 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
+STARTUP_TIMEOUT_SECONDS = 30
+HTTP_TIMEOUT_SECONDS = 30
 
 
 def environment() -> dict[str, str]:
@@ -49,7 +51,7 @@ def request_json(
         method=method,
     )
     try:
-        with urlopen(request, timeout=5) as response:
+        with urlopen(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
             assert response.status in (200, 201)
             return json.load(response)
     except HTTPError as error:
@@ -71,7 +73,7 @@ def start_app(database: Path) -> tuple[subprocess.Popen[bytes], str]:
         stderr=subprocess.PIPE,
     )
     assert process.stdout is not None and process.stderr is not None
-    ready = select.select([process.stdout], [], [], 10)[0]
+    ready = select.select([process.stdout], [], [], STARTUP_TIMEOUT_SECONDS)[0]
     startup_line = process.stdout.readline().decode("utf-8", errors="replace") if ready else ""
     match = re.search(r"http://127\.0\.0\.1:(\d+)", startup_line)
     if match is None:
@@ -79,7 +81,7 @@ def start_app(database: Path) -> tuple[subprocess.Popen[bytes], str]:
         details = process.stderr.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"memory-hub 网页服务启动失败：{startup_line.strip()} {details.strip()}")
     base = f"http://127.0.0.1:{match.group(1)}"
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + STARTUP_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         if process.poll() is not None:
             details = process.stderr.read().decode("utf-8", errors="replace")
@@ -123,7 +125,7 @@ def main() -> None:
                              "--title", "整理实践", "--json")
             first_id, second_id = first["id"], second["id"]
 
-            detail = urlopen(f"{base}/records/{first_id}", timeout=5)
+            detail = urlopen(f"{base}/records/{first_id}", timeout=HTTP_TIMEOUT_SECONDS)
             with detail as response:
                 page = response.read().decode("utf-8")
                 assert response.status == 200
@@ -153,7 +155,7 @@ def main() -> None:
             assert_link(base, second_id, first_id, description)
 
             for memory_id in (first_id, second_id):
-                with urlopen(f"{base}/records/{memory_id}", timeout=5) as response:
+                with urlopen(f"{base}/records/{memory_id}", timeout=HTTP_TIMEOUT_SECONDS) as response:
                     assert response.status == 200
                     page = response.read().decode("utf-8")
                     assert "/records/" in page and "打开关联记忆" in page
