@@ -26,6 +26,25 @@ class _ChineseArgumentParser(argparse.ArgumentParser):
                 action.help = "显示此帮助信息并退出"
 
 
+_READING_STATUS_VALUES = {
+    "todo": "todo",
+    "reading": "reading",
+    "done": "done",
+    "待读": "todo",
+    "阅读中": "reading",
+    "已读": "done",
+}
+
+
+def _parse_reading_status(value: str) -> str:
+    status = _READING_STATUS_VALUES.get(value.strip().casefold())
+    if status is None:
+        raise argparse.ArgumentTypeError(
+            "状态必须是 todo（待读）、reading（阅读中）或 done（已读）"
+        )
+    return status
+
+
 def _add_common_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite 数据库路径")
     parser.add_argument("--json", dest="json_output", action="store_true", default=argparse.SUPPRESS,
@@ -324,13 +343,13 @@ def build_parser() -> argparse.ArgumentParser:
     reading_add.add_argument("memory_id", type=int, help="已有记忆编号")
     _add_common_options(reading_add)
     reading_list = reading_commands.add_parser("list", help="查看待读清单")
-    reading_list.add_argument("--status", choices=("todo", "reading", "done"),
-                              help="按状态筛选：todo 待读，reading 阅读中，done 已读")
+    reading_list.add_argument("--status", type=_parse_reading_status, metavar="状态",
+                              help="按状态筛选：待读/todo、阅读中/reading、已读/done")
     _add_common_options(reading_list)
     reading_update = reading_commands.add_parser("update", help="更新阅读状态、进度或短评")
     reading_update.add_argument("memory_id", type=int, help="清单中的记忆编号")
-    reading_update.add_argument("--status", choices=("todo", "reading", "done"),
-                                help="阅读状态：todo 待读，reading 阅读中，done 已读")
+    reading_update.add_argument("--status", type=_parse_reading_status, metavar="状态",
+                                help="阅读状态：待读/todo、阅读中/reading、已读/done")
     reading_update.add_argument("--progress", type=int, help="阅读进度（0 到 100）")
     reading_update.add_argument("--review", help="保存个人短评；传入空文本可清除")
     _add_common_options(reading_update)

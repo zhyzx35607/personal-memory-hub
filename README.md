@@ -7,6 +7,7 @@
 - 搜索笔记、收件箱和导入的对话，可按标签、人物、项目和日期筛选。
 - 找出内容相近的记忆候选组，并查看原文和来源后逐组选择合并或保留。
 - 导入浏览器书签 HTML，按标题和文件夹找回收藏网页，添加备注并打开原网址。
+- 将保存的网页和记忆加入待读清单，按状态整理并记录阅读进度和短评。
 - 浏览时间线、人物页、项目简报和原始记忆详情。
 - 从记忆中选取一段内容，补上问题和答案，创建可回到来源的复习卡。
 - 在“今日复习”中翻面作答，查看待复习数量和下次复习日期；无需模型。
@@ -133,17 +134,17 @@ memory-hub search "MDN 中文文档" --folder "学习资料/网页开发"
 
 ## 待读清单
 
-已保存的记忆和导入的网页书签都可以加入待读清单。在记忆详情页使用清单快捷操作设置“待读”“阅读中”或“已读”，并记录阅读进度和个人短评。浏览器中的清单支持按状态筛选。命令行可按记录编号添加、查询和更新条目：
+已保存的记忆和导入的网页书签都可以加入待读清单。书签作为带有原网址的记忆记录保存，加入清单后仍可从详情页打开网页。在记忆详情页可快捷设置“待读”“阅读中”或“已读”，并记录阅读进度和个人短评。浏览器导航中的“待读清单”支持按状态筛选。命令行可按记录编号添加、查询和更新条目：
 
 ```sh
 memory-hub reading add <记忆编号>
 memory-hub reading list
-memory-hub reading list --status reading
-memory-hub reading update <记忆编号> --status reading --progress 35 --review "先读了方法部分，后续核对数据来源"
-memory-hub reading update <记忆编号> --status done --progress 100
+memory-hub reading list --status 阅读中
+memory-hub reading update <记忆编号> --status 阅读中 --progress 35 --review "先读了方法部分，后续核对数据来源"
+memory-hub reading update <记忆编号> --status 已读 --progress 100
 ```
 
-状态参数使用 `todo`（待读）、`reading`（阅读中）和 `done`（已读）。`--progress` 接受 0 到 100 的百分比，`--review` 保存个人短评；添加后也可以用更新命令补充或修改这些信息。查询结果可加 `--json` 输出 JSON。需要切换数据库时可使用 `--db PATH` 或 `MEMORY_HUB_DB`。
+状态参数可使用中文“待读”“阅读中”“已读”，也兼容 `todo`、`reading` 和 `done`。`--progress` 接受 0 到 100 的百分比，`--review` 保存个人短评；添加后也可以用更新命令补充或修改这些信息。查询结果可加 `--json` 输出 JSON。需要切换数据库时可使用 `--db PATH` 或 `MEMORY_HUB_DB`。
 
 ## 联系人沟通记忆
 

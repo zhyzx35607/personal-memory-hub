@@ -703,13 +703,22 @@ if (profileMatch) {
       const queueSection = document.createElement('section');
       const queueHeading = document.createElement('h3');
       queueHeading.textContent = '待读清单';
+      const queueSummary = document.createElement('p');
+      queueSummary.className = 'muted';
       const queueStatus = document.createElement('p');
       queueStatus.className = 'muted';
-      queueSection.append(queueHeading, queueStatus);
+      queueSection.append(queueHeading, queueSummary, queueStatus);
       results.append(queueSection);
 
       function renderQueueItem(item) {
-        queueSection.replaceChildren(queueHeading, queueStatus);
+        const labels = { todo: '待读', reading: '阅读中', done: '已读' };
+        queueSummary.textContent = `${labels[item.status] || item.status} · 阅读进度 ${item.progress ?? 0}%`;
+        const progressBar = document.createElement('progress');
+        progressBar.max = 100;
+        progressBar.value = item.progress ?? 0;
+        progressBar.setAttribute('aria-label', '阅读进度');
+        progressBar.style.width = '100%';
+        queueSection.replaceChildren(queueHeading, queueSummary, progressBar, queueStatus);
         const editForm = document.createElement('form');
         editForm.innerHTML = '<label>阅读状态<select name="status"><option value="todo">待读</option>' +
           '<option value="reading">阅读中</option><option value="done">已读</option></select></label>' +
@@ -749,6 +758,7 @@ if (profileMatch) {
           return;
         }
         if (response.status !== 404) throw Error(item.error || '无法读取待读清单');
+        queueSummary.textContent = '此资料尚未加入待读清单。';
         const addButton = document.createElement('button');
         addButton.textContent = '加入待读清单';
         addButton.addEventListener('click', async () => {
@@ -1170,6 +1180,7 @@ body { font:16px system-ui,sans-serif; color:#20252d; background:#f4f6f8; max-wi
 article,section { background:white; border:1px solid #dce1e6; border-radius:9px; padding:1rem; margin:1rem 0; }
 label { display:block; font-size:.9rem; margin:.6rem 0; }
 select { display:block; width:100%; box-sizing:border-box; padding:.55rem; border:1px solid #b9c2cc; border-radius:5px; margin-top:.2rem; font:inherit; }
+progress { display:block; width:100%; height:.8rem; margin:.5rem 0 1rem; accent-color:#145fc0; }
 .muted { color:#65717e; font-size:.9rem; }
 .pill { display:inline-block; background:#edf2f7; padding:.2rem .5rem; border-radius:1rem; font-size:.82rem; margin-right:.35rem; }
 a { color:#145fc0; }
@@ -1203,10 +1214,14 @@ async function loadQueue() {
       const metadata = document.createElement('p');
       metadata.className = 'muted';
       metadata.textContent = `${labels[item.status] || item.status} · 阅读进度 ${item.progress ?? 0}%`;
+      const progress = document.createElement('progress');
+      progress.max = 100;
+      progress.value = item.progress ?? 0;
+      progress.setAttribute('aria-label', '阅读进度');
       const detail = document.createElement('a');
       detail.href = `/records/${item.memory_id}`;
       detail.textContent = '打开详情并更新';
-      card.append(title, metadata);
+      card.append(title, metadata, progress);
       if (item.review) {
         const review = document.createElement('p');
         review.textContent = item.review;
