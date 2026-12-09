@@ -183,6 +183,8 @@ def main() -> int:
             refreshed = json_request(base_url + "/api/review-cards/today")
             assert refreshed["due_count"] == 0
             assert refreshed["next_due_on"] == tomorrow
+            scheduled = json_list_request(base_url + "/api/review-cards?status=scheduled")
+            assert any(card["id"] == card_id and card["status"] == "scheduled" for card in scheduled)
             saved = json_request(f"{base_url}/api/review-cards/{card_id}")
             assert saved["due_on"] == tomorrow and saved["review_count"] == 1
             source_status, _ = request(f"{base_url}/records/{saved['note_id']}")

@@ -15,6 +15,7 @@ from memory_hub.project_packs import ProjectPackStore
 from memory_hub.reading_queue import ReadingQueueStore
 from memory_hub.review_cards import ReviewCardStore
 from memory_hub.store import MemoryStore
+from memory_hub.weekly_digest import generate_weekly_digest, render_markdown
 
 _PAGE = r'''<!doctype html>
 <html lang="zh-CN">
@@ -54,7 +55,7 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 </style>
 <body>
 <h1>个人记忆库</h1>
-<p><a href="/review" id="review-link">今日复习</a> · <a href="/reading-queue">待读清单</a> · <a href="/duplicates">相似记忆审阅</a> · <a href="/timeline">时间线</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a> · <a href="/project-packs">项目资料包</a> · <a href="#bookmark-import">导入书签</a></p>
+<p><a href="/review" id="review-link">今日复习</a> · <a href="/reading-queue">待读清单</a> · <a href="/duplicates">相似记忆审阅</a> · <a href="/timeline">时间线</a> · <a href="/weekly-digest">知识周报</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a> · <a href="/project-packs">项目资料包</a> · <a href="#bookmark-import">导入书签</a></p>
 <p class="muted">搜索笔记与收件箱记录，并查看时间线和来源上下文。</p>
 <section class="pack-controls" id="bookmark-import" aria-labelledby="bookmark-import-title">
   <h2 id="bookmark-import-title">导入浏览器书签</h2>
@@ -1513,11 +1514,14 @@ _REVIEW_PAGE = r'''<!doctype html>
 <style>
 body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 760px; margin: 2rem auto; padding: 0 1rem; }
 article { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+label { display: block; margin: .7rem 0; }
+select { display: block; width: 100%; box-sizing: border-box; padding: .55rem; border: 1px solid #b9c2cc; border-radius: 5px; margin-top: .2rem; font: inherit; }
 button { padding: .6rem .85rem; background: #145fc0; color: white; border: 0; border-radius: 5px; cursor: pointer; }
 button.secondary { background: #526171; }
 .actions { display: flex; gap: .6rem; flex-wrap: wrap; margin: 1rem 0; }
 .muted { color: #65717e; font-size: .9rem; }
 .answer { border-left: 3px solid #9eb6d0; padding: .5rem .75rem; white-space: pre-wrap; }
+.source-content { border-left: 3px solid #c8d2dc; padding: .5rem .75rem; white-space: pre-wrap; }
 a { color: #145fc0; }
 </style>
 <body>
@@ -1549,6 +1553,13 @@ function renderCard(card) {
   const source = document.createElement('a');
   source.href = `/records/${card.note_id}`;
   source.textContent = `打开来源记忆 #${card.note_id}${card.title ? ` · ${card.title}` : ''}`;
+  const sourceDetails = document.createElement('details');
+  const sourceHeading = document.createElement('summary');
+  sourceHeading.textContent = '查看来源内容';
+  const sourceContent = document.createElement('pre');
+  sourceContent.className = 'source-content';
+  sourceContent.textContent = card.source_content || card.content || card.excerpt || '暂无来源内容';
+  sourceDetails.append(sourceHeading, sourceContent);
   const question = document.createElement('h2');
   question.textContent = card.question;
   const due = document.createElement('p');
@@ -1572,8 +1583,10 @@ function renderCard(card) {
   const reveal = document.createElement('button');
   reveal.type = 'button';
   reveal.textContent = '翻面查看答案';
+  reveal.disabled = card.status === 'paused';
   reveal.addEventListener('click', () => {
     answer.hidden = false;
+    actions.hidden = false;
     reveal.disabled = true;
     for (const button of actions.querySelectorAll('button')) button.disabled = false;
   });
@@ -1740,6 +1753,168 @@ saveButton.addEventListener('click', async () => {
     saveButton.disabled = false;
   }
 });
+</script>
+</body>
+</html>'''
+
+
+_WEEKLY_DIGEST_PAGE = r'''<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>知识周报 · 个人记忆库</title>
+<style>
+body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
+form, article, .preview { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .7rem; }
+label { font-size: .9rem; }
+input, select { display: block; width: 100%; box-sizing: border-box; padding: .55rem; border: 1px solid #b9c2cc; border-radius: 5px; margin-top: .2rem; font: inherit; }
+button { padding: .6rem .8rem; background: #145fc0; color: white; border: 0; border-radius: 5px; cursor: pointer; align-self: end; }
+.secondary { background: #526171; }
+.actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.muted { color: #65717e; font-size: .9rem; }
+.meta { display: flex; gap: .4rem; flex-wrap: wrap; margin: .5rem 0; }
+.pill { background: #edf2f7; padding: .2rem .5rem; border-radius: 1rem; font-size: .82rem; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+a { color: #145fc0; }
+</style>
+<body>
+<h1>个人知识周报</h1>
+<p><a href="/">返回搜索</a> · <a href="/timeline">时间线</a></p>
+<p class="muted">汇总所选日期内新收藏的网页和笔记，可按类型与标签筛选，并下载 Markdown 周报。</p>
+<form id="digest-filters">
+  <label>开始日期<input name="after" type="date" required></label>
+  <label>结束日期<input name="before" type="date" required></label>
+  <label>记忆类型<select name="type"><option value="all">全部类型</option><option value="bookmark">网页收藏</option><option value="note">笔记</option></select></label>
+  <label>标签<input name="tag" placeholder="例如：阅读（多个标签用逗号分隔）"></label>
+  <button>生成周报</button>
+</form>
+<div class="actions"><button id="download-markdown" class="secondary" type="button" disabled>下载 Markdown</button></div>
+<p id="digest-status" class="muted" aria-live="polite"></p>
+<main id="digest-results"></main>
+<section class="preview" id="markdown-preview" hidden><h2>Markdown 预览</h2><pre></pre></section>
+<script>
+const form = document.querySelector('#digest-filters');
+const status = document.querySelector('#digest-status');
+const results = document.querySelector('#digest-results');
+const markdownPreview = document.querySelector('#markdown-preview pre');
+const downloadButton = document.querySelector('#download-markdown');
+let currentMarkdown = '';
+
+function localDate(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+const today = new Date();
+const weekStart = new Date(today);
+weekStart.setDate(weekStart.getDate() - 6);
+form.elements.after.value = localDate(weekStart);
+form.elements.before.value = localDate(today);
+
+function recordTypeLabel(value) {
+  return ({ bookmark: '网页收藏', note: '笔记', inbox: '收件箱条目' })[value] || value || '记忆';
+}
+
+function renderEntry(entry) {
+  const article = document.createElement('article');
+  const title = document.createElement('h2');
+  title.textContent = entry.title || `记忆 #${entry.id}`;
+  const details = document.createElement('p');
+  details.className = 'muted';
+  details.textContent = `${recordTypeLabel(entry.record_type)} · 收藏于 ${entry.created_at || ''}`;
+  article.append(title, details);
+
+  const sourceUrl = entry.source_url || entry.url;
+  if (sourceUrl) {
+    const source = document.createElement('a');
+    source.href = sourceUrl;
+    source.rel = 'noopener noreferrer';
+    source.target = '_blank';
+    source.textContent = sourceUrl;
+    article.append(source);
+  }
+  const note = entry.record_type === 'bookmark'
+    ? (entry.bookmark_note || '')
+    : (entry.content || '');
+  const noteHeading = document.createElement('h3');
+  noteHeading.textContent = '个人备注';
+  const noteBlock = document.createElement('pre');
+  noteBlock.textContent = note || '（没有个人备注）';
+  article.append(noteHeading, noteBlock);
+
+  const tags = document.createElement('div');
+  tags.className = 'meta';
+  for (const value of entry.tags || []) {
+    const tag = document.createElement('span');
+    tag.className = 'pill';
+    tag.textContent = `#${value}`;
+    tags.append(tag);
+  }
+  article.append(tags);
+  const detailsLink = document.createElement('a');
+  detailsLink.href = `/records/${entry.id}`;
+  detailsLink.textContent = '打开记忆详情';
+  article.append(detailsLink);
+  return article;
+}
+
+async function loadDigest(event) {
+  event?.preventDefault();
+  const parameters = digestParameters();
+  results.replaceChildren();
+  document.querySelector('#markdown-preview').hidden = true;
+  downloadButton.disabled = true;
+  currentMarkdown = '';
+  status.textContent = '正在生成周报…';
+  try {
+    const response = await fetch('/api/weekly-digest?' + parameters);
+    const digest = await response.json();
+    if (!response.ok) throw Error(digest.error || '无法生成周报');
+    const entries = digest.items || digest.entries || digest.memories || [];
+    currentMarkdown = digest.markdown || '';
+    downloadButton.disabled = !currentMarkdown;
+    markdownPreview.textContent = currentMarkdown;
+    document.querySelector('#markdown-preview').hidden = !currentMarkdown;
+    if (!entries.length) {
+      status.textContent = '这个日期范围内没有符合条件的新收藏。';
+      return;
+    }
+    status.textContent = `找到 ${entries.length} 条记忆。`;
+    for (const entry of entries) results.append(renderEntry(entry));
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
+function digestParameters() {
+  const parameters = new URLSearchParams();
+  for (const [key, value] of new FormData(form)) {
+    if (key === 'tag') {
+      for (const tag of String(value).split(',').map(part => part.trim()).filter(Boolean)) parameters.append('tag', tag);
+    } else if (value) parameters.set(key, value);
+  }
+  return parameters;
+}
+
+form.addEventListener('submit', loadDigest);
+downloadButton.addEventListener('click', async () => {
+  if (!currentMarkdown) return;
+  const parameters = digestParameters();
+  const response = await fetch('/api/weekly-digest?' + parameters + '&format=markdown');
+  if (!response.ok) {
+    status.textContent = 'Markdown 下载失败。';
+    return;
+  }
+  const markdown = await response.text();
+  const blobUrl = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = blobUrl;
+  link.download = '个人知识周报.md';
+  link.click();
+  URL.revokeObjectURL(blobUrl);
+  status.textContent = '周报 Markdown 已下载。';
+});
+
+loadDigest();
 </script>
 </body>
 </html>'''
@@ -2631,6 +2806,9 @@ def create_handler(
             if parsed.path == "/timeline":
                 self._send(200, _TIMELINE_PAGE, "text/html; charset=utf-8")
                 return
+            if parsed.path == "/weekly-digest":
+                self._send(200, _WEEKLY_DIGEST_PAGE, "text/html; charset=utf-8")
+                return
             if parsed.path == "/inbox":
                 self._send(200, _INBOX_PAGE, "text/html; charset=utf-8")
                 return
@@ -2818,6 +2996,24 @@ def create_handler(
                     return
                 pack = packs.get(pack_path)
                 self._json(200 if pack is not None else 404, pack or {"error": "Context pack not found"})
+                return
+            if parsed.path == "/api/weekly-digest":
+                values = parse_qs(parsed.query)
+                try:
+                    digest = generate_weekly_digest(
+                        store,
+                        after=values.get("after", [None])[0],
+                        before=values.get("before", [None])[0],
+                        record_type=values.get("type", ["all"])[0],
+                        tags=values.get("tag", []),
+                    )
+                    markdown = render_markdown(digest)
+                    if values.get("format") == ["markdown"]:
+                        self._send(200, markdown, "text/markdown; charset=utf-8")
+                    else:
+                        self._json(200, {**digest, "entries": digest["items"], "markdown": markdown})
+                except (ValueError, TypeError, sqlite3.Error) as error:
+                    self._json(400, {"error": str(error)})
                 return
             if parsed.path in {"/api/search", "/api/timeline"}:
                 values = parse_qs(parsed.query)

@@ -8,6 +8,7 @@
 - 找出内容相近的记忆候选组，并查看原文和来源后逐组选择合并或保留。
 - 在记忆之间建立带说明的关联，从任一条记忆双向浏览相关内容。
 - 导入浏览器书签 HTML，按标题和文件夹找回收藏网页，添加备注并打开原网址。
+- 按日期范围汇总新收藏的网页和笔记，按类型与标签筛选，并导出保留原始链接的 Markdown 周报。
 - 将保存的网页和记忆加入待读清单，按状态整理并记录阅读进度和短评。
 - 浏览时间线、人物页、项目简报和原始记忆详情。
 - 从记忆中选取一段内容，补上问题和答案，创建可回到来源的复习卡。
@@ -155,6 +156,22 @@ memory-hub search "MDN 中文文档" --folder "学习资料/网页开发"
 
 安装项目依赖后，运行 `uv run python scripts/smoke-bookmark-import.py` 可用临时数据库启动真实服务，上传并导入这份示例，检查标题搜索、文件夹筛选、详情备注和原网址链接；脚本随后停止并重启服务，验证备注仍在、再次导入显示新增 0 条和已存在 5 条，搜索结果也没有重复。
 
+## 生成个人知识周报
+
+周报页面可按起止日期汇总这段时间新收藏的网页和笔记，并按记忆类型与标签筛选。列表会显示标题、原始来源链接和个人备注；可以在页面中浏览结果并下载 Markdown，网页收藏的原始链接会保留在导出文件中。日期范围包含首尾两天；默认同时包含网页收藏和笔记，选择多个标签时只显示带有全部所选标签的记忆。
+
+启动 `memory-hub serve` 后，打开导航中的“周报”，选择日期范围、类型和标签即可生成周报。命令行也可直接预览或导出：
+
+```sh
+# 将 2026 年 12 月 1 日至 7 日（含首尾日期）的网页收藏导出为 Markdown
+memory-hub weekly-digest --from 2026-12-01 --to 2026-12-07 --type bookmark --out 本周网页收藏.md
+
+# 同时按多个标签筛选笔记；不指定 --out 时会在终端显示 Markdown
+memory-hub weekly-digest --from 2026-12-01 --to 2026-12-07 --type note --tag 阅读 --tag 工作
+```
+
+`--type` 可指定 `note`（笔记）或 `bookmark`（网页收藏）；省略时包含两种类型。`--tag` 可重复指定多个标签，结果需同时匹配这些标签。`--out` 指定 Markdown 文件路径；省略时 Markdown 会输出到终端。起止日期均为包含边界的 `YYYY-MM-DD` 日期。
+
 ## 待读清单
 
 已保存的记忆和导入的网页书签都可以加入待读清单。书签作为带有原网址的记忆记录保存，加入清单后仍可从详情页打开网页。在记忆详情页可快捷设置“待读”“阅读中”或“已读”，并记录阅读进度和个人短评。浏览器导航中的“待读清单”支持按状态筛选。命令行可按记录编号添加、查询和更新条目：
@@ -244,7 +261,7 @@ memory-hub mcp
 uv sync --dev
 uv run ruff check
 uv run pytest
-python scripts/smoke_review_cards.py
+uv run python scripts/smoke_review_cards.py
 uv run python scripts/smoke-contact-context.py
 uv run python scripts/smoke-reading-queue.py
 ```
