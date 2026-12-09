@@ -1828,9 +1828,11 @@ function renderEntry(entry) {
   const note = entry.record_type === 'bookmark'
     ? (entry.bookmark_note || '')
     : (entry.content || '');
+  const noteHeading = document.createElement('h3');
+  noteHeading.textContent = '个人备注';
   const noteBlock = document.createElement('pre');
   noteBlock.textContent = note || '（没有个人备注）';
-  article.append(noteBlock);
+  article.append(noteHeading, noteBlock);
 
   const tags = document.createElement('div');
   tags.className = 'meta';

@@ -1933,7 +1933,7 @@ def main(argv: list[str] | None = None) -> int:
             return _run_bookmark_apply(args.file, store, args.json_output)
         return 0
     except (OSError, sqlite3.Error, ValueError) as error:
-        prefix = "错误：" if args.command == "import-bookmarks" else "error: "
+        prefix = "错误：" if args.command in {"import-bookmarks", "weekly-digest"} else "error: "
         print(f"{prefix}{error}", file=sys.stderr)
         return 2
 
