@@ -144,6 +144,8 @@ class ReviewCardStore:
 
     @staticmethod
     def _status_where(status: str, day: str) -> tuple[str, tuple[object, ...]]:
+        if status == "upcoming":
+            status = "scheduled"
         if status not in _STATUSES:
             raise ValueError("status must be one of: all, due, scheduled, paused")
         if status == "due":
@@ -185,41 +187,20 @@ class ReviewCardStore:
             cards = self._select(connection, "WHERE review_cards.id = ?", (card_id,), today)
             return cards[0] if cards else None
 
-    def for_note(self, note_id: int) -> list[dict[str, object]]:
-        with self._connection() as connection:
-            return self._select(
-                connection, "WHERE review_cards.note_id = ? ORDER BY review_cards.id", (note_id,)
-            )
-
-    def list(
-        self, status: str | None = None, today: date | None = None
+    def for_note(
+        self,
+        note_id: int,
+        status: str = "all",
+        today: date | None = None,
     ) -> list[dict[str, object]]:
-        """按到期、即将到期、暂停或全部状态列出卡片。"""
-        selected_status = "all" if status is None else status
-        day = _today(today).isoformat()
-        filters = {
-            "all": ("", ()),
-            "due": ("WHERE review_cards.paused = 0 AND review_cards.due_on <= ?", (day,)),
-            "upcoming": ("WHERE review_cards.paused = 0 AND review_cards.due_on > ?", (day,)),
-            "paused": ("WHERE review_cards.paused = 1", ()),
-        }
-        try:
-            where, values = filters[selected_status]
-        except KeyError:
-            raise ValueError("状态必须是 all、due、upcoming 或 paused") from None
-
-        ordering = "ORDER BY review_cards.due_on, review_cards.id"
-        with self._connection() as connection:
-            return self._select(connection, f"{where} {ordering}", values)
-
-    def due(self, today: date | None = None) -> list[dict[str, object]]:
-        day = _today(today).isoformat()
+        day = _today(today)
+        status_where, values = self._status_where(status, day.isoformat())
         with self._connection() as connection:
             return self._select(
                 connection,
                 f"WHERE review_cards.note_id = ? AND {status_where} "
-                "ORDER BY review_cards.due_on, review_cards.id",
-                (note_id, *status_values),
+                "ORDER BY review_cards.id",
+                (note_id, *values),
                 day,
             )
 
