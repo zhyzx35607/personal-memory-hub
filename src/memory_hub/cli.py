@@ -134,6 +134,27 @@ def build_parser() -> argparse.ArgumentParser:
     timeline.add_argument("--out", type=Path, help="将 Markdown 写入此文件")
     _add_common_options(timeline)
 
+    weekly_digest = commands.add_parser(
+        "weekly-digest", help="按日期范围汇总新收藏并导出个人知识周报"
+    )
+    weekly_digest.add_argument(
+        "--from", "--after", dest="after", required=True,
+        help="起始日期（含，YYYY-MM-DD）",
+    )
+    weekly_digest.add_argument(
+        "--to", "--before", dest="before", required=True,
+        help="结束日期（含，YYYY-MM-DD）",
+    )
+    weekly_digest.add_argument(
+        "--type", dest="record_type", choices=("note", "bookmark"),
+        help="按类型筛选：note（笔记）或 bookmark（网页收藏）；默认两种都包含",
+    )
+    weekly_digest.add_argument(
+        "--tag", "-t", action="append", default=[], help="按标签筛选，可重复指定"
+    )
+    weekly_digest.add_argument("--out", type=Path, help="将周报导出到此 Markdown 文件")
+    _add_common_options(weekly_digest)
+
     show = commands.add_parser("show", help="按编号查看记忆")
     show.add_argument("id", help="记忆编号")
     _add_common_options(show)
@@ -1815,6 +1836,29 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "timeline":
             return _run_timeline(args, store, parser)
+        if args.command == "weekly-digest":
+            from memory_hub.weekly_digest import build_digest, render_markdown
+
+            digest = build_digest(
+                store,
+                args.after,
+                args.before,
+                record_type=args.record_type,
+                tags=args.tag,
+            )
+            if args.out:
+                destination = args.out.expanduser()
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_text(render_markdown(digest), encoding="utf-8")
+                if args.json_output:
+                    _print_json(digest)
+                else:
+                    print(f"周报已导出到 {destination}（{digest['count']} 条记忆）")
+            elif args.json_output:
+                _print_json(digest)
+            else:
+                print(render_markdown(digest), end="")
+            return 0
         if args.command == "add":
             result = store.add(
                 args.content,
