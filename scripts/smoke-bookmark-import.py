@@ -153,6 +153,8 @@ def main() -> None:
             matches = search(base, "Python", FOLDER)
             assert len(matches) == 1
             record_id = int(matches[0]["id"])
+            title_matches = search(base, "Python 3 官方文档", FOLDER)
+            assert [int(item["id"]) for item in title_matches] == [record_id]
             record = request_json(base, f"/api/records/{record_id}")
             assert record["source_url"] == "https://docs.python.org/3/"
             saved = request_json(
@@ -163,6 +165,7 @@ def main() -> None:
                 assert response.status == 200
                 detail_page = response.read().decode("utf-8")
             assert "打开原网页" in detail_page
+            assert "open.textContent = '打开原网页';" in detail_page
             assert "open.href = record.source_url;" in detail_page
             assert "open.target = '_blank';" in detail_page
             assert "open.rel = 'noopener noreferrer';" in detail_page
