@@ -87,13 +87,31 @@ memory-hub search "最终正文中的关键词"
 
 ## 创建与复习卡片
 
-在记忆详情页选中一段原文，填写问题和答案即可创建卡片。复习卡保留原文及来源记忆链接，可在详情页编辑、暂停或删除。打开网页导航中的“今日复习”即可查看到期内容，也可以用命令行查看队列：
+启动 `memory-hub serve` 后，在搜索结果或时间线打开一条记忆详情。选中正文中的一段内容，点击“填入所选内容”，再填写帮助自己回忆的问题并创建卡片；也可以直接填写答案。卡片会保留摘录和来源记忆关联。详情页会列出该记忆的卡片，可修改问题和答案、暂停或恢复复习，也可删除卡片。
+
+打开网页导航中的“今日复习”逐张自测：先读问题，想好答案后点击“翻面查看答案”，再选择“记住了”或“再看一次”。复习页可按“全部”“待复习”“已安排”“已暂停”筛选卡片；每张卡片都能打开来源记忆查看完整上下文。选择“记住了”会按间隔安排下次复习，选择“再看一次”会在次日重新复习。命令行可查看今日到期的题目和来源：
 
 ```sh
+memory-hub serve
 memory-hub cards today
 ```
 
-演示用的原创记忆和卡片见 [`examples/review_cards/示例.md`](examples/review_cards/示例.md)。执行 `python scripts/smoke_review_cards.py` 可启动真实应用并检查建卡、翻面、评分、数据库持久化及来源链接。
+演示用的原创记忆和卡片见 [`examples/review_cards/示例.md`](examples/review_cards/示例.md)。安装开发依赖后，执行 `uv run python scripts/smoke_review_cards.py` 可启动真实应用，用 SQLite 检查建卡、揭示答案、评分、重启后的复习记录及来源链接。
+
+也可以在命令行按记忆编号管理卡片。编号可从搜索结果或 `show` 命令取得；省略 `--excerpt` 时会使用来源记忆正文：
+
+```sh
+memory-hub search "发布窗口"
+memory-hub cards add <记忆编号> --question "暂存环境何时发布？" --answer "周二上午 10 点"
+memory-hub cards list --status due
+memory-hub cards show <卡片编号>
+memory-hub cards answer <卡片编号> --remembered  # 或改用 --again
+memory-hub cards edit <卡片编号> --answer "周二上午 11 点"
+memory-hub cards pause <卡片编号> --pause
+memory-hub cards delete <卡片编号>
+```
+
+`cards list` 支持 `all`、`due`、`scheduled` 和 `paused` 状态；`cards answer` 每次选择 `--remembered` 或 `--again` 其中一项。所有卡片命令均支持 `--db PATH` 和 `--json`。
 
 ## 导入自己的 ChatGPT 对话
 
@@ -239,7 +257,7 @@ memory-hub mcp
 uv sync --dev
 uv run ruff check
 uv run pytest
-python scripts/smoke_review_cards.py
+uv run python scripts/smoke_review_cards.py
 uv run python scripts/smoke-contact-context.py
 uv run python scripts/smoke-reading-queue.py
 ```

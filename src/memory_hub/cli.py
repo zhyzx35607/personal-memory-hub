@@ -334,6 +334,42 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cards_today.add_argument("--date", help="查看指定日期到期的卡片（YYYY-MM-DD，默认今天）")
     _add_common_options(cards_today)
+    cards_add = card_commands.add_parser("add", help="从已有记忆创建复习卡")
+    cards_add.add_argument("memory_id", type=int, help="来源记忆编号")
+    cards_add.add_argument("--question", required=True, help="卡片问题")
+    cards_add.add_argument("--answer", required=True, help="卡片答案")
+    cards_add.add_argument("--excerpt", help="来源摘录；省略时使用记忆正文")
+    _add_common_options(cards_add)
+    cards_list = card_commands.add_parser("list", help="按复习状态查看卡片")
+    cards_list.add_argument("--status", choices=("all", "due", "scheduled", "paused"),
+                            default="all", help="筛选状态：全部、待复习、已安排或已暂停")
+    _add_common_options(cards_list)
+    cards_show = card_commands.add_parser("show", help="查看复习卡和来源记忆")
+    cards_show.add_argument("card_id", type=int, help="复习卡编号")
+    _add_common_options(cards_show)
+    cards_answer = card_commands.add_parser("answer", help="记录本次复习结果")
+    cards_answer.add_argument("card_id", type=int, help="复习卡编号")
+    answer_result = cards_answer.add_mutually_exclusive_group(required=True)
+    answer_result.add_argument("--remembered", dest="remembered", action="store_true",
+                               help="记住了，按间隔安排下次复习")
+    answer_result.add_argument("--again", dest="remembered", action="store_false",
+                               help="还要再看一次，明天重新复习")
+    _add_common_options(cards_answer)
+    cards_edit = card_commands.add_parser("edit", help="修改复习卡问题、答案或摘录")
+    cards_edit.add_argument("card_id", type=int, help="复习卡编号")
+    cards_edit.add_argument("--question", help="新的问题")
+    cards_edit.add_argument("--answer", help="新的答案")
+    cards_edit.add_argument("--excerpt", help="新的来源摘录")
+    _add_common_options(cards_edit)
+    cards_delete = card_commands.add_parser("delete", help="删除复习卡")
+    cards_delete.add_argument("card_id", type=int, help="复习卡编号")
+    _add_common_options(cards_delete)
+    cards_pause = card_commands.add_parser("pause", help="暂停或恢复复习卡")
+    cards_pause.add_argument("card_id", type=int, help="复习卡编号")
+    pause_action = cards_pause.add_mutually_exclusive_group(required=True)
+    pause_action.add_argument("--pause", dest="paused", action="store_true", help="暂停此卡")
+    pause_action.add_argument("--resume", dest="paused", action="store_false", help="恢复此卡")
+    _add_common_options(cards_pause)
 
     reading = commands.add_parser(
         "reading", aliases=["reading-queue"], help="管理待读资料和阅读进度"
@@ -1527,6 +1563,112 @@ def _run_review_cards_today(args: argparse.Namespace, db_path: str | Path) -> in
         return 2
 
 
+def _run_review_cards(args: argparse.Namespace, db_path: str | Path) -> int:
+    from memory_hub.review_cards import ReviewCardStore
+
+    if args.cards_command == "today":
+        return _run_review_cards_today(args, db_path)
+
+    cards = ReviewCardStore(db_path)
+    try:
+        action = args.cards_command
+        if action == "add":
+            source_store = MemoryStore(db_path)
+            try:
+                note = source_store.get(args.memory_id)
+            finally:
+                source_store.close()
+            if note is None:
+                print(f"找不到编号为 {args.memory_id} 的记忆。", file=sys.stderr)
+                return 1
+            excerpt = args.excerpt if args.excerpt is not None else note["content"]
+            result = cards.create(args.memory_id, excerpt, args.question, args.answer)
+            if args.json_output:
+                _print_json(result)
+            else:
+                print(f"已创建复习卡 #{result['id']}，来源记忆 #{args.memory_id}。")
+            return 0
+
+        if action == "list":
+            result = cards.list(args.status)
+            if args.json_output:
+                _print_json(result)
+            elif not result:
+                print("没有符合条件的复习卡。")
+            else:
+                labels = {"all": "全部", "due": "待复习", "scheduled": "已安排", "paused": "已暂停"}
+                print(f"{labels[args.status]}复习卡：{len(result)} 张")
+                for card in result:
+                    title = card.get("title") or "无标题"
+                    print(f"\n卡片 #{card['id']} · 来源记忆 #{card['note_id']}《{title}》")
+                    print(f"问题：{card['question']}")
+                    print(f"状态：{labels[card['status']]} · 下次复习：{card['due_on']}")
+            return 0
+
+        if action == "show":
+            result = cards.get(args.card_id)
+            if result is None:
+                print(f"找不到编号为 {args.card_id} 的复习卡。", file=sys.stderr)
+                return 1
+            if args.json_output:
+                _print_json(result)
+            else:
+                title = result.get("title") or "无标题"
+                print(f"复习卡 #{result['id']} · 来源记忆 #{result['note_id']}《{title}》")
+                print(f"问题：{result['question']}\n答案：{result['answer']}")
+                print(f"来源摘录：{result['excerpt']}")
+                print(f"来源正文：{result['source_content']}")
+                print(f"状态：{result['status']} · 下次复习：{result['due_on']} · 已复习 {result['review_count']} 次")
+            return 0
+
+        if action == "answer":
+            result = cards.answer(args.card_id, args.remembered)
+            if args.json_output:
+                _print_json(result)
+            else:
+                outcome = "记住了" if args.remembered else "安排再次复习"
+                print(f"已记录复习卡 #{result['id']}：{outcome}；下次复习日期：{result['due_on']}。")
+            return 0
+
+        if action == "edit":
+            if not any(value is not None for value in (args.question, args.answer, args.excerpt)):
+                print("请至少指定 --question、--answer 或 --excerpt。", file=sys.stderr)
+                return 2
+            result = cards.update(
+                args.card_id, question=args.question, answer=args.answer, excerpt=args.excerpt
+            )
+            if args.json_output:
+                _print_json(result)
+            else:
+                print(f"已更新复习卡 #{result['id']}。")
+            return 0
+
+        if action == "delete":
+            if not cards.delete(args.card_id):
+                print(f"找不到编号为 {args.card_id} 的复习卡。", file=sys.stderr)
+                return 1
+            if args.json_output:
+                _print_json({"deleted": True, "id": args.card_id})
+            else:
+                print(f"已删除复习卡 #{args.card_id}。")
+            return 0
+
+        if action == "pause":
+            result = cards.set_paused(args.card_id, args.paused)
+            if args.json_output:
+                _print_json(result)
+            else:
+                state = "已暂停" if args.paused else "已恢复"
+                print(f"复习卡 #{args.card_id}{state}。")
+            return 0
+        return 2
+    except (OSError, sqlite3.Error, ValueError, LookupError) as error:
+        print(f"错误：{error}", file=sys.stderr)
+        return 2
+    finally:
+        cards.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments and arguments[0] == "people":
@@ -1631,7 +1773,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command in {"project-pack", "project-packs"}:
         return _run_project_pack(args, db_path)
     if args.command == "cards":
-        return _run_review_cards_today(args, db_path)
+        return _run_review_cards(args, db_path)
     if args.command == "mcp":
         try:
             from memory_hub.mcp_server import run_server

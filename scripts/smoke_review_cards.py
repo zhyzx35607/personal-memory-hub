@@ -41,6 +41,15 @@ def json_request(url: str, payload: dict[str, object] | None = None) -> dict[str
     return json.loads(body)
 
 
+def json_list_request(url: str) -> list[dict[str, object]]:
+    status, body = request(url)
+    if status < 200 or status >= 300:
+        raise AssertionError(f"请求失败（HTTP {status}）：{body.decode(errors='replace')}")
+    result = json.loads(body)
+    assert isinstance(result, list)
+    return result
+
+
 def start_app(database: Path, env: dict[str, str]) -> tuple[subprocess.Popen[bytes], str]:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -128,7 +137,7 @@ def main() -> int:
             review_status, review_body = request(base_url + REVIEW_PAGE)
             assert review_status == 200, "今日复习页面不可访问"
             review_page = review_body.decode()
-            for label in ("今日复习", "翻面", "记住了", "再看一次"):
+            for label in ("今日复习", "翻面", "记住了", "再看一次", "status-filter", "查看来源内容"):
                 assert label in review_page, f"今日复习页面缺少控件：{label}"
             assert "/records/${card.note_id}" in review_page, "复习卡页面没有来源记忆链接"
 
@@ -150,6 +159,9 @@ def main() -> int:
             assert due["due_count"] == 1 and due["cards"][0]["id"] == card_id
             assert due["cards"][0]["excerpt"] == "核对文件数量和校验值"
             assert due["cards"][0]["answer"] == "文件数量和校验值。"
+            filtered = json_list_request(base_url + "/api/review-cards?status=due")
+            assert len(filtered) == 1 and filtered[0]["id"] == card_id
+            assert filtered[0]["source_content"] == "每周三下午恢复最近一份备份，并核对文件数量和校验值。"
 
             # 到期队列中的“翻面”在页面端显示答案，评分通过正式 API 保存。
             reviewed = json_request(
@@ -163,6 +175,8 @@ def main() -> int:
             refreshed = json_request(base_url + "/api/review-cards/today")
             assert refreshed["due_count"] == 0
             assert refreshed["next_due_on"] == tomorrow
+            scheduled = json_list_request(base_url + "/api/review-cards?status=scheduled")
+            assert any(card["id"] == card_id and card["status"] == "scheduled" for card in scheduled)
             saved = json_request(f"{base_url}/api/review-cards/{card_id}")
             assert saved["due_on"] == tomorrow and saved["review_count"] == 1
             source_status, _ = request(f"{base_url}/records/{saved['note_id']}")
@@ -186,6 +200,8 @@ def main() -> int:
                 f"{base_url}/api/review-cards/{managed['id']}/pause", {"paused": True}
             )["card"]
             assert paused["paused"] is True
+            paused_cards = json_list_request(base_url + "/api/review-cards?status=paused")
+            assert any(card["id"] == managed["id"] for card in paused_cards)
             assert json_request(base_url + "/api/review-cards/today")["due_count"] == 0
             resumed = json_request(
                 f"{base_url}/api/review-cards/{managed['id']}/pause", {"paused": False}

@@ -11,6 +11,7 @@ from typing import Iterator
 from memory_hub.store import MemoryStore
 
 _INTERVALS = (1, 3, 7, 14, 30)
+_STATUSES = ("all", "due", "scheduled", "paused")
 
 
 def _today(value: date | None) -> date:
@@ -96,7 +97,15 @@ class ReviewCardStore:
             self._memory_store.close()
 
     @staticmethod
-    def _card(row: sqlite3.Row) -> dict[str, object]:
+    def _card(row: sqlite3.Row, today: date) -> dict[str, object]:
+        due_on = row["due_on"]
+        status = (
+            "paused"
+            if row["paused"]
+            else "due"
+            if due_on <= today.isoformat()
+            else "scheduled"
+        )
         return {
             "id": row["id"],
             "note_id": row["note_id"],
@@ -107,22 +116,43 @@ class ReviewCardStore:
             "interval_days": row["interval_days"],
             "review_count": row["review_count"],
             "paused": bool(row["paused"]),
+            "status": status,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
             "title": row["title"],
+            "source_content": row["content"],
             "record_type": row["record_type"],
             "source_url": row["source_url"],
         }
 
     @classmethod
-    def _select(cls, connection: sqlite3.Connection, where: str, values: tuple[object, ...]):
+    def _select(
+        cls,
+        connection: sqlite3.Connection,
+        where: str,
+        values: tuple[object, ...],
+        today: date | None = None,
+    ):
         rows = connection.execute(
-            """SELECT review_cards.*, notes.title, notes.record_type, notes.source_url
+            """SELECT review_cards.*, notes.title, notes.content, notes.record_type, notes.source_url
                FROM review_cards JOIN notes ON notes.id = review_cards.note_id """
             + where,
             values,
         ).fetchall()
-        return [cls._card(row) for row in rows]
+        current_day = _today(today)
+        return [cls._card(row, current_day) for row in rows]
+
+    @staticmethod
+    def _status_where(status: str, day: str) -> tuple[str, tuple[object, ...]]:
+        if status not in _STATUSES:
+            raise ValueError("status must be one of: all, due, scheduled, paused")
+        if status == "due":
+            return "review_cards.paused = 0 AND review_cards.due_on <= ?", (day,)
+        if status == "scheduled":
+            return "review_cards.paused = 0 AND review_cards.due_on > ?", (day,)
+        if status == "paused":
+            return "review_cards.paused = 1", ()
+        return "1 = 1", ()
 
     def create(
         self,
@@ -150,26 +180,46 @@ class ReviewCardStore:
             )
             return self._select(connection, "WHERE review_cards.id = ?", (cursor.lastrowid,))[0]
 
-    def get(self, card_id: int) -> dict[str, object] | None:
+    def get(self, card_id: int, today: date | None = None) -> dict[str, object] | None:
         with self._connection() as connection:
-            cards = self._select(connection, "WHERE review_cards.id = ?", (card_id,))
+            cards = self._select(connection, "WHERE review_cards.id = ?", (card_id,), today)
             return cards[0] if cards else None
 
-    def for_note(self, note_id: int) -> list[dict[str, object]]:
-        with self._connection() as connection:
-            return self._select(
-                connection, "WHERE review_cards.note_id = ? ORDER BY review_cards.id", (note_id,)
-            )
-
-    def due(self, today: date | None = None) -> list[dict[str, object]]:
-        day = _today(today).isoformat()
+    def for_note(
+        self,
+        note_id: int,
+        status: str = "all",
+        today: date | None = None,
+    ) -> list[dict[str, object]]:
+        day = _today(today)
+        status_where, status_values = self._status_where(status, day.isoformat())
         with self._connection() as connection:
             return self._select(
                 connection,
-                "WHERE review_cards.paused = 0 AND review_cards.due_on <= ? "
+                f"WHERE review_cards.note_id = ? AND {status_where} "
                 "ORDER BY review_cards.due_on, review_cards.id",
-                (day,),
+                (note_id, *status_values),
+                day,
             )
+
+    def list(
+        self,
+        status: str = "all",
+        today: date | None = None,
+    ) -> list[dict[str, object]]:
+        """List cards in one review state: all, due, scheduled, or paused."""
+        day = _today(today)
+        status_where, values = self._status_where(status, day.isoformat())
+        with self._connection() as connection:
+            return self._select(
+                connection,
+                f"WHERE {status_where} ORDER BY review_cards.due_on, review_cards.id",
+                values,
+                day,
+            )
+
+    def due(self, today: date | None = None) -> list[dict[str, object]]:
+        return self.list("due", today)
 
     def count_due(self, today: date | None = None) -> int:
         day = _today(today).isoformat()

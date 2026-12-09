@@ -1513,11 +1513,14 @@ _REVIEW_PAGE = r'''<!doctype html>
 <style>
 body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 760px; margin: 2rem auto; padding: 0 1rem; }
 article { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+label { display: block; margin: .7rem 0; }
+select { display: block; width: 100%; box-sizing: border-box; padding: .55rem; border: 1px solid #b9c2cc; border-radius: 5px; margin-top: .2rem; font: inherit; }
 button { padding: .6rem .85rem; background: #145fc0; color: white; border: 0; border-radius: 5px; cursor: pointer; }
 button.secondary { background: #526171; }
 .actions { display: flex; gap: .6rem; flex-wrap: wrap; margin: 1rem 0; }
 .muted { color: #65717e; font-size: .9rem; }
 .answer { border-left: 3px solid #9eb6d0; padding: .5rem .75rem; white-space: pre-wrap; }
+.source-content { border-left: 3px solid #c8d2dc; padding: .5rem .75rem; white-space: pre-wrap; }
 a { color: #145fc0; }
 </style>
 <body>
@@ -1526,11 +1529,16 @@ a { color: #145fc0; }
 <p class="muted">固定间隔：选择“记住了”后，复习间隔依次为 1、3、7、14、30 天，之后每隔 30 天；
 选择“再看一次”会重置进度并安排在次日复习。新卡会在创建当天进入今日队列，
 暂停的卡片不会进入到期队列。</p>
+<label>按复习状态筛选<select id="status-filter">
+  <option value="due">待复习</option><option value="scheduled">已安排</option>
+  <option value="paused">已暂停</option><option value="all">全部卡片</option>
+</select></label>
 <p id="summary" class="muted">正在读取到期卡片…</p>
 <main id="queue"></main>
 <script>
 const summary = document.querySelector('#summary');
 const queue = document.querySelector('#queue');
+const statusFilter = document.querySelector('#status-filter');
 
 async function request(path, options = {}) {
   const response = await fetch(path, options);
@@ -1544,21 +1552,36 @@ function renderCard(card) {
   const source = document.createElement('a');
   source.href = `/records/${card.note_id}`;
   source.textContent = `打开来源记忆 #${card.note_id}${card.title ? ` · ${card.title}` : ''}`;
+  const sourceDetails = document.createElement('details');
+  const sourceHeading = document.createElement('summary');
+  sourceHeading.textContent = '查看来源内容';
+  const sourceContent = document.createElement('pre');
+  sourceContent.className = 'source-content';
+  sourceContent.textContent = card.source_content || card.content || card.excerpt || '暂无来源内容';
+  sourceDetails.append(sourceHeading, sourceContent);
   const question = document.createElement('h2');
   question.textContent = card.question;
+  const state = document.createElement('p');
+  state.className = 'muted';
+  const stateLabels = { due: '待复习', scheduled: '已安排', paused: '已暂停' };
+  const progress = Number(card.review_count || 0);
+  state.textContent = `状态：${stateLabels[card.status] || '待复习'} · 已记住 ${progress} 次 · 下次复习：${card.due_on}`;
   const answer = document.createElement('div');
   answer.className = 'answer';
   answer.hidden = true;
   answer.textContent = card.answer;
+  const actions = document.createElement('div');
+  actions.className = 'actions';
+  actions.hidden = true;
   const reveal = document.createElement('button');
   reveal.type = 'button';
   reveal.textContent = '翻面查看答案';
+  reveal.disabled = card.status === 'paused';
   reveal.addEventListener('click', () => {
     answer.hidden = false;
+    actions.hidden = false;
     reveal.disabled = true;
   });
-  const actions = document.createElement('div');
-  actions.className = 'actions';
   for (const [label, remembered, style] of [['记住了', true, ''], ['再看一次', false, 'secondary']]) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -1571,12 +1594,11 @@ function renderCard(card) {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ remembered }),
         });
-        article.replaceChildren(source, question);
-        const next = document.createElement('p');
-        next.className = 'muted';
-        next.textContent = `${label}。下次出现：${result.card.due_on}`;
-        article.append(next);
-        await loadQueue();
+        const stateLabels = { due: '待复习', scheduled: '已安排', paused: '已暂停' };
+        state.textContent = `${label} · 状态：${stateLabels[result.card.status] || '已安排'} · ` +
+          `已记住 ${result.card.review_count} 次 · 下次复习：${result.card.due_on}`;
+        article.replaceChildren(source, state, question, sourceDetails);
+        if (statusFilter.value !== 'all') await loadQueue();
       } catch (error) {
         summary.textContent = error.message;
         button.disabled = false;
@@ -1584,28 +1606,35 @@ function renderCard(card) {
     });
     actions.append(button);
   }
-  article.append(source, question, reveal, answer, actions);
+  if (card.status === 'paused') {
+    const paused = document.createElement('p');
+    paused.className = 'muted';
+    paused.textContent = '此卡已暂停复习；可在来源记忆详情中恢复。';
+    article.append(source, state, question, paused, sourceDetails);
+  } else {
+    article.append(source, state, question, reveal, answer, sourceDetails, actions);
+  }
   return article;
 }
 
 async function loadQueue() {
   try {
-    const result = await request('/api/review-cards/today');
-    summary.textContent = result.due_count
-      ? `待复习 ${result.due_count} 张卡片${result.next_due_on ? ` · 后续日期：${result.next_due_on}` : ''}`
-      : `今天没有到期卡片${result.next_due_on ? ` · 下次复习：${result.next_due_on}` : ''}`;
+    const status = statusFilter.value;
+    const cards = await request(`/api/review-cards?status=${encodeURIComponent(status)}`);
+    summary.textContent = `${statusFilter.selectedOptions[0].textContent} · 共 ${cards.length} 张卡片`;
     queue.replaceChildren();
-    if (!result.cards.length) {
+    if (!cards.length) {
       const empty = document.createElement('p');
-      empty.textContent = '到期卡片已全部完成。';
+      empty.textContent = status === 'due' ? '今天没有待复习卡片。' : '这个状态下还没有卡片。';
       queue.append(empty);
     }
-    for (const card of result.cards) queue.append(renderCard(card));
+    for (const card of cards) queue.append(renderCard(card));
   } catch (error) {
     summary.textContent = error.message;
   }
 }
 
+statusFilter.addEventListener('change', loadQueue);
 loadQueue();
 </script>
 </body>
@@ -2719,11 +2748,13 @@ def create_handler(
             if parsed.path == "/api/review-cards":
                 values = parse_qs(parsed.query)
                 note_id = values.get("note_id", [None])[0]
-                if note_id is None:
-                    self._json(400, {"error": "note_id is required"})
-                    return
+                status = values.get("status", ["all"])[0]
                 try:
-                    cards = review_cards.for_note(int(note_id))
+                    cards = (
+                        review_cards.for_note(int(note_id), status=status)
+                        if note_id is not None
+                        else review_cards.list(status=status)
+                    )
                     self._json(200, cards)
                 except (ValueError, TypeError) as error:
                     self._json(400, {"error": str(error)})
