@@ -7,11 +7,15 @@ import os
 import sqlite3
 import subprocess
 import sys
+from http.server import HTTPServer
 from pathlib import Path
+from threading import Thread
+from urllib.request import Request, urlopen
 
 from memory_hub.bookmark_import import import_bookmarks, preview_bookmarks
 from memory_hub.cli import build_parser
 from memory_hub.store import MemoryStore
+from memory_hub.web import create_handler
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -64,6 +68,35 @@ def test_preview_marks_invalid_urls_and_import_skips_them(tmp_path: Path) -> Non
     assert len(results) == 1
     assert results[0]["source_url"] == "https://example.com/valid"
     store.close()
+
+
+def test_bookmark_import_api_saves_searchable_tags(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path / "tagged-bookmarks.sqlite3")
+    server = HTTPServer(("127.0.0.1", 0), create_handler(store))
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        request = Request(
+            f"http://127.0.0.1:{server.server_port}/api/bookmarks/import",
+            data=json.dumps({
+                "html": '<DL><p><DT><A HREF="https://example.com/tagged">中文书签</A></DL>',
+                "selected_indices": [0],
+                "tags": ["待读"],
+            }).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urlopen(request) as response:
+            imported = json.load(response)
+
+        assert imported["added"] == 1
+        results = store.search("中文", tags=["待读"])
+        assert len(results) == 1
+        assert results[0]["id"] == imported["items"][0]["id"]
+        assert "待读" in results[0]["tags"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
 
 
 def test_duplicate_preview_matches_import_normalization(tmp_path: Path) -> None:

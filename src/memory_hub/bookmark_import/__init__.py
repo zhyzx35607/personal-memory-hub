@@ -182,11 +182,15 @@ def preview_bookmarks(source: BookmarkSource) -> dict[str, object]:
     }
 
 
-def import_bookmarks(store: MemoryStore, source: BookmarkSource) -> dict[str, object]:
+def import_bookmarks(
+    store: MemoryStore,
+    source: BookmarkSource,
+    tags: Iterable[str] | str | None = None,
+) -> dict[str, object]:
     """Import valid URLs and report how many preview entries were skipped."""
     records = preview_bookmarks(source)["items"]
     valid_records = [item for item in records if item["valid"]]
-    result = store.import_bookmarks(valid_records)  # type: ignore[attr-defined]
+    result = store.import_bookmarks(valid_records, tags=tags)  # type: ignore[attr-defined]
     result["skipped"] = len(records) - len(valid_records)
     return result
 

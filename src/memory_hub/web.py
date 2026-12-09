@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from memory_hub.bookmark_import import import_bookmarks, preview_bookmarks
+from memory_hub.bookmark_urls import bookmark_url_key
 from memory_hub.context_packs import ContextPackStore
 from memory_hub.inbox import InboxStore
 from memory_hub.markdown_bundle import render_bundle
@@ -44,6 +45,9 @@ button { padding: .6rem; background: #145fc0; color: white; border: 0; border-ra
 .muted { color: #65717e; font-size: .9rem; }
 .bundle-choice { display: flex; align-items: start; gap: .45rem; margin: .65rem 0; }
 .bundle-choice input { width: auto; margin: .2rem 0; }
+.bookmark-choice { display: flex; align-items: start; gap: .45rem; margin: .4rem 0; }
+.bookmark-choice input { width: auto; margin: .2rem 0; }
+.bookmark-folder { margin: .35rem 0; }
 .bundle-selected { border-top: 1px solid #dce1e6; padding-top: .7rem; margin-top: .7rem; }
 .bundle-selected label { display: block; font-weight: 600; }
 .bundle-selected textarea { min-height: 3.5rem; }
@@ -67,6 +71,8 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
   <h2 id="bookmark-import-title">导入浏览器书签</h2>
   <p class="muted">选择浏览器导出的书签 HTML，先检查标题和文件夹层级，再确认导入。不会抓取网页正文。</p>
   <label>书签 HTML 文件<input id="bookmark-file" type="file" accept=".html,.htm,text/html"></label>
+  <label>导入后添加标签（可选，用逗号分隔）<input id="bookmark-tags" placeholder="待读, 技术"></label>
+  <label class="bookmark-choice"><input id="bookmark-skip-existing" type="checkbox" checked>跳过已存在的相同链接</label>
   <div class="pack-actions"><button id="bookmark-preview-button" type="button">预览书签</button><button id="bookmark-import-button" type="button" disabled>确认导入</button></div>
   <p id="bookmark-status" class="muted" aria-live="polite"></p>
   <div id="bookmark-preview"></div>
@@ -434,25 +440,68 @@ async function search(event) {
   }
 }
 
+async function showBookmarkResults(rawIds) {
+  const ids = [...new Set(String(rawIds || '').split(',').map(value => Number(value.trim())))]
+    .filter(id => Number.isSafeInteger(id) && id > 0);
+  results.replaceChildren();
+  status.textContent = '正在打开导入结果…';
+  if (!ids.length) {
+    status.textContent = '没有可显示的书签记忆。';
+    return;
+  }
+  try {
+    const records = await Promise.all(ids.map(async id => {
+      const response = await fetch(`/api/records/${id}`);
+      const record = await response.json();
+      if (!response.ok) throw Error(record.error || '无法打开书签记忆');
+      record.source_action ||= { label: '打开来源记录', href: `/records/${id}` };
+      return record;
+    }));
+    const section = document.createElement('section');
+    const heading = document.createElement('h2');
+    heading.textContent = '本次导入的书签';
+    section.append(heading);
+    for (const record of records) section.append(card(record, []));
+    results.append(section);
+    status.textContent = `显示 ${records.length} 条书签记忆。`;
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
 form.addEventListener('submit', search);
 const initial = new URLSearchParams(location.search);
 for (const [key, value] of initial) {
   const field = form.elements.namedItem(key);
   if (field) field.value = value;
 }
-if (location.pathname === '/' && initial.toString()) search();
+if (location.pathname === '/' && initial.has('bookmark_ids')) showBookmarkResults(initial.get('bookmark_ids'));
+else if (location.pathname === '/' && initial.toString()) search();
 
 const bookmarkFile = document.querySelector('#bookmark-file');
 const bookmarkPreviewButton = document.querySelector('#bookmark-preview-button');
 const bookmarkImportButton = document.querySelector('#bookmark-import-button');
 const bookmarkStatus = document.querySelector('#bookmark-status');
 const bookmarkPreview = document.querySelector('#bookmark-preview');
+const bookmarkTags = document.querySelector('#bookmark-tags');
 let pendingBookmarkHtml = '';
 let bookmarkSelection = 0;
+let bookmarkPreviewValue = null;
+let selectedBookmarkIndices = new Set();
+const bookmarkSkipExisting = document.querySelector('#bookmark-skip-existing');
+
+function updateBookmarkImportButton() {
+  const hasSelectedValidItem = bookmarkPreviewValue?.items.some((item, index) =>
+    item.valid && selectedBookmarkIndices.has(index)
+  );
+  bookmarkImportButton.disabled = !pendingBookmarkHtml || !hasSelectedValidItem;
+}
 
 bookmarkFile.addEventListener('change', () => {
   bookmarkSelection += 1;
   pendingBookmarkHtml = '';
+  bookmarkPreviewValue = null;
+  selectedBookmarkIndices = new Set();
   bookmarkImportButton.disabled = true;
   bookmarkPreview.replaceChildren();
   bookmarkStatus.textContent = bookmarkFile.files[0] ? '文件已更换，请重新预览。' : '';
@@ -460,49 +509,96 @@ bookmarkFile.addEventListener('change', () => {
 
 function renderBookmarkPreview(value) {
   bookmarkPreview.replaceChildren();
-  const folderTree = new Map();
+  bookmarkPreviewValue = value;
+  const folderTree = { name: '', path: '', children: new Map(), indices: [], directIndices: [] };
   const folderPaths = new Set();
-  for (const bookmark of value.items) {
+  for (const [index, bookmark] of value.items.entries()) {
     let branch = folderTree;
     const path = [];
+    branch.indices.push(index);
     for (const folder of bookmark.folders) {
       path.push(folder);
-      folderPaths.add(path.join('/'));
-      if (!branch.has(folder)) branch.set(folder, new Map());
-      branch = branch.get(folder);
+      const folderPath = path.join('/');
+      folderPaths.add(folderPath);
+      if (!branch.children.has(folder)) {
+        const child = { name: folder, path: folderPath, children: new Map(), indices: [], directIndices: [] };
+        branch.children.set(folder, child);
+      }
+      branch = branch.children.get(folder);
+      branch.indices.push(index);
     }
+    branch.directIndices.push(index);
   }
   const summary = document.createElement('p');
-  summary.textContent = `共 ${value.count} 条书签，其中 ${value.valid_count} 条有效、${value.invalid_url_count} 条网址无效（导入时跳过）；涉及 ${folderPaths.size} 个文件夹；包含 ${value.unique_url_count} 个不同网址，重复网址 ${value.duplicate_url_group_count} 组，多出 ${value.duplicate_bookmark_count} 条重复收藏。`;
+  const existingCount = value.items.filter(item => item.existing).length;
+  summary.textContent = `共 ${value.count} 条书签，其中 ${value.valid_count} 条有效、${value.invalid_url_count} 条网址无效；涉及 ${folderPaths.size} 个文件夹；已存在 ${existingCount} 个相同链接。`;
   bookmarkPreview.append(summary);
   const folderHeading = document.createElement('h3');
-  folderHeading.textContent = '文件夹层级';
-  function folderList(branch) {
+  folderHeading.textContent = '选择文件夹和书签';
+  function renderFolder(branch, isRoot = false) {
     const list = document.createElement('ul');
-    for (const [name, children] of branch) {
+    for (const [index, bookmark] of branch.directIndices.map(index => [index, value.items[index]])) {
       const item = document.createElement('li');
-      item.textContent = name;
-      if (children.size) item.append(folderList(children));
+      const choice = document.createElement('label');
+      choice.className = 'bookmark-choice';
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.dataset.bookmarkIndex = String(index);
+      checkbox.checked = selectedBookmarkIndices.has(index);
+      checkbox.disabled = !bookmark.valid;
+      checkbox.addEventListener('change', () => {
+        if (checkbox.checked) selectedBookmarkIndices.add(index);
+        else selectedBookmarkIndices.delete(index);
+        renderBookmarkPreview(value);
+        updateBookmarkImportButton();
+      });
+      const description = document.createElement('span');
+      description.textContent = `${bookmark.title || bookmark.url} — ${bookmark.folder_path || '未分类'} — ${bookmark.url}${bookmark.valid ? '' : '（无效网址）'}${bookmark.existing ? '（已存在）' : ''}`;
+      choice.append(checkbox, description);
+      item.append(choice);
+      list.append(item);
+    }
+    for (const child of branch.children.values()) {
+      const item = document.createElement('li');
+      const choice = document.createElement('label');
+      choice.className = 'bookmark-choice bookmark-folder';
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.dataset.folderPath = child.path;
+      const validIndices = child.indices.filter(index => value.items[index].valid);
+      const selectedCount = validIndices.filter(index => selectedBookmarkIndices.has(index)).length;
+      checkbox.checked = validIndices.length > 0 && selectedCount === validIndices.length;
+      checkbox.indeterminate = selectedCount > 0 && selectedCount < validIndices.length;
+      checkbox.disabled = validIndices.length === 0;
+      checkbox.addEventListener('change', () => {
+        for (const index of validIndices) {
+          if (checkbox.checked) selectedBookmarkIndices.add(index);
+          else selectedBookmarkIndices.delete(index);
+        }
+        renderBookmarkPreview(value);
+        updateBookmarkImportButton();
+      });
+      const name = document.createElement('span');
+      name.textContent = child.name;
+      choice.append(checkbox, name);
+      item.append(choice);
+      if (child.children.size || child.directIndices.length) item.append(renderFolder(child));
+      list.append(item);
+    }
+    if (isRoot && !branch.directIndices.length && !branch.children.size) {
+      const item = document.createElement('li');
+      item.textContent = '没有书签条目。';
       list.append(item);
     }
     return list;
   }
-  bookmarkPreview.append(folderHeading, folderList(folderTree));
-  const itemHeading = document.createElement('h3');
-  itemHeading.textContent = '书签条目';
-  const itemList = document.createElement('ul');
-  for (const bookmark of value.items) {
-    const item = document.createElement('li');
-    item.textContent = `${bookmark.title} — ${bookmark.folder_path || '未分类'} — ${bookmark.url}${bookmark.valid ? '' : '（无效网址，将跳过）'}`;
-    itemList.append(item);
-  }
-  bookmarkPreview.append(itemHeading, itemList);
+  bookmarkPreview.append(folderHeading, renderFolder(folderTree, true));
 }
 
-async function bookmarkRequest(path, html) {
+async function bookmarkRequest(path, payload) {
   const response = await fetch(path, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ html }),
+    body: JSON.stringify(payload),
   });
   const value = await response.json();
   if (!response.ok) throw Error(value.error || '书签导入失败');
@@ -519,11 +615,12 @@ bookmarkPreviewButton.addEventListener('click', async () => {
   try {
     const html = await file.text();
     if (selection !== bookmarkSelection) return;
-    const preview = await bookmarkRequest('/api/bookmarks/preview', html);
+    const preview = await bookmarkRequest('/api/bookmarks/preview', { html });
     if (selection !== bookmarkSelection) return;
     pendingBookmarkHtml = html;
+    selectedBookmarkIndices = new Set(preview.items.flatMap((item, index) => item.valid ? [index] : []));
     renderBookmarkPreview(preview);
-    bookmarkImportButton.disabled = !preview.valid_count;
+    updateBookmarkImportButton();
     bookmarkStatus.textContent = preview.valid_count
       ? '请核对标题与文件夹层级，再确认导入。无效网址会跳过。'
       : '没有可导入的 HTTP 或 HTTPS 书签，请确认这是浏览器导出的 Netscape 书签 HTML 文件。';
@@ -539,10 +636,20 @@ bookmarkImportButton.addEventListener('click', async () => {
   bookmarkImportButton.disabled = true;
   bookmarkStatus.textContent = '正在导入书签…';
   try {
-    const result = await bookmarkRequest('/api/bookmarks/import', html);
+    const selectedIndices = [...selectedBookmarkIndices];
+    const result = await bookmarkRequest('/api/bookmarks/import', {
+      html,
+      selected_indices: selectedIndices,
+      skip_existing: bookmarkSkipExisting.checked,
+      tags: bookmarkTags.value.split(',').map(value => value.trim()).filter(Boolean),
+    });
     if (selection === bookmarkSelection) {
       pendingBookmarkHtml = '';
       bookmarkStatus.textContent = `导入完成：新增 ${result.added} 条，已存在 ${result.existing} 条，跳过无效网址 ${result.skipped || 0} 条。`;
+      if (result.ids?.length) {
+        const destination = '/?' + new URLSearchParams({ bookmark_ids: result.ids.join(',') });
+        window.location.assign(destination);
+      }
     }
   } catch (error) {
     if (selection === bookmarkSelection) {
@@ -1222,7 +1329,7 @@ const sectionFields = {
   constraints: document.querySelector('#pack-constraints'),
   open_questions: document.querySelector('#pack-open-questions'),
 };
-let selectedMemories = [];
+let selectedPackMemories = [];
 let foundMemories = [];
 let activePackId = null;
 
@@ -1250,7 +1357,7 @@ function memoryLinks(record) {
 
 function renderPackMemories() {
   packSelected.replaceChildren();
-  selectedMemories.forEach((memory, index) => {
+  selectedPackMemories.forEach((memory, index) => {
     const row = document.createElement('div');
     row.className = 'pack-memory';
     const label = document.createElement('label');
@@ -1261,7 +1368,7 @@ function renderPackMemories() {
       links.append(link);
     }
     const move = (offset) => {
-      [selectedMemories[index], selectedMemories[index + offset]] = [selectedMemories[index + offset], selectedMemories[index]];
+      [selectedPackMemories[index], selectedPackMemories[index + offset]] = [selectedPackMemories[index + offset], selectedPackMemories[index]];
       renderPackMemories(); renderPackSearchResults();
     };
     const up = document.createElement('button');
@@ -1269,11 +1376,11 @@ function renderPackMemories() {
     up.disabled = index === 0; up.addEventListener('click', () => move(-1));
     const down = document.createElement('button');
     down.type = 'button'; down.className = 'secondary'; down.textContent = '↓'; down.title = '下移';
-    down.disabled = index === selectedMemories.length - 1; down.addEventListener('click', () => move(1));
+    down.disabled = index === selectedPackMemories.length - 1; down.addEventListener('click', () => move(1));
     const remove = document.createElement('button');
     remove.type = 'button'; remove.className = 'secondary'; remove.textContent = '移除';
     remove.addEventListener('click', () => {
-      selectedMemories.splice(index, 1); renderPackMemories(); renderPackSearchResults();
+      selectedPackMemories.splice(index, 1); renderPackMemories(); renderPackSearchResults();
     });
     row.append(label, links, up, down, remove);
     packSelected.append(row);
@@ -1287,12 +1394,12 @@ function renderPackSearchResults() {
     row.className = 'pack-memory';
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
-    checkbox.checked = selectedMemories.some(memory => Number(memory.id) === Number(record.id));
+    checkbox.checked = selectedPackMemories.some(memory => Number(memory.id) === Number(record.id));
     checkbox.setAttribute('aria-label', `添加记忆 ${record.title || record.id}`);
     checkbox.addEventListener('change', () => {
-      const index = selectedMemories.findIndex(memory => Number(memory.id) === Number(record.id));
-      if (checkbox.checked && index < 0) selectedMemories.push(record);
-      if (!checkbox.checked && index >= 0) selectedMemories.splice(index, 1);
+      const index = selectedPackMemories.findIndex(memory => Number(memory.id) === Number(record.id));
+      if (checkbox.checked && index < 0) selectedPackMemories.push(record);
+      if (!checkbox.checked && index >= 0) selectedPackMemories.splice(index, 1);
       renderPackMemories(); renderPackSearchResults();
     });
     const label = document.createElement('label');
@@ -1318,8 +1425,8 @@ async function searchPackMemories() {
 function currentDraft() {
   return {
     name: packName.value.trim(),
-    memory_ids: selectedMemories.map(memory => memory.id),
-    memories: selectedMemories,
+    memory_ids: selectedPackMemories.map(memory => memory.id),
+    memories: selectedPackMemories,
     sections: Object.fromEntries(Object.entries(sectionFields).map(([key, field]) => [key, field.value])),
     word_target: Number(packTarget.value) || 500,
   };
@@ -1331,7 +1438,7 @@ function fillPack(pack) {
   packTarget.value = pack.word_target || 500;
   for (const [key, field] of Object.entries(sectionFields)) field.value = (pack.sections && pack.sections[key]) || '';
   const memoriesById = new Map((pack.memories || []).map(memory => [Number(memory.id), memory]));
-  selectedMemories = (pack.memory_ids || []).map(id => memoriesById.get(Number(id))).filter(Boolean);
+  selectedPackMemories = (pack.memory_ids || []).map(id => memoriesById.get(Number(id))).filter(Boolean);
   renderPackMemories(); renderPackSearchResults();
   packMarkdown.textContent = pack.markdown || '';
   packStatus.textContent = `已打开“${pack.name}”。`;
@@ -1356,7 +1463,7 @@ document.querySelector('#pack-open').addEventListener('click', async () => {
   catch (error) { packStatus.textContent = error.message; }
 });
 document.querySelector('#pack-new').addEventListener('click', () => {
-  activePackId = null; selectedMemories = []; packSaved.value = ''; packName.value = '';
+  activePackId = null; selectedPackMemories = []; packSaved.value = ''; packName.value = '';
   packTarget.value = 500; packMarkdown.textContent = '';
   for (const field of Object.values(sectionFields)) field.value = '';
   renderPackMemories(); renderPackSearchResults();
@@ -3340,9 +3447,86 @@ def create_handler(
                     if not isinstance(html, str):
                         raise ValueError("书签 HTML 必须是文本")
                     if parsed.path.endswith("/preview"):
-                        self._json(200, preview_bookmarks(html))
+                        preview = preview_bookmarks(html)
+                        existing_by_url: dict[str, int] = {}
+                        with store._connection() as connection:
+                            rows = connection.execute(
+                                "SELECT id, source_url FROM notes WHERE record_type = 'bookmark'"
+                            ).fetchall()
+                        for row in rows:
+                            if not row["source_url"]:
+                                continue
+                            try:
+                                existing_by_url[bookmark_url_key(str(row["source_url"]))] = int(row["id"])
+                            except ValueError:
+                                continue
+                        for item in preview["items"]:
+                            try:
+                                existing_id = existing_by_url.get(bookmark_url_key(str(item["url"])))
+                            except ValueError:
+                                existing_id = None
+                            item["existing"] = existing_id is not None
+                            item["existing_id"] = existing_id
+                        self._json(200, preview)
                     else:
-                        self._json(200, import_bookmarks(store, html))
+                        preview = preview_bookmarks(html)
+                        items = preview["items"]
+                        selected_indices = payload.get("selected_indices")
+                        if selected_indices is None:
+                            selected_indices = list(range(len(items)))
+                        if not isinstance(selected_indices, list) or not all(
+                            isinstance(index, int) and not isinstance(index, bool)
+                            for index in selected_indices
+                        ):
+                            raise ValueError("selected_indices 必须是整数列表")
+                        if len(set(selected_indices)) != len(selected_indices):
+                            raise ValueError("selected_indices 不能重复")
+                        if any(index < 0 or index >= len(items) for index in selected_indices):
+                            raise ValueError("selected_indices 超出书签条目范围")
+                        skip_existing = payload.get("skip_existing", False)
+                        if not isinstance(skip_existing, bool):
+                            raise ValueError("skip_existing 必须是布尔值")
+                        tags = payload.get("tags", [])
+                        if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+                            raise ValueError("标签必须是字符串列表")
+
+                        existing_by_url: dict[str, int] = {}
+                        with store._connection() as connection:
+                            rows = connection.execute(
+                                "SELECT id, source_url FROM notes WHERE record_type = 'bookmark'"
+                            ).fetchall()
+                        for row in rows:
+                            if not row["source_url"]:
+                                continue
+                            try:
+                                existing_by_url[bookmark_url_key(str(row["source_url"]))] = int(row["id"])
+                            except ValueError:
+                                continue
+
+                        selected = [items[index] for index in selected_indices]
+                        valid_records = []
+                        skipped = 0
+                        skipped_existing = 0
+                        result_ids = []
+                        for item in selected:
+                            if not item["valid"]:
+                                skipped += 1
+                                continue
+                            existing_id = existing_by_url.get(bookmark_url_key(str(item["url"])))
+                            if skip_existing and existing_id is not None:
+                                skipped_existing += 1
+                                result_ids.append(existing_id)
+                            else:
+                                valid_records.append(item)
+
+                        result = import_bookmarks(store, valid_records, tags=tags)
+                        for item in result["items"]:
+                            result_ids.append(int(item["id"]))
+                        result["existing"] = int(result["existing"]) + skipped_existing
+                        result["skipped"] = skipped
+                        result["skipped_existing"] = skipped_existing
+                        result["ids"] = list(dict.fromkeys(result_ids))
+                        self._json(200, result)
                 except (ValueError, TypeError, OSError, sqlite3.Error, json.JSONDecodeError) as error:
                     self._json(400, {"error": str(error) or "无效的书签导入请求"})
                 return

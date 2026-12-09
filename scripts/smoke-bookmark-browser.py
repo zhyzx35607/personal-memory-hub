@@ -1,8 +1,9 @@
-"""Run the bookmark import flow in a real Chromium browser using optional Playwright."""
+"""使用真实 Chromium 验证书签导入网页流程。"""
 
 from __future__ import annotations
 
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -24,9 +25,10 @@ except ImportError as error:
 ROOT = Path(__file__).resolve().parents[1]
 BOOKMARKS = ROOT / "examples" / "bookmark_import" / "bookmarks.html"
 FOLDER = "学习资料/网页开发"
-QUERY = "Python"
-NOTE = "浏览器真实交互冒烟备注：复习后继续看官方教程。"
-SOURCE_URL = "https://docs.python.org/3/"
+FIRST_TITLE = "MDN 中文文档"
+SECOND_TITLE = "Python 文档（从网页开发目录再次收藏）"
+FIRST_URL = "https://developer.mozilla.org/zh-CN/"
+SECOND_URL = "https://docs.python.org/3/"
 
 
 @contextmanager
@@ -82,105 +84,112 @@ def start_app(database: Path):
             process.communicate()
 
 
-def import_file(page, file: Path = BOOKMARKS) -> None:
-    page.locator("#bookmark-file").set_input_files(str(file))
+def preview_and_select_folder(page, *, leave_duplicate: bool) -> None:
+    page.locator("#bookmark-file").set_input_files(str(BOOKMARKS))
     page.get_by_role("button", name="预览书签").click()
     preview = page.locator("#bookmark-preview")
-    preview.get_by_text("文件夹层级", exact=True).wait_for()
-    preview_text = preview.inner_text()
-    assert "学习资料" in preview_text and FOLDER in preview_text
-    assert "共 5 条书签" in preview_text and "重复网址 1 组" in preview_text
-    page.get_by_role("button", name="确认导入").click()
+    preview.get_by_text("选择文件夹和书签", exact=True).wait_for()
+    assert preview.locator("input[data-bookmark-index]").count() == 5
+    assert preview.locator('input[data-folder-path="学习资料"]').is_checked()
+
+    preview.locator('input[data-folder-path="学习资料"]').uncheck()
+    preview.locator('input[data-folder-path="生活与灵感"]').uncheck()
+    preview.locator(f'input[data-folder-path="{FOLDER}"]').check()
+    if not leave_duplicate:
+        preview.locator('input[data-bookmark-index="2"]').uncheck()
+
+    selected = preview.locator("input[data-bookmark-index]:checked").evaluate_all(
+        "items => items.map(item => Number(item.dataset.bookmarkIndex)).sort((a, b) => a - b)"
+    )
+    expected = [1, 2] if leave_duplicate else [1]
+    assert selected == expected, f"所选书签不正确：{selected}"
+    assert FOLDER in preview.inner_text()
 
 
-def import_mixed_validity_file(page, base: str, file: Path) -> None:
-    page.goto(base)
-    page.locator("#bookmark-file").set_input_files(str(file))
-    page.get_by_role("button", name="预览书签").click()
-    preview = page.locator("#bookmark-preview")
-    preview.get_by_text("共 3 条书签，其中 1 条有效、2 条网址无效", exact=False).wait_for()
-    assert preview.get_by_text("无效网址，将跳过", exact=False).count() == 2
-    page.get_by_role("button", name="确认导入").click()
-    page.get_by_text(
-        "导入完成：新增 1 条，已存在 0 条，跳过无效网址 2 条。", exact=True
-    ).wait_for()
+def import_selected_bookmarks(page) -> dict[str, object]:
+    with page.expect_response(
+        lambda response: response.url.endswith("/api/bookmarks/import")
+        and response.request.method == "POST"
+    ) as response_event:
+        page.get_by_role("button", name="确认导入").click()
+    result = response_event.value.json()
+    page.wait_for_url(re.compile(r"/\?bookmark_ids=[0-9,]+$"))
+    page.get_by_role("heading", name="本次导入的书签").wait_for()
+    return result
 
 
-def search_bookmark(page) -> None:
-    page.locator('input[name="q"]').fill(QUERY)
+def search_and_open_source(page, query: str, title: str, source_url: str) -> None:
+    page.locator('input[name="q"]').fill(query)
     page.locator('input[name="folder"]').fill(FOLDER)
     page.get_by_role("button", name="搜索时间线").click()
-    page.get_by_role("heading", name="Python 3 官方文档").wait_for()
+    page.get_by_role("heading", name=title).wait_for()
     assert page.locator("#results article.card").count() == 1
+    page.get_by_role("link", name="打开来源记录").click()
+    page.get_by_role("heading", name=title).wait_for()
+    original_link = page.get_by_role("link", name="打开原网页")
+    assert original_link.get_attribute("href") == source_url
+    with page.expect_popup() as popup_event:
+        original_link.click()
+    popup = popup_event.value
+    popup.wait_for_url(source_url)
+    popup.wait_for_load_state("domcontentloaded")
+    assert popup.url == source_url
+    assert popup.title() == "本地拦截的原始网页"
+    popup.close()
 
 
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="bookmark-browser-smoke-", dir=ROOT) as temp_dir:
         database = Path(temp_dir) / "bookmarks.db"
-        mixed_file = Path(temp_dir) / "mixed-validity-bookmarks.html"
-        mixed_file.write_text(
-            """<!DOCTYPE NETSCAPE-Bookmark-file-1>
-<DL><p>
-  <DT><A HREF="https://example.com/mixed-valid">混合文件中的有效网页</A>
-  <DT><A HREF="javascript:alert(1)">混合文件中的脚本网址</A>
-  <DT><A HREF="http://example.com:bad/page">混合文件中的错误端口</A>
-</DL><p>
-""",
-            encoding="utf-8",
-        )
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True)
             context = browser.new_context()
-            # Fulfill the destination locally so the click navigates to the right URL without
-            # relying on the external site being available during the smoke run.
             context.route(
-                "https://docs.python.org/**",
+                "https://**/*",
                 lambda route: route.fulfill(
                     status=200,
                     content_type="text/html",
-                    body="<!doctype html><title>已拦截原网址</title>",
+                    body="<!doctype html><title>本地拦截的原始网页</title>",
                 ),
             )
             page = context.new_page()
-            with start_app(database) as base:
-                page.goto(base)
-                import_file(page)
-                page.get_by_text("导入完成：新增 3 条，已存在 2 条", exact=False).wait_for()
-                search_bookmark(page)
-                page.get_by_role("link", name="打开来源记录").click()
-                page.get_by_role("heading", name="Python 3 官方文档").wait_for()
-                page.locator('textarea[name="note"]').fill(NOTE)
-                page.get_by_role("button", name="保存备注").click()
-                page.get_by_text("书签备注已保存。", exact=True).wait_for()
-                original_link = page.get_by_role("link", name="打开原网页")
-                assert original_link.get_attribute("href") == SOURCE_URL
-                with page.expect_popup() as popup_event:
-                    original_link.click()
-                popup = popup_event.value
-                popup.wait_for_url(SOURCE_URL)
-                popup.wait_for_load_state("domcontentloaded")
-                assert popup.url == SOURCE_URL
-                assert popup.title() == "已拦截原网址"
-                popup.close()
-                import_mixed_validity_file(page, base, mixed_file)
-                page.locator('input[name="q"]').fill("混合文件中的有效网页")
-                page.locator('input[name="folder"]').fill("")
-                page.get_by_role("button", name="搜索时间线").click()
-                page.get_by_role("heading", name="混合文件中的有效网页").wait_for()
-                assert page.locator("#results article.card").count() == 1
-                print("1. Chromium 完成书签文件选择、预览、导入、搜索、备注保存和原网址打开；无效项被跳过、有效项写入。")
 
             with start_app(database) as base:
                 page.goto(base)
-                import_file(page)
-                page.get_by_text("导入完成：新增 0 条，已存在 5 条", exact=False).wait_for()
-                search_bookmark(page)
-                page.get_by_role("link", name="打开来源记录").click()
-                page.get_by_role("heading", name="Python 3 官方文档").wait_for()
-                assert page.locator('textarea[name="note"]').input_value() == NOTE
-                assert page.get_by_role("link", name="打开原网页").get_attribute("href") == SOURCE_URL
-                assert page.locator("#results article.card").count() == 0
-                print("2. 重启后页面重导为新增 0、已存在 5；备注保留，重复搜索没有膨胀。")
+                preview_and_select_folder(page, leave_duplicate=False)
+                first_import = import_selected_bookmarks(page)
+                assert (first_import["added"], first_import["existing"]) == (1, 0)
+                assert len(first_import["ids"]) == 1
+                assert page.locator("#results article.card").count() == 1
+                search_and_open_source(page, "MDN", FIRST_TITLE, FIRST_URL)
+                print("1. Chromium 只导入网页开发文件夹中的所选书签，并从搜索结果打开原网址。")
+
+            with start_app(database) as base:
+                page.goto(base)
+                preview_and_select_folder(page, leave_duplicate=True)
+                preview = page.locator("#bookmark-preview")
+                existing_item = preview.locator('input[data-bookmark-index="1"]').locator("xpath=..")
+                new_item = preview.locator('input[data-bookmark-index="2"]').locator("xpath=..")
+                assert "已存在" in existing_item.inner_text()
+                assert "已存在" not in new_item.inner_text()
+                assert page.locator("#bookmark-skip-existing").is_checked()
+                second_import = import_selected_bookmarks(page)
+                assert (second_import["added"], second_import["existing"]) == (1, 1)
+                assert second_import["skipped_existing"] == 1
+                assert len(second_import["ids"]) == 2
+                assert page.locator("#results article.card").count() == 2
+                search_and_open_source(page, "Python", SECOND_TITLE, SECOND_URL)
+                print("2. 服务重启后识别已有链接，跳过 1 条并新增 1 条，搜索结果可打开新书签原网址。")
+
+            with start_app(database) as base:
+                page.goto(base)
+                page.locator('input[name="q"]').fill("Python")
+                page.locator('input[name="folder"]').fill(FOLDER)
+                page.get_by_role("button", name="搜索时间线").click()
+                page.get_by_role("heading", name=SECOND_TITLE).wait_for()
+                assert page.locator("#results article.card").count() == 1
+                print("3. 再次重启后新书签仍可通过现有搜索找到。")
+
             browser.close()
 
 

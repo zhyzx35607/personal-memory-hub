@@ -561,9 +561,14 @@ class MemoryStore:
     def _bookmark_url_key(url: str) -> str:
         return bookmark_url_key(url)
 
-    def import_bookmarks(self, records: Iterable[dict[str, object]]) -> dict[str, object]:
+    def import_bookmarks(
+        self,
+        records: Iterable[dict[str, object]],
+        tags: Iterable[str] | str | None = None,
+    ) -> dict[str, object]:
         """Import bookmark entries once per URL, preserving existing records and notes."""
         entries = list(records)
+        bookmark_tags = _clean_tags(tags)
         added = 0
         existing = 0
         results: list[dict[str, object]] = []
@@ -630,6 +635,17 @@ class MemoryStore:
                             note_id,
                         ),
                     )
+                    if bookmark_tags:
+                        existing_tags = [
+                            str(tag_row["name"])
+                            for tag_row in connection.execute(
+                                "SELECT tags.name FROM tags "
+                                "JOIN note_tags ON note_tags.tag_id = tags.id "
+                                "WHERE note_tags.note_id = ?",
+                                (note_id,),
+                            )
+                        ]
+                        self._save_tags(connection, note_id, [*existing_tags, *bookmark_tags])
                     existing += 1
                     results.append({
                         "id": note_id, "title": title, "url": url,
@@ -660,6 +676,8 @@ class MemoryStore:
                         "INSERT INTO bookmark_folders(note_id, folder_path) VALUES (?, ?)",
                         (note_id, folder_path),
                     )
+                if bookmark_tags:
+                    self._save_tags(connection, note_id, bookmark_tags)
                 added += 1
                 results.append({
                     "id": note_id, "title": title, "url": url,

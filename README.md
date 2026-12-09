@@ -163,6 +163,15 @@ memory-hub import-chatgpt examples/conversation_import/conversations.json --appl
 
 可直接导入浏览器导出的 Netscape 书签 HTML 文件。先预览标题、网址和文件夹层级，确认后再保存：
 
+### 导出书签 HTML
+
+- Chrome：打开“书签管理器”，点击右上角菜单并选择“导出书签”。
+- Microsoft Edge：打开“收藏夹”，点击右上角菜单并选择“导出收藏夹”。
+- Firefox：打开“管理书签”，选择“导入和备份”中的“导出书签到 HTML”。
+- Safari（macOS）：在菜单栏选择“文件”→“导出书签”。
+
+导出后，在个人记忆库页面打开“导入书签”，上传保存的 HTML 文件。预览文件夹树后，可以选择要导入的文件夹和条目；已有相同链接会标记出来，可在确认时选择跳过。导入完成后，页面会显示本次新增的记忆，打开结果即可继续搜索或访问原始链接。
+
 ```sh
 memory-hub import-bookmarks preview ./bookmarks.html
 memory-hub import-bookmarks apply ./bookmarks.html

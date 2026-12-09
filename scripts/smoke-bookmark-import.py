@@ -146,14 +146,9 @@ def main() -> None:
             assert 'id="bookmark-import"' in page
             assert 'id="bookmark-file" type="file"' in page
             assert "预览书签" in page and "确认导入" in page
-            assert "bookmarkFile.addEventListener('change'" in page
-            assert "bookmarkPreviewButton.addEventListener('click'" in page
-            assert "const html = await file.text();" in page
-            assert "bookmarkRequest('/api/bookmarks/preview', html)" in page
-            assert "bookmarkImportButton.addEventListener('click'" in page
-            assert "bookmarkRequest('/api/bookmarks/import', html)" in page
-            assert "renderBookmarkPreview(preview)" in page
-            assert "sourceHref = item.source_action?.href || `/records/${item.id}`" in page
+            assert "选择文件夹和书签" in page
+            assert "跳过已存在的相同链接" in page
+            assert "bookmark_ids" in page
 
             preview = request_json(base, "/api/bookmarks/preview", {"html": html_text})
             assert preview["count"] == 5
@@ -162,17 +157,31 @@ def main() -> None:
                 preview["duplicate_url_group_count"],
                 preview["duplicate_bookmark_count"],
             ) == (3, 1, 2)
-            assert "重复网址" in page
             assert preview["items"][1]["folder_path"] == FOLDER
             assert preview["items"][4]["folder_path"] == "生活与灵感/城市散步"
-            imported = request_json(base, "/api/bookmarks/import", {"html": html_text})
-            assert (imported["added"], imported["existing"]) == (3, 2)
+            assert [item["existing"] for item in preview["items"]] == [
+                False, False, False, False, False
+            ]
+
+            selected = [1, 2]
+            imported = request_json(
+                base,
+                "/api/bookmarks/import",
+                {
+                    "html": html_text,
+                    "selected_indices": selected,
+                    "skip_existing": False,
+                },
+            )
+            assert (imported["added"], imported["existing"]) == (2, 0)
+            assert len(imported["ids"]) == 2
+            assert len(search(base, folder="生活与灵感")) == 0
             assert len(search(base, "Python")) == 1
             assert len(search(base, folder=FOLDER)) == 2
             matches = search(base, "Python", FOLDER)
             assert len(matches) == 1
             record_id = int(matches[0]["id"])
-            title_matches = search(base, "Python 3 官方文档", FOLDER)
+            title_matches = search(base, "Python 文档 从网页开发目录再次收藏", FOLDER)
             assert [int(item["id"]) for item in title_matches] == [record_id]
             record = request_json(base, f"/api/records/{record_id}")
             assert record["source_url"] == "https://docs.python.org/3/"
@@ -190,7 +199,28 @@ def main() -> None:
             assert "open.rel = 'noopener noreferrer';" in detail_page
             assert "/bookmark-note" in detail_page
             assert saved["source_url"] == "https://docs.python.org/3/"
-            print("2. Web 预览和导入为 3/2；关键词、目录筛选、备注保存，以及详情页原网址链接绑定通过。")
+
+            refreshed_preview = request_json(
+                base, "/api/bookmarks/preview", {"html": html_text}
+            )
+            assert [item["existing"] for item in refreshed_preview["items"]] == [
+                True, True, True, True, False
+            ]
+            repeated = request_json(
+                base,
+                "/api/bookmarks/import",
+                {
+                    "html": html_text,
+                    "selected_indices": [0, 1, 2, 3, 4],
+                    "skip_existing": True,
+                },
+            )
+            assert repeated["added"] == 1
+            assert repeated["skipped_existing"] == 4
+            assert len(repeated["ids"]) == 3
+            assert len(search(base, "OpenStreetMap", "生活与灵感/城市散步")) == 1
+            assert len(search(base, "Python", FOLDER)) == 1
+            print("2. Web 子目录选择导入 2 条；已有网址标记准确，跳过已有项后仅新增 1 条。")
 
         with start_app(database) as base:
             matches = search(base, "Python", FOLDER)
@@ -199,11 +229,12 @@ def main() -> None:
             assert record["bookmark_note"] == NOTE
             assert record["source_url"] == "https://docs.python.org/3/"
             assert FOLDER in record["folder_paths"]
-            repeated = request_json(base, "/api/bookmarks/import", {"html": html_text})
-            assert (repeated["added"], repeated["existing"]) == (0, 5)
+            all_results = search(base)
+            bookmark_results = [item for item in all_results if item["record_type"] == "bookmark"]
+            assert len(bookmark_results) == 3
             assert len(search(base, "Python", FOLDER)) == 1
             assert request_json(base, f"/api/records/{record_id}")["bookmark_note"] == NOTE
-            print("3. 服务停止后重启，原网址、目录、备注均保留；再次导入为 0/5，搜索结果无重复。")
+            print("3. 服务重启后原网址、目录、备注仍保留，书签搜索结果无重复。")
 
 
 if __name__ == "__main__":
