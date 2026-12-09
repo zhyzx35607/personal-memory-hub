@@ -316,6 +316,25 @@ def build_parser() -> argparse.ArgumentParser:
     cards_today.add_argument("--date", help="查看指定日期到期的卡片（YYYY-MM-DD，默认今天）")
     _add_common_options(cards_today)
 
+    reading = commands.add_parser(
+        "reading", aliases=["reading-queue"], help="管理待读资料和阅读进度"
+    )
+    reading_commands = reading.add_subparsers(dest="reading_command", required=True)
+    reading_add = reading_commands.add_parser("add", help="将已有记忆加入待读清单")
+    reading_add.add_argument("memory_id", type=int, help="已有记忆编号")
+    _add_common_options(reading_add)
+    reading_list = reading_commands.add_parser("list", help="查看待读清单")
+    reading_list.add_argument("--status", choices=("todo", "reading", "done"),
+                              help="按状态筛选：todo 待读，reading 阅读中，done 已读")
+    _add_common_options(reading_list)
+    reading_update = reading_commands.add_parser("update", help="更新阅读状态、进度或短评")
+    reading_update.add_argument("memory_id", type=int, help="清单中的记忆编号")
+    reading_update.add_argument("--status", choices=("todo", "reading", "done"),
+                                help="阅读状态：todo 待读，reading 阅读中，done 已读")
+    reading_update.add_argument("--progress", type=int, help="阅读进度（0 到 100）")
+    reading_update.add_argument("--review", help="保存个人短评；传入空文本可清除")
+    _add_common_options(reading_update)
+
     mcp = commands.add_parser("mcp", help="通过 MCP 标准输入/输出提供记忆工具")
     mcp.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite 数据库路径")
 
@@ -330,6 +349,59 @@ def _print_json(value: object) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2))
 
 
+def _format_reading_item(item: dict[str, object]) -> str:
+    status = {"todo": "待读", "reading": "阅读中", "done": "已读"}.get(
+        str(item["status"]), str(item["status"])
+    )
+    title = item.get("title") or "（无标题）"
+    content = str(item.get("content") or "").strip()
+    lines = [f"#{item['memory_id']}  {title}", f"状态：{status}  进度：{item['progress']}%"]
+    if item.get("source_url"):
+        lines.append(f"网址：{item['source_url']}")
+    if item.get("review"):
+        lines.append(f"短评：{item['review']}")
+    if content:
+        lines.append(content)
+    return "\n".join(lines)
+
+
+def _run_reading_command(args: argparse.Namespace, db_path: str | Path) -> int:
+    from memory_hub.reading_queue import ReadingQueueStore
+
+    queue = ReadingQueueStore(db_path)
+    try:
+        if args.reading_command == "add":
+            result = queue.add(args.memory_id)
+        elif args.reading_command == "list":
+            result = queue.list(status=args.status)
+        else:
+            if args.status is None and args.progress is None and args.review is None:
+                print("错误：请至少指定 --status、--progress 或 --review", file=sys.stderr)
+                return 2
+            result = queue.update(
+                args.memory_id,
+                status=args.status,
+                progress=args.progress,
+                review=args.review,
+            )
+
+        if args.json_output:
+            _print_json(result)
+        elif isinstance(result, list):
+            if not result:
+                print("清单为空。")
+            else:
+                print("\n\n".join(_format_reading_item(item) for item in result))
+        else:
+            print(_format_reading_item(result))
+        return 0
+    except (OSError, sqlite3.Error, ValueError) as error:
+        print(f"错误：{error}", file=sys.stderr)
+        return 2
+    finally:
+        queue.close()
+
+
 def _print_bookmark_folders(folders: list[dict[str, object]], depth: int = 0) -> None:
     for folder in folders:
         indent = "  " * depth
@@ -342,7 +414,11 @@ def _run_bookmark_preview(file: str, json_output: bool) -> int:
 
     preview = preview_bookmarks(file)
     if json_output:
-        _print_json(preview)
+        _print_json({
+            **preview,
+            "preview_count": preview["count"],
+            "bookmarks": preview["items"],
+        })
         return 0
     valid_count = preview.get("valid_count", preview["count"])
     invalid_url_count = preview.get("invalid_url_count", 0)
@@ -1368,6 +1444,8 @@ def main(argv: list[str] | None = None) -> int:
             people_args.insert(0, "--json")
         return people_main(people_args)
     db_path = getattr(args, "db_path", None) or default_db_path()
+    if args.command in {"reading", "reading-queue"}:
+        return _run_reading_command(args, db_path)
     if args.command == "bookmark-import":
         try:
             return _run_bookmark_import(args, db_path)

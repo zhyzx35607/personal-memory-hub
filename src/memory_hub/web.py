@@ -12,6 +12,7 @@ from memory_hub.context_packs import ContextPackStore
 from memory_hub.inbox import InboxStore
 from memory_hub.people import PeopleStore
 from memory_hub.project_packs import ProjectPackStore
+from memory_hub.reading_queue import ReadingQueueStore
 from memory_hub.review_cards import ReviewCardStore
 from memory_hub.store import MemoryStore
 
@@ -53,7 +54,7 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 </style>
 <body>
 <h1>个人记忆库</h1>
-<p><a href="/review" id="review-link">今日复习</a> · <a href="/duplicates">相似记忆审阅</a> · <a href="/timeline">时间线</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a> · <a href="/project-packs">项目资料包</a> · <a href="#bookmark-import">导入书签</a></p>
+<p><a href="/review" id="review-link">今日复习</a> · <a href="/reading-queue">待读清单</a> · <a href="/duplicates">相似记忆审阅</a> · <a href="/timeline">时间线</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a> · <a href="/project-packs">项目资料包</a> · <a href="#bookmark-import">导入书签</a></p>
 <p class="muted">搜索笔记与收件箱记录，并查看时间线和来源上下文。</p>
 <section class="pack-controls" id="bookmark-import" aria-labelledby="bookmark-import-title">
   <h2 id="bookmark-import-title">导入浏览器书签</h2>
@@ -699,6 +700,76 @@ if (profileMatch) {
       projectPackAction.append(projectPackLink);
       results.append(projectPackAction);
 
+      const queueSection = document.createElement('section');
+      const queueHeading = document.createElement('h3');
+      queueHeading.textContent = '待读清单';
+      const queueStatus = document.createElement('p');
+      queueStatus.className = 'muted';
+      queueSection.append(queueHeading, queueStatus);
+      results.append(queueSection);
+
+      function renderQueueItem(item) {
+        queueSection.replaceChildren(queueHeading, queueStatus);
+        const editForm = document.createElement('form');
+        editForm.innerHTML = '<label>阅读状态<select name="status"><option value="todo">待读</option>' +
+          '<option value="reading">阅读中</option><option value="done">已读</option></select></label>' +
+          '<label>阅读进度（0–100%）<input name="progress" type="number" min="0" max="100" step="1"></label>' +
+          '<label>个人短评<textarea name="review" placeholder="记录阅读后的想法"></textarea></label>' +
+          '<button>保存清单进度</button>';
+        editForm.elements.status.value = item.status;
+        editForm.elements.progress.value = item.progress ?? 0;
+        editForm.elements.review.value = item.review || '';
+        let progressChanged = false;
+        editForm.elements.progress.addEventListener('input', () => { progressChanged = true; });
+        editForm.addEventListener('submit', async event => {
+          event.preventDefault();
+          queueStatus.textContent = '正在保存…';
+          try {
+            const response = await fetch(`/api/reading-queue/${record.id}`, {
+              method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                status: editForm.elements.status.value,
+                ...(progressChanged ? { progress: Number(editForm.elements.progress.value) } : {}),
+                review: editForm.elements.review.value,
+              }),
+            });
+            const updated = await response.json();
+            if (!response.ok) throw Error(updated.error || '无法保存阅读进度');
+            renderQueueItem(updated);
+            queueStatus.textContent = '阅读进度已保存。';
+          } catch (error) { queueStatus.textContent = error.message; }
+        });
+        queueSection.append(editForm);
+      }
+
+      fetch(`/api/reading-queue/${record.id}`).then(async response => {
+        const item = await response.json();
+        if (response.ok) {
+          renderQueueItem(item);
+          return;
+        }
+        if (response.status !== 404) throw Error(item.error || '无法读取待读清单');
+        const addButton = document.createElement('button');
+        addButton.textContent = '加入待读清单';
+        addButton.addEventListener('click', async () => {
+          addButton.disabled = true;
+          try {
+            const added = await fetch('/api/reading-queue', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ memory_id: Number(record.id) }),
+            });
+            const item = await added.json();
+            if (!added.ok) throw Error(item.error || '无法加入待读清单');
+            renderQueueItem(item);
+            queueStatus.textContent = '已加入待读清单。';
+          } catch (error) {
+            queueStatus.textContent = error.message;
+            addButton.disabled = false;
+          }
+        });
+        queueSection.append(addButton);
+      }).catch(error => { queueStatus.textContent = error.message; });
+
       const cardsSection = document.createElement('section');
       const cardsHeading = document.createElement('h3');
       cardsHeading.textContent = '复习卡';
@@ -1085,6 +1156,79 @@ fetch('/api/review-cards/today').then(response => {
   const link = document.querySelector('#review-link');
   if (link) link.textContent = `今日复习（${value.due_count}）`;
 }).catch(() => {});
+</script>
+</body>
+</html>'''
+
+_READING_QUEUE_PAGE = r'''<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>待读清单 · 个人记忆库</title>
+<style>
+body { font:16px system-ui,sans-serif; color:#20252d; background:#f4f6f8; max-width:900px; margin:2rem auto; padding:0 1rem; }
+article,section { background:white; border:1px solid #dce1e6; border-radius:9px; padding:1rem; margin:1rem 0; }
+label { display:block; font-size:.9rem; margin:.6rem 0; }
+select { display:block; width:100%; box-sizing:border-box; padding:.55rem; border:1px solid #b9c2cc; border-radius:5px; margin-top:.2rem; font:inherit; }
+.muted { color:#65717e; font-size:.9rem; }
+.pill { display:inline-block; background:#edf2f7; padding:.2rem .5rem; border-radius:1rem; font-size:.82rem; margin-right:.35rem; }
+a { color:#145fc0; }
+pre { white-space:pre-wrap; font:inherit; }
+</style>
+<body>
+<h1>待读清单</h1>
+<p><a href="/">返回记忆搜索</a></p>
+<label>筛选状态<select id="filter"><option value="">全部状态</option><option value="todo">待读</option><option value="reading">阅读中</option><option value="done">已读</option></select></label>
+<p id="status" class="muted" aria-live="polite"></p>
+<main id="items"></main>
+<script>
+const filter = document.querySelector('#filter');
+const items = document.querySelector('#items');
+const status = document.querySelector('#status');
+const labels = { todo: '待读', reading: '阅读中', done: '已读' };
+
+async function loadQueue() {
+  const query = filter.value ? '?' + new URLSearchParams({ status: filter.value }) : '';
+  status.textContent = '正在读取清单…';
+  items.replaceChildren();
+  try {
+    const response = await fetch('/api/reading-queue' + query);
+    const values = await response.json();
+    if (!response.ok) throw Error(values.error || '无法读取待读清单');
+    status.textContent = values.length ? `共 ${values.length} 条资料。` : '清单中还没有资料。';
+    for (const item of values) {
+      const card = document.createElement('article');
+      const title = document.createElement('h2');
+      title.textContent = item.title || `记忆 #${item.memory_id}`;
+      const metadata = document.createElement('p');
+      metadata.className = 'muted';
+      metadata.textContent = `${labels[item.status] || item.status} · 阅读进度 ${item.progress ?? 0}%`;
+      const detail = document.createElement('a');
+      detail.href = `/records/${item.memory_id}`;
+      detail.textContent = '打开详情并更新';
+      card.append(title, metadata);
+      if (item.review) {
+        const review = document.createElement('p');
+        review.textContent = item.review;
+        card.append(review);
+      }
+      if (item.source_url && /^https?:\/\//i.test(item.source_url)) {
+        const source = document.createElement('a');
+        source.href = item.source_url;
+        source.target = '_blank';
+        source.rel = 'noopener noreferrer';
+        source.textContent = '打开原网页';
+        card.append(source, document.createTextNode(' · '));
+      }
+      card.append(detail);
+      items.append(card);
+    }
+  } catch (error) { status.textContent = error.message; }
+}
+
+filter.value = new URLSearchParams(location.search).get('status') || '';
+filter.addEventListener('change', loadQueue);
+loadQueue();
 </script>
 </body>
 </html>'''
@@ -2259,6 +2403,7 @@ def create_handler(
 
         profile_store = ProfileStore(store.db_path)
     packs = ContextPackStore(store.db_path)
+    reading_queue = ReadingQueueStore(memory_store=store)
     project_packs = ProjectPackStore(store.db_path)
     inbox_store = inbox or InboxStore(store.db_path)
     people_data = people_store or PeopleStore(store.db_path)
@@ -2320,6 +2465,9 @@ def create_handler(
                 return
             if parsed.path == "/review":
                 self._send(200, _REVIEW_PAGE, "text/html; charset=utf-8")
+                return
+            if parsed.path == "/reading-queue":
+                self._send(200, _READING_QUEUE_PAGE, "text/html; charset=utf-8")
                 return
             if parsed.path == "/duplicates":
                 self._send(200, _DUPLICATES_PAGE, "text/html; charset=utf-8")
@@ -2406,6 +2554,20 @@ def create_handler(
                     })
                 except (ValueError, TypeError) as error:
                     self._json(400, {"error": str(error)})
+                return
+            if parsed.path == "/api/reading-queue":
+                values = parse_qs(parsed.query)
+                status = values.get("status", [None])[0]
+                try:
+                    self._json(200, reading_queue.list(status=status))
+                except ValueError as error:
+                    self._json(400, {"error": str(error)})
+                return
+            if parsed.path.startswith("/api/reading-queue/"):
+                memory_id = unquote(parsed.path.removeprefix("/api/reading-queue/"))
+                item = reading_queue.get(memory_id)
+                self._json(200 if item is not None else 404,
+                           item if item is not None else {"error": "该记忆尚未加入待读清单"})
                 return
             if parsed.path == "/api/review-cards":
                 values = parse_qs(parsed.query)
@@ -2529,6 +2691,19 @@ def create_handler(
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/api/reading-queue":
+                try:
+                    payload = self._body_json()
+                    memory_id = payload.get("memory_id")
+                    if not isinstance(memory_id, int) or isinstance(memory_id, bool):
+                        raise ValueError("memory_id 必须是整数")
+                    if store.get(memory_id) is None:
+                        self._json(404, {"error": "找不到该记忆"})
+                        return
+                    self._json(200, reading_queue.add(memory_id))
+                except (ValueError, TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "无效的待读清单请求"})
+                return
             if parsed.path in {"/api/duplicates/merge", "/api/duplicates/keep"}:
                 try:
                     payload = self._body_json()
@@ -2958,6 +3133,39 @@ def create_handler(
 
         def do_PATCH(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path.startswith("/api/reading-queue/"):
+                memory_id = unquote(parsed.path.removeprefix("/api/reading-queue/"))
+                if not memory_id.isdigit() or int(memory_id) < 1:
+                    self._json(404, {"error": "待读清单记录不存在"})
+                    return
+                try:
+                    payload = self._body_json()
+                    allowed = {"status", "progress", "review"}
+                    if not payload or payload.keys() - allowed:
+                        raise ValueError("请提供有效的阅读状态、进度或短评")
+                    if "status" in payload and not isinstance(payload["status"], str):
+                        raise ValueError("阅读状态必须是文本")
+                    if "progress" in payload and (
+                        not isinstance(payload["progress"], int)
+                        or isinstance(payload["progress"], bool)
+                    ):
+                        raise ValueError("阅读进度必须是整数")
+                    if "review" in payload and not isinstance(payload["review"], str):
+                        raise ValueError("短评必须是文本")
+                    item = reading_queue.update(
+                        memory_id,
+                        status=payload.get("status"),
+                        progress=payload.get("progress"),
+                        review=payload.get("review"),
+                    )
+                    self._json(200, item)
+                except ValueError as error:
+                    message = str(error)
+                    status = 404 if "找不到编号" in message or "尚未加入" in message else 400
+                    self._json(status, {"error": message})
+                except (TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "无效的阅读进度请求"})
+                return
             if parsed.path.startswith("/api/project-packs/"):
                 parts = [unquote(part) for part in parsed.path.strip("/").split("/")]
                 if len(parts) != 3 or not parts[2].isdigit():

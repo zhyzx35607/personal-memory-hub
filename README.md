@@ -131,6 +131,20 @@ memory-hub search "MDN 中文文档" --folder "学习资料/网页开发"
 
 安装项目依赖后，运行 `uv run python scripts/smoke-bookmark-import.py` 可用临时数据库启动真实服务，上传并导入这份示例，检查标题搜索、文件夹筛选、详情备注和原网址链接；脚本随后停止并重启服务，验证备注仍在、再次导入显示新增 0 条和已存在 5 条，搜索结果也没有重复。
 
+## 待读清单
+
+已保存的记忆和导入的网页书签都可以加入待读清单。在记忆详情页使用清单快捷操作设置“待读”“阅读中”或“已读”，并记录阅读进度和个人短评。浏览器中的清单支持按状态筛选。命令行可按记录编号添加、查询和更新条目：
+
+```sh
+memory-hub reading add <记忆编号>
+memory-hub reading list
+memory-hub reading list --status reading
+memory-hub reading update <记忆编号> --status reading --progress 35 --review "先读了方法部分，后续核对数据来源"
+memory-hub reading update <记忆编号> --status done --progress 100
+```
+
+状态参数使用 `todo`（待读）、`reading`（阅读中）和 `done`（已读）。`--progress` 接受 0 到 100 的百分比，`--review` 保存个人短评；添加后也可以用更新命令补充或修改这些信息。查询结果可加 `--json` 输出 JSON。需要切换数据库时可使用 `--db PATH` 或 `MEMORY_HUB_DB`。
+
 ## 联系人沟通记忆
 
 联系人页把与某个人相关的已有记忆、自己写下的会谈记录和待聊话题集中在一起。关联操作只保存已有记忆编号，不复制或改写原文；每条关联记忆都能返回原始详情页查看上下文。姓名、别名和内容都由用户手动维护，应用不会推断敏感关系，也不会自动创建提醒或复习卡。
@@ -190,7 +204,7 @@ memory-hub project-pack export <资料包编号> --out handover.zip
 
 ## 浏览器、API 与 MCP
 
-`memory-hub serve` 会启动本地浏览器页面和 JSON API。搜索页、时间线、人物页、项目页、收件箱、今日复习和 `/records/<编号>` 详情页共用同一 SQLite 数据库。详情页可按顺序查看导入对话的消息及其来源信息。
+`memory-hub serve` 会启动本地浏览器页面和 JSON API。搜索页、时间线、人物页、项目页、收件箱、待读清单、今日复习和 `/records/<编号>` 详情页共用同一 SQLite 数据库。详情页可按顺序查看导入对话的消息及其来源信息。
 
 MCP 客户端可通过标准输入启动：
 
@@ -208,6 +222,7 @@ uv run ruff check
 uv run pytest
 python scripts/smoke_review_cards.py
 uv run python scripts/smoke-contact-context.py
+uv run python scripts/smoke-reading-queue.py
 ```
 
 联系人真实应用冒烟脚本使用虚构联系人和原创沟通笔记，并在临时数据库中检查关联、回顾及持久化流程，不会写入默认个人数据库。
@@ -216,6 +231,12 @@ uv run python scripts/smoke-contact-context.py
 
 ```sh
 uv run python scripts/smoke-bookmark-import.py
+```
+
+待读清单的真实冒烟检查会通过 CLI 创建并更新记忆，再启动本地网页服务核对详情页、状态筛选和清单 API：
+
+```sh
+uv run python scripts/smoke-reading-queue.py
 ```
 
 请勿把真实导出的聊天文件提交到仓库。
