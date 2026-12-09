@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import sqlite3
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -16,6 +17,7 @@ from memory_hub.people import PeopleStore
 from memory_hub.project_packs import ProjectPackStore
 from memory_hub.reading_queue import ReadingQueueStore
 from memory_hub.review_cards import ReviewCardStore
+from memory_hub.smart_collections import SmartCollectionStore
 from memory_hub.store import MemoryStore
 from memory_hub.weekly_digest import generate_weekly_digest, render_markdown
 
@@ -25,7 +27,19 @@ _PAGE = r'''<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>个人记忆库搜索</title>
 <style>
-body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
+body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 1280px; margin: 2rem auto; padding: 0 1rem; }
+.app-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 1rem; align-items: start; }
+.app-main { min-width: 0; }
+.collection-sidebar { position: sticky; top: 1rem; background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; }
+.collection-sidebar h2 { margin: 0 0 .4rem; font-size: 1.1rem; }
+.collection-list { display: grid; gap: .35rem; margin-top: .8rem; }
+.collection-list a { display: block; padding: .4rem .5rem; border-radius: 5px; text-decoration: none; overflow-wrap: anywhere; }
+.collection-list a:hover { background: #edf2f7; }
+.collection-actions { display: flex; align-items: end; gap: .6rem; flex-wrap: wrap; background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+.collection-actions label { flex: 1 1 220px; }
+.collection-edit { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+.collection-edit p { margin: .3rem 0; }
+@media (max-width: 760px) { .app-layout { grid-template-columns: 1fr; } .collection-sidebar { position: static; } }
 form, article { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
 form { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: .7rem; }
 label { font-size: .85rem; }
@@ -64,6 +78,13 @@ pre { white-space: pre-wrap; font: inherit; }
 textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem; margin: .2rem 0 .7rem; }
 </style>
 <body>
+<div class="app-layout">
+<aside class="collection-sidebar" aria-labelledby="collections-title">
+  <h2 id="collections-title">智能集合</h2>
+  <p class="muted">保存搜索条件，随时查看最新匹配的记忆。</p>
+  <nav id="smart-collection-list" class="collection-list" aria-label="已保存的智能集合"></nav>
+</aside>
+<div class="app-main">
 <h1>个人记忆库</h1>
 <p><a href="/review" id="review-link">今日复习</a> · <a href="/reading-queue">待读清单</a> · <a href="/duplicates">相似记忆审阅</a> · <a href="/timeline">时间线</a> · <a href="/weekly-digest">知识周报</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a> · <a href="/project-packs">项目资料包</a> · <a href="#bookmark-import">导入书签</a></p>
 <p class="muted">搜索笔记与收件箱记录，并查看时间线和来源上下文。</p>
@@ -119,6 +140,22 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
   <label>结束日期<input name="before" type="date"></label>
   <button>搜索时间线</button>
 </form>
+<section class="collection-actions" aria-label="保存搜索条件">
+  <label>集合名称<input id="collection-name" placeholder="例如：正在阅读的机器学习资料"></label>
+  <button id="save-collection" type="button">保存为智能集合</button>
+  <span id="collection-save-status" class="muted" aria-live="polite"></span>
+</section>
+<section id="collection-edit" class="collection-edit" hidden aria-labelledby="collection-edit-title">
+  <h2 id="collection-edit-title">当前智能集合</h2>
+  <p id="collection-saved-filters" class="muted"></p>
+  <p id="collection-draft-filters" class="muted"></p>
+  <div class="pack-actions">
+    <button id="update-collection" type="button">保存当前筛选条件</button>
+    <button id="rename-collection" class="secondary" type="button">保存集合名称</button>
+    <button id="delete-collection" class="secondary" type="button">删除集合</button>
+  </div>
+  <p id="collection-edit-status" class="muted" aria-live="polite"></p>
+</section>
 <section class="pack-controls" id="markdown-bundle" aria-labelledby="markdown-bundle-title">
   <h2 id="markdown-bundle-title">Markdown 知识包</h2>
   <label>知识包标题<input id="bundle-title" value="个人记忆知识包"></label>
@@ -412,8 +449,16 @@ function card(item, terms = [], isNeighbor = false) {
 
 async function search(event) {
   event?.preventDefault();
-  const parameters = new URLSearchParams(new FormData(form));
-  for (const [key, value] of [...parameters]) if (!value) parameters.delete(key);
+  const parameters = new URLSearchParams();
+  for (const [key, value] of new FormData(form)) {
+    if (key === 'tag') {
+      for (const tag of String(value).split(',')) {
+        if (tag.trim()) parameters.append('tag', tag.trim());
+      }
+    } else if (value) {
+      parameters.set(key, value);
+    }
+  }
   parameters.set('timeline', '1');
   results.replaceChildren();
   status.textContent = '正在搜索…';
@@ -477,6 +522,162 @@ for (const [key, value] of initial) {
 }
 if (location.pathname === '/' && initial.has('bookmark_ids')) showBookmarkResults(initial.get('bookmark_ids'));
 else if (location.pathname === '/' && initial.toString()) search();
+
+const collectionList = document.querySelector('#smart-collection-list');
+const collectionActions = document.querySelector('.collection-actions');
+const collectionName = document.querySelector('#collection-name');
+const collectionSaveStatus = document.querySelector('#collection-save-status');
+const collectionEdit = document.querySelector('#collection-edit');
+const collectionSavedFilters = document.querySelector('#collection-saved-filters');
+const collectionDraftFilters = document.querySelector('#collection-draft-filters');
+const collectionEditStatus = document.querySelector('#collection-edit-status');
+let activeCollection = null;
+
+function filtersFromForm() {
+  const values = new FormData(form);
+  return {
+    q: String(values.get('q') || '').trim(),
+    tag: String(values.get('tag') || '').split(',').map(tag => tag.trim()).filter(Boolean),
+    person: String(values.get('person') || '').trim(),
+    project: String(values.get('project') || '').trim(),
+    folder: String(values.get('folder') || '').trim(),
+    after: String(values.get('after') || '').trim(),
+    before: String(values.get('before') || '').trim(),
+  };
+}
+
+function describeFilters(filters) {
+  const values = [];
+  if (filters.q) values.push(`关键词：${filters.q}`);
+  if (filters.tag?.length) values.push(`标签：${filters.tag.join('、')}`);
+  if (filters.person) values.push(`人物：${filters.person}`);
+  if (filters.project) values.push(`项目：${filters.project}`);
+  if (filters.folder) values.push(`文件夹：${filters.folder}`);
+  if (filters.after) values.push(`开始日期：${filters.after}`);
+  if (filters.before) values.push(`结束日期：${filters.before}`);
+  return values.length ? values.join(' · ') : '未设置筛选条件';
+}
+
+function refreshCollectionDraft() {
+  if (collectionEdit.hidden) return;
+  collectionDraftFilters.textContent = `当前页面筛选：${describeFilters(filtersFromForm())}`;
+}
+
+async function requestCollection(path, options = {}) {
+  const response = await fetch(path, options);
+  const value = await response.json();
+  if (!response.ok) throw Error(value.error || '智能集合操作失败');
+  return value;
+}
+
+async function loadCollectionList() {
+  try {
+    const collections = await requestCollection('/api/smart-collections');
+    collectionList.replaceChildren();
+    if (!collections.length) {
+      const empty = document.createElement('p');
+      empty.className = 'muted';
+      empty.textContent = '还没有保存的集合。';
+      collectionList.append(empty);
+      return;
+    }
+    for (const collection of collections) {
+      const link = document.createElement('a');
+      link.href = `/collections/${collection.id}`;
+      link.textContent = collection.name;
+      collectionList.append(link);
+    }
+  } catch (error) {
+    collectionList.textContent = error.message;
+  }
+}
+
+function fillSearchForm(filters) {
+  form.elements.namedItem('q').value = filters.q || '';
+  form.elements.namedItem('tag').value = (filters.tag || filters.tags || []).join(', ');
+  for (const field of ['person', 'project', 'folder', 'after', 'before']) {
+    form.elements.namedItem(field).value = filters[field] || '';
+  }
+}
+
+async function openCollectionFromPath() {
+  const match = location.pathname.match(/^\/collections\/(\d+)$/);
+  if (!match) return false;
+  collectionActions.hidden = true;
+  try {
+    activeCollection = await requestCollection(`/api/smart-collections/${match[1]}`);
+    collectionEdit.hidden = false;
+    collectionName.value = activeCollection.name;
+    fillSearchForm(activeCollection.filters);
+    collectionSavedFilters.textContent = `已保存筛选：${describeFilters(activeCollection.filters)}`;
+    refreshCollectionDraft();
+    await search();
+  } catch (error) {
+    collectionEdit.hidden = false;
+    collectionEditStatus.textContent = error.message;
+  }
+  return true;
+}
+
+document.querySelector('#save-collection').addEventListener('click', async () => {
+  try {
+    const collection = await requestCollection('/api/smart-collections', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: collectionName.value, filters: filtersFromForm() }),
+    });
+    collectionSaveStatus.textContent = `已保存“${collection.name}”。`;
+    await loadCollectionList();
+  } catch (error) {
+    collectionSaveStatus.textContent = error.message;
+  }
+});
+
+document.querySelector('#update-collection').addEventListener('click', async () => {
+  if (!activeCollection) return;
+  try {
+    activeCollection = await requestCollection(`/api/smart-collections/${activeCollection.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filters: filtersFromForm() }),
+    });
+    collectionSavedFilters.textContent = `已保存筛选：${describeFilters(activeCollection.filters)}`;
+    collectionEditStatus.textContent = '已更新集合筛选条件。';
+    await loadCollectionList();
+  } catch (error) {
+    collectionEditStatus.textContent = error.message;
+  }
+});
+
+document.querySelector('#rename-collection').addEventListener('click', async () => {
+  if (!activeCollection) return;
+  try {
+    activeCollection = await requestCollection(`/api/smart-collections/${activeCollection.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: collectionName.value }),
+    });
+    collectionEditStatus.textContent = `已将集合重命名为“${activeCollection.name}”。`;
+    document.querySelector('h1').textContent = `智能集合：${activeCollection.name}`;
+    await loadCollectionList();
+  } catch (error) {
+    collectionEditStatus.textContent = error.message;
+  }
+});
+
+document.querySelector('#delete-collection').addEventListener('click', async () => {
+  if (!activeCollection) return;
+  try {
+    await requestCollection(`/api/smart-collections/${activeCollection.id}`, { method: 'DELETE' });
+    location.href = '/';
+  } catch (error) {
+    collectionEditStatus.textContent = error.message;
+  }
+});
+
+form.addEventListener('input', refreshCollectionDraft);
+void loadCollectionList();
+void openCollectionFromPath();
 
 const bookmarkFile = document.querySelector('#bookmark-file');
 const bookmarkPreviewButton = document.querySelector('#bookmark-preview-button');
@@ -1516,6 +1717,8 @@ fetch('/api/review-cards/today').then(response => {
   if (link) link.textContent = `今日复习（${value.due_count}）`;
 }).catch(() => {});
 </script>
+</div>
+</div>
 </body>
 </html>'''
 
@@ -2970,6 +3173,7 @@ def create_handler(
     inbox_store = inbox or InboxStore(store.db_path)
     people_data = people_store or PeopleStore(store.db_path)
     review_cards = ReviewCardStore(memory_store=store)
+    smart_collections = SmartCollectionStore(memory_store=store)
     from memory_hub.duplicate_review import find_groups, mark_kept, merge_records
 
     class Handler(BaseHTTPRequestHandler):
@@ -3045,6 +3249,33 @@ def create_handler(
                 return
             if parsed.path == "/project-packs":
                 self._send(200, _PROJECT_PACKS_PAGE, "text/html; charset=utf-8")
+                return
+            collection_path = parsed.path.removeprefix("/collections/")
+            if parsed.path.startswith("/collections/") and collection_path.isdigit():
+                collection = smart_collections.get(int(collection_path))
+                if collection is None:
+                    self._send(404, "找不到智能集合", "text/plain; charset=utf-8")
+                    return
+                page = _PAGE.replace(
+                    "<h1>个人记忆库</h1>",
+                    f"<h1>智能集合：{html.escape(collection['name'])}</h1>",
+                )
+                self._send(200, page, "text/html; charset=utf-8")
+                return
+            if parsed.path == "/api/smart-collections":
+                self._json(200, smart_collections.list())
+                return
+            if parsed.path.startswith("/api/smart-collections/"):
+                collection_id = parsed.path.removeprefix("/api/smart-collections/")
+                collection = (
+                    smart_collections.get(int(collection_id))
+                    if collection_id.isdigit()
+                    else None
+                )
+                self._json(
+                    200 if collection is not None else 404,
+                    collection if collection is not None else {"error": "找不到智能集合"},
+                )
                 return
             if parsed.path == "/api/project-packs":
                 self._json(200, project_packs.list())
@@ -3287,6 +3518,16 @@ def create_handler(
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/api/smart-collections":
+                try:
+                    payload = self._body_json()
+                    collection = smart_collections.create(
+                        payload.get("name"), payload.get("filters", {})
+                    )
+                    self._json(201, collection)
+                except (ValueError, TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "无效的智能集合请求"})
+                return
             if parsed.path == "/api/markdown-bundle":
                 try:
                     payload = self._body_json()
@@ -3877,6 +4118,28 @@ def create_handler(
 
         def do_PATCH(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            collection_prefix = "/api/smart-collections/"
+            if parsed.path.startswith(collection_prefix):
+                collection_id = parsed.path.removeprefix(collection_prefix)
+                if not collection_id.isdigit():
+                    self._json(404, {"error": "找不到智能集合"})
+                    return
+                try:
+                    payload = self._body_json()
+                    if payload.keys() - {"name", "filters"}:
+                        raise ValueError("只支持更新集合名称和筛选条件")
+                    collection = smart_collections.update(
+                        int(collection_id),
+                        name=payload.get("name"),
+                        filters=payload.get("filters"),
+                    )
+                    self._json(
+                        200 if collection is not None else 404,
+                        collection if collection is not None else {"error": "找不到智能集合"},
+                    )
+                except (ValueError, TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "无效的智能集合请求"})
+                return
             if parsed.path.startswith("/api/records/"):
                 parts = parsed.path.strip("/").split("/")
                 if len(parts) == 5 and parts[1] == "records" and parts[3] == "knowledge-links":
@@ -3970,6 +4233,15 @@ def create_handler(
 
         def do_DELETE(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            collection_prefix = "/api/smart-collections/"
+            collection_id = parsed.path.removeprefix(collection_prefix)
+            if parsed.path.startswith(collection_prefix) and collection_id.isdigit():
+                deleted = smart_collections.delete(int(collection_id))
+                self._json(
+                    200 if deleted else 404,
+                    {"deleted": True} if deleted else {"error": "找不到智能集合"},
+                )
+                return
             if parsed.path.startswith("/api/records/"):
                 parts = parsed.path.strip("/").split("/")
                 if len(parts) == 5 and parts[1] == "records" and parts[3] == "knowledge-links":
