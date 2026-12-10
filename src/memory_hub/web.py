@@ -18,6 +18,7 @@ from memory_hub.markdown_bundle import render_bundle
 from memory_hub.people import PeopleStore
 from memory_hub.project_packs import ProjectPackStore
 from memory_hub.reading_queue import ReadingQueueStore
+from memory_hub.related_memories import RelatedMemoryStore
 from memory_hub.review_cards import ReviewCardStore
 from memory_hub.smart_collections import SmartCollectionStore
 from memory_hub.store import MemoryStore
@@ -1194,6 +1195,71 @@ if (profileMatch) {
         article.append(duplicateReview);
       }
       results.append(article);
+      {
+        const relatedSection = document.createElement('section');
+        relatedSection.id = 'related-memories';
+        const relatedHeading = document.createElement('h3');
+        relatedHeading.textContent = '相关记忆';
+        const relatedStatus = document.createElement('p');
+        relatedStatus.className = 'muted';
+        relatedStatus.setAttribute('aria-live', 'polite');
+        const relatedList = document.createElement('div');
+        relatedSection.append(relatedHeading, relatedStatus, relatedList);
+        results.append(relatedSection);
+
+        function renderRelatedMemory(memory) {
+          const item = document.createElement('article');
+          const title = document.createElement('h4');
+          title.textContent = memory.title || `记忆 #${memory.id}`;
+          const date = document.createElement('p');
+          date.className = 'muted';
+          date.textContent = String(memory.created_at || '').slice(0, 10);
+          const summary = document.createElement('p');
+          summary.textContent = memory.match_summary || '';
+          const open = document.createElement('a');
+          open.href = `/records/${memory.id}`;
+          open.textContent = '打开原记忆';
+          const hide = document.createElement('button');
+          hide.type = 'button';
+          hide.className = 'secondary';
+          hide.textContent = '隐藏推荐';
+          hide.addEventListener('click', async () => {
+            hide.disabled = true;
+            try {
+              const response = await fetch(
+                `/api/records/${record.id}/related-memories/${memory.id}`,
+                { method: 'DELETE' },
+              );
+              const value = await response.json();
+              if (!response.ok) throw Error(value.error || '无法隐藏这条推荐');
+              item.remove();
+              relatedStatus.textContent = relatedList.childElementCount
+                ? '已隐藏这条推荐。'
+                : '已隐藏这条推荐，暂时没有其他相关记忆。';
+            } catch (error) {
+              hide.disabled = false;
+              relatedStatus.textContent = error.message;
+            }
+          });
+          item.append(title, date, summary, open, document.createTextNode(' · '), hide);
+          return item;
+        }
+
+        fetch(`/api/records/${record.id}/related-memories`)
+          .then(async response => {
+            const value = await response.json();
+            if (!response.ok) throw Error(value.error || '无法加载相关记忆');
+            return value;
+          })
+          .then(value => {
+            const related = value.results || [];
+            for (const memory of related) relatedList.append(renderRelatedMemory(memory));
+            relatedStatus.textContent = related.length
+              ? `找到 ${related.length} 条相关记忆。`
+              : '暂时没有找到相关记忆。';
+          })
+          .catch(error => { relatedStatus.textContent = error.message; });
+      }
       if (record.record_type === 'note') {
         const duplicateActions = document.createElement('p');
         const duplicateLink = document.createElement('a');
@@ -3704,6 +3770,7 @@ def create_handler(
     inbox_store = inbox or InboxStore(store.db_path)
     people_data = people_store or PeopleStore(store.db_path)
     review_cards = ReviewCardStore(memory_store=store)
+    related_memories = RelatedMemoryStore(memory_store=store)
     smart_collections = SmartCollectionStore(memory_store=store)
     from memory_hub.duplicate_review import find_groups, mark_kept, merge_records
 
@@ -4083,6 +4150,16 @@ def create_handler(
                         self._json(200, {"links": store.list_knowledge_links(memory_id)})
                     except (ValueError, TypeError, sqlite3.Error) as error:
                         self._json(400, {"error": str(error)})
+                return
+            if len(parts) == 4 and parts[:2] == ["api", "records"] and parts[3] == "related-memories":
+                memory_id = unquote(parts[2])
+                if store.get(memory_id) is None:
+                    self._json(404, {"error": "找不到记忆"})
+                    return
+                try:
+                    self._json(200, {"results": related_memories.list_for(memory_id)})
+                except (ValueError, TypeError, sqlite3.Error) as error:
+                    self._json(400, {"error": str(error)})
                 return
             if parsed.path.startswith("/api/records/"):
                 record = store.get(parsed.path.removeprefix("/api/records/"))
@@ -4840,6 +4917,19 @@ def create_handler(
                 return
             if parsed.path.startswith("/api/records/"):
                 parts = parsed.path.strip("/").split("/")
+                if len(parts) == 5 and parts[1] == "records" and parts[3] == "related-memories":
+                    source_id, related_id = unquote(parts[2]), unquote(parts[4])
+                    if store.get(source_id) is None or store.get(related_id) is None:
+                        self._json(404, {"error": "找不到记忆"})
+                    elif source_id == related_id:
+                        self._json(400, {"error": "不能隐藏当前记忆"})
+                    else:
+                        try:
+                            related_memories.hide(source_id, related_id)
+                            self._json(200, {"hidden": True})
+                        except (ValueError, TypeError, sqlite3.Error) as error:
+                            self._json(400, {"error": str(error) or "无法隐藏这条推荐"})
+                    return
                 if len(parts) == 5 and parts[1] == "records" and parts[3] == "knowledge-links":
                     try:
                         deleted = store.remove_knowledge_link(
