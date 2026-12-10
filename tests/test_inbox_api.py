@@ -8,6 +8,7 @@ import os
 from http.server import HTTPServer
 from pathlib import Path
 from threading import Thread
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from mcp import ClientSession, StdioServerParameters
@@ -53,9 +54,19 @@ def test_inbox_http_capture_review_and_promote(tmp_path: Path) -> None:
         assert item["source_url"] == "https://example.com/backup-policy"
         assert item["status"] == "open"
 
+        link_item = _json_request(
+            base + "/api/inbox", "POST", {"content": "https://example.com/quick-capture"}
+        )
+        assert link_item["source_url"] == "https://example.com/quick-capture"
+        summary = _json_request(base + "/api/inbox/summary?limit=1")
+        assert summary["open_count"] == 2
+        assert summary["recent"][0]["id"] == link_item["id"]
+
         review = _json_request(base + "/api/inbox?date=today")
         match = next(value for value in review if value["id"] == item["id"])
         assert any(value["id"] == memories["id"] for value in match["related_memories"])
+        open_items = _json_request(base + "/api/inbox?status=open&limit=3")
+        assert any(value["id"] == item["id"] for value in open_items)
 
         edited = _json_request(
             base + f"/api/inbox/{item['id']}/edit", "POST",
@@ -78,9 +89,30 @@ def test_inbox_http_capture_review_and_promote(tmp_path: Path) -> None:
         )
         result = _json_request(base + f"/api/inbox/{archived['id']}/archive", "POST", {})
         assert result["status"] == "archived"
+
+        discard_one = _json_request(base + "/api/inbox", "POST", {"content": "First batch item"})
+        discard_two = _json_request(base + "/api/inbox", "POST", {"content": "Second batch item"})
+        tagged_items = _json_request(
+            base + "/api/inbox/batch-tag", "POST",
+            {"ids": [discard_one["id"], discard_two["id"]], "tags": ["triage"]},
+        )
+        assert len(tagged_items) == 2
+        assert all("triage" in value["tags"] for value in tagged_items)
+        discarded = _json_request(base + f"/api/inbox/{discard_one['id']}/discard", "POST", {})
+        assert discarded == {"deleted": True}
+        try:
+            _json_request(base + f"/api/inbox/{discard_one['id']}")
+        except HTTPError as error:
+            assert error.code == 404
+        else:
+            raise AssertionError("discarded inbox item should not be found")
         page = urlopen(base + "/inbox").read().decode("utf-8")
-        assert "每日记忆复盘" in page
-        assert 'name="source_url"' in page
+        assert "快速收集箱" in page
+        assert "立即保存" in page
+        assert 'id="batch-tag"' in page
+        home = urlopen(base + "/").read().decode("utf-8")
+        assert 'id="quick-inbox-form"' in home
+        assert 'id="inbox-open-count"' in home
     finally:
         server.shutdown()
         server.server_close()

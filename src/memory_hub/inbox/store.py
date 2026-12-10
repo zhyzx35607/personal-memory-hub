@@ -116,6 +116,47 @@ class InboxStore:
         """Return an inbox item by ID, or None when it does not exist."""
         return self._get(item_id)
 
+    def list_items(
+        self, status: str | None = "open", limit: int = 100
+    ) -> list[dict[str, object]]:
+        """List captures, newest first. Pass ``all`` to include every status."""
+        if not 1 <= limit <= 500:
+            raise ValueError("limit must be between 1 and 500")
+        selected_status = status.strip().casefold() if status else "all"
+        if selected_status not in {"open", "archived", "promoted", "all"}:
+            raise ValueError("status must be open, archived, promoted, or all")
+        with self._connection() as connection:
+            if selected_status == "all":
+                rows = connection.execute(
+                    "SELECT * FROM inbox_items ORDER BY captured_at DESC, id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """SELECT * FROM inbox_items WHERE status = ?
+                       ORDER BY captured_at DESC, id DESC LIMIT ?""",
+                    (selected_status, limit),
+                ).fetchall()
+            return [self._serialize(row, connection) for row in rows]
+
+    def summary(self, limit: int = 3) -> dict[str, object]:
+        """Return the open-item count and newest captures for the home page."""
+        if not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100")
+        with self._connection() as connection:
+            open_count = connection.execute(
+                "SELECT COUNT(*) FROM inbox_items WHERE status = 'open'"
+            ).fetchone()[0]
+            rows = connection.execute(
+                """SELECT * FROM inbox_items WHERE status = 'open'
+                   ORDER BY captured_at DESC, id DESC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+            return {
+                "open_count": int(open_count),
+                "recent": [self._serialize(row, connection) for row in rows],
+            }
+
     @staticmethod
     def _save_tags(connection: sqlite3.Connection, item_id: int, tags: Iterable[str] | str | None) -> None:
         connection.execute("DELETE FROM inbox_item_tags WHERE item_id = ?", (item_id,))
@@ -259,6 +300,52 @@ class InboxStore:
     def tag(self, item_id: int | str, tags: Iterable[str] | str | None) -> dict[str, object] | None:
         """Replace the tags on an open inbox item."""
         return self._change_open(item_id, tags=tags)
+
+    def batch_tag(
+        self, item_ids: Iterable[int | str], tags: Iterable[str] | str | None
+    ) -> list[dict[str, object]]:
+        """Add tags to each selected open item, keeping its existing tags."""
+        identifiers = list(dict.fromkeys(int(item_id) for item_id in item_ids))
+        if not identifiers:
+            return []
+        additions = _tags(tags)
+        placeholders = ", ".join("?" for _ in identifiers)
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                f"SELECT * FROM inbox_items WHERE status = 'open' AND id IN ({placeholders})",
+                identifiers,
+            ).fetchall()
+            by_id = {int(row["id"]): row for row in rows}
+            updated = []
+            for identifier in identifiers:
+                row = by_id.get(identifier)
+                if row is None:
+                    continue
+                existing = self._serialize(row, connection)["tags"]
+                self._save_tags(connection, identifier, [*existing, *additions])
+                connection.execute(
+                    "UPDATE inbox_items SET updated_at = ? WHERE id = ? AND status = 'open'",
+                    (_timestamp(), identifier),
+                )
+                updated_row = connection.execute(
+                    "SELECT * FROM inbox_items WHERE id = ?", (identifier,)
+                ).fetchone()
+                updated.append(self._serialize(updated_row, connection))
+            return updated
+
+    def discard(self, item_id: int | str) -> bool:
+        """Permanently remove an open capture and its inbox-tag links."""
+        try:
+            identifier = int(item_id)
+        except (TypeError, ValueError):
+            return False
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            result = connection.execute(
+                "DELETE FROM inbox_items WHERE id = ? AND status = 'open'", (identifier,)
+            )
+            return result.rowcount > 0
 
     def archive(self, item_id: int | str) -> dict[str, object] | None:
         """Archive an open inbox item so it leaves the daily review."""

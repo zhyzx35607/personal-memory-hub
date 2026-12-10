@@ -5,6 +5,7 @@
 ## 功能亮点
 
 - 搜索笔记、收件箱和导入的对话，可按标签、人物、项目和日期筛选。
+- 在首页快速保存一句话或网页链接，稍后在收集箱补标签、编辑内容并转为正式记忆。
 - 将常用关键词、标签和日期筛选保存为智能集合，从侧栏快速打开；集合会重新搜索记忆，新加入的匹配内容会自动出现。
 - 找出内容相近的记忆候选组，并查看原文和来源后逐组选择合并或保留。
 - 在记忆之间建立带说明的关联，从任一条记忆双向浏览相关内容。
@@ -57,6 +58,36 @@ memory-hub delete <记录编号>
 ```
 
 搜索支持 `--tag`、`--person`、`--project`、`--after YYYY-MM-DD`、`--before YYYY-MM-DD` 和 `--timeline`。加上 `--json` 可输出 JSON。通过 `--db PATH` 或 `MEMORY_HUB_DB` 环境变量可以选择数据库。默认数据库位于 `${XDG_DATA_HOME:-~/.local/share}/memory-hub/memory.db`。
+
+## 快速收集箱
+
+运行 `memory-hub serve` 打开首页，在“快速收集”框中写下一句话或粘贴 `https://` 链接，点击“保存到收集箱”即可先保存再继续工作。首页显示未整理数量和最近收集内容；“查看全部收集”或导航中的“收集箱”会打开 `/inbox`，可在其中编辑内容、设置标签、批量给选中条目追加标签、补充正式记忆标题并转为可搜索的记忆，或丢弃不需要的条目。直接粘贴的网址会作为来源链接保留。
+
+也可以直接调用本地 JSON API。新增收集内容只需提供正文或网址：
+
+```sh
+curl -X POST http://127.0.0.1:8000/api/inbox \
+  -H 'Content-Type: application/json' \
+  -d '{"content":"周五试用新的备份流程"}'
+
+curl -X POST http://127.0.0.1:8000/api/inbox \
+  -H 'Content-Type: application/json' \
+  -d '{"content":"https://example.com/article"}'
+```
+
+列出未整理条目可使用 `GET /api/inbox?status=open&limit=100`，首页摘要由 `GET /api/inbox/summary` 提供。按返回结果中的收集编号，可以编辑正文或设置标签；`batch-tag` 会将标签追加到多条选中内容。转换为正式记忆时可提交标题和可选标签，之后用已有搜索功能查找：
+
+```sh
+curl -X POST http://127.0.0.1:8000/api/inbox/1/edit \
+  -H 'Content-Type: application/json' -d '{"content":"整理后的备份流程记录"}'
+curl -X POST http://127.0.0.1:8000/api/inbox/batch-tag \
+  -H 'Content-Type: application/json' -d '{"ids":[1,2],"tags":["工作","待整理"]}'
+curl -X POST http://127.0.0.1:8000/api/inbox/1/promote \
+  -H 'Content-Type: application/json' -d '{"title":"备份流程"}'
+memory-hub search "备份流程"
+```
+
+通过 `POST /api/inbox/{编号}/discard` 可丢弃未整理条目。收集箱页面和首页共用当前本地 SQLite 数据库，刷新页面后仍可继续整理。
 
 ## 智能集合
 

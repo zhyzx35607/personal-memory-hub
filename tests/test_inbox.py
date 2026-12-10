@@ -77,3 +77,27 @@ def test_promotion_preserves_capture_date_for_search() -> None:
     matches = inbox.memories.search("backup policy", after="2024-02-03", before="2024-02-03")
     assert [result["id"] for result in matches] == [memory["id"]]
     inbox.close()
+
+
+def test_list_batch_tag_and_discard_open_captures() -> None:
+    inbox = InboxStore(":memory:")
+    first = inbox.capture("First quick thought", tags=["idea"])
+    second = inbox.capture("https://example.com/quick-link")
+    with inbox._connection() as connection:
+        connection.execute(
+            "UPDATE inbox_items SET updated_at = '2000-01-01T00:00:00+00:00'"
+        )
+
+    listed = inbox.list_items()
+    assert [item["id"] for item in listed] == [second["id"], first["id"]]
+    assert inbox.summary() == {"open_count": 2, "recent": listed[:3]}
+    tagged = inbox.batch_tag([first["id"], second["id"]], ["later", "idea"])
+    assert {item["id"]: item["tags"] for item in tagged} == {
+        first["id"]: ["idea", "later"],
+        second["id"]: ["idea", "later"],
+    }
+    assert all(item["updated_at"] > "2000-01-01T00:00:00+00:00" for item in tagged)
+    assert inbox.discard(second["id"])
+    assert not inbox.discard(second["id"])
+    assert [item["id"] for item in inbox.list_items()] == [first["id"]]
+    inbox.close()

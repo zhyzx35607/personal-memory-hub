@@ -90,6 +90,15 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 <h1>个人记忆库</h1>
 <p><a href="/review" id="review-link">今日复习</a> · <a href="/daily-review">按日回顾</a> · <a href="/weekly-review">每周回顾</a> · <a href="/reading-queue">待读清单</a> · <a href="/duplicates">相似记忆审阅</a> · <a href="/timeline">时间线</a> · <a href="/weekly-digest">知识周报</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a> · <a href="/project-packs">项目资料包</a> · <a href="#bookmark-import">导入书签</a></p>
 <p class="muted">搜索笔记与收件箱记录，并查看时间线和来源上下文。</p>
+<section class="pack-controls" aria-labelledby="quick-inbox-title">
+  <h2 id="quick-inbox-title">快速收集 <span id="inbox-open-count" class="muted"></span></h2>
+  <form id="quick-inbox-form">
+    <label>先记下来，稍后再整理<textarea id="quick-inbox-content" required placeholder="写下一句话，或粘贴网页链接" rows="2"></textarea></label>
+    <div class="pack-actions"><button>保存到收集箱</button><a href="/inbox">查看全部收集</a></div>
+  </form>
+  <p id="quick-inbox-status" class="muted" aria-live="polite"></p>
+  <div id="inbox-recent" aria-live="polite"></div>
+</section>
 <section class="pack-controls" id="bookmark-import" aria-labelledby="bookmark-import-title">
   <h2 id="bookmark-import-title">导入浏览器书签</h2>
   <p class="muted">选择浏览器导出的书签 HTML，先检查标题和文件夹层级，再确认导入。不会抓取网页正文。</p>
@@ -177,6 +186,52 @@ const bundleTitle = document.querySelector('#bundle-title');
 const bundleDownload = document.querySelector('#bundle-download');
 const bundleStatus = document.querySelector('#bundle-status');
 const selectedMemories = new Map();
+const quickInboxForm = document.querySelector('#quick-inbox-form');
+const quickInboxContent = document.querySelector('#quick-inbox-content');
+const quickInboxStatus = document.querySelector('#quick-inbox-status');
+const inboxOpenCount = document.querySelector('#inbox-open-count');
+const inboxRecent = document.querySelector('#inbox-recent');
+
+async function loadInboxSummary() {
+  try {
+    const response = await fetch('/api/inbox/summary');
+    const summary = await response.json();
+    if (!response.ok) throw Error(summary.error || '无法读取收集箱');
+    inboxOpenCount.textContent = `· ${summary.open_count} 条未整理`;
+    inboxRecent.replaceChildren();
+    for (const item of summary.recent) {
+      const entry = document.createElement('p');
+      const link = document.createElement('a');
+      link.href = '/inbox';
+      link.textContent = item.content;
+      entry.append(link);
+      inboxRecent.append(entry);
+    }
+  } catch (error) {
+    quickInboxStatus.textContent = error.message;
+  }
+}
+
+quickInboxForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  quickInboxStatus.textContent = '';
+  try {
+    const response = await fetch('/api/inbox', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: quickInboxContent.value, source: 'web' }),
+    });
+    const item = await response.json();
+    if (!response.ok) throw Error(item.error || '无法保存到收集箱');
+    quickInboxForm.reset();
+    quickInboxStatus.textContent = '已保存到收集箱。';
+    await loadInboxSummary();
+  } catch (error) {
+    quickInboxStatus.textContent = error.message;
+  }
+});
+
+loadInboxSummary();
 
 function renderBundleSelection() {
   bundleSelected.replaceChildren();
@@ -3104,110 +3159,146 @@ _INBOX_PAGE = r'''<!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>每日复盘 · 个人记忆库</title>
+<title>快速收集箱 · 个人记忆库</title>
 <style>
-body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
-form, article { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 980px; margin: 2rem auto; padding: 0 1rem; }
+form, article, .toolbar { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
 label { display: block; margin: .6rem 0; }
 input, textarea { display: block; width: 100%; box-sizing: border-box; padding: .55rem; border: 1px solid #b9c2cc; border-radius: 5px; margin-top: .2rem; font: inherit; }
 textarea { min-height: 5rem; }
 button { padding: .5rem .7rem; margin: .2rem; background: #145fc0; color: white; border: 0; border-radius: 5px; cursor: pointer; }
+button.secondary { background: #526171; }
+button.danger { background: #a43a3a; }
+button:disabled { opacity: .6; cursor: wait; }
 .muted { color: #65717e; font-size: .9rem; }
 .pill { display: inline-block; background: #edf2f7; padding: .2rem .5rem; border-radius: 1rem; font-size: .82rem; margin: .15rem; }
-.related { border-left: 3px solid #d1d8df; padding: .4rem .7rem; margin: .4rem 0; }
+.meta { color: #65717e; font-size: .9rem; }
+.content { white-space: pre-wrap; overflow-wrap: anywhere; margin: .7rem 0; }
+.actions { display: flex; gap: .35rem; flex-wrap: wrap; margin-top: .7rem; }
+.select-item { display: flex; gap: .5rem; align-items: start; }
+.select-item input { width: auto; margin-top: .35rem; }
 a { color: #145fc0; }
-pre { white-space: pre-wrap; font: inherit; }
 </style>
 <body>
-<h1>每日记忆复盘</h1>
-<p><a href="/">搜索记忆</a> · <a href="/people">联系人</a> · <a href="/profiles/">资料页</a></p>
+<h1>快速收集箱</h1>
+<p><a href="/">搜索记忆</a> · <a href="/inbox">收集箱</a> · <a href="/review">今日复习</a> · <a href="/people">联系人</a></p>
 <form id="capture">
-  <label>记录想法、链接或决定<textarea name="content" required></textarea></label>
-  <label>标签（用逗号分隔）<input name="tags"></label>
-  <label>来源<input name="source" placeholder="会议、浏览器等"></label>
-  <label>来源网址<input name="source_url" type="url" placeholder="https://example.com/article"></label>
-  <button>记录</button>
+  <label>先记下来，稍后再整理<textarea name="content" required autofocus placeholder="写下一句话，或直接粘贴 https://... 链接"></textarea></label>
+  <label>标签（可选，用逗号分隔）<input name="tags" placeholder="例如：待读, 灵感"></label>
+  <button>立即保存</button>
 </form>
-<div id="status" class="muted"></div>
+<section class="toolbar" aria-label="批量操作">
+  <strong id="count">正在加载未整理条目…</strong>
+  <label>给选中条目追加标签<input id="batch-tags" placeholder="用逗号分隔，例如：本周整理"></label>
+  <button id="batch-tag" type="button">批量添加标签</button>
+  <button id="refresh" class="secondary" type="button">刷新</button>
+</section>
+<div id="status" class="muted" aria-live="polite"></div>
 <main id="items"></main>
 <script>
 const status = document.querySelector('#status');
 const items = document.querySelector('#items');
+const count = document.querySelector('#count');
 const captureForm = document.querySelector('#capture');
+const batchTags = document.querySelector('#batch-tags');
+
 async function request(path, data) {
   const response = await fetch(path, {
-    method: data ? 'POST' : 'GET',
-    headers: data ? { 'Content-Type': 'application/json' } : {},
-    body: data ? JSON.stringify(data) : undefined,
+    method: data === undefined ? 'GET' : 'POST',
+    headers: data === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: data === undefined ? undefined : JSON.stringify(data),
   });
   const value = await response.json();
   if (!response.ok) throw Error(value.error || '请求失败');
   return value;
 }
+
+function selectedIds() {
+  return [...document.querySelectorAll('input[data-item-id]:checked')].map(input => Number(input.dataset.itemId));
+}
+
 function render(item) {
   const article = document.createElement('article');
+  const select = document.createElement('label');
+  select.className = 'select-item';
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox'; checkbox.dataset.itemId = item.id;
+  select.append(checkbox, document.createTextNode(`选择条目 #${item.id}`));
   const heading = document.createElement('h2');
-  heading.textContent = `收件箱条目 #${item.id}`;
-  const date = document.createElement('div');
-  date.className = 'muted';
-  date.textContent = `${item.captured_at} · ${item.source || '未注明来源'}`;
-  const content = document.createElement('pre');
-  content.textContent = item.content;
-  article.append(heading, date, content);
+  heading.textContent = `收集于 ${item.captured_at}`;
+  const meta = document.createElement('div');
+  meta.className = 'meta';
+  meta.textContent = item.source ? `来源：${item.source}` : '来源：网页快速收集';
+  const content = document.createElement('div');
+  content.className = 'content'; content.textContent = item.content;
+  article.append(select, heading, meta, content);
   if (item.source_url && /^https?:\/\//i.test(item.source_url)) {
     const source = document.createElement('a');
-    source.href = item.source_url;
-    source.rel = 'noreferrer';
-    source.textContent = '打开来源网址';
+    source.href = item.source_url; source.rel = 'noreferrer'; source.target = '_blank'; source.textContent = item.source_url;
     article.append(source);
   }
+  const tags = document.createElement('div');
   for (const tag of item.tags || []) {
-    const pill = document.createElement('span');
-    pill.className = 'pill'; pill.textContent = `#${tag}`; article.append(pill);
+    const pill = document.createElement('span'); pill.className = 'pill'; pill.textContent = `#${tag}`; tags.append(pill);
   }
-  for (const memory of item.related_memories || []) {
-    const related = document.createElement('div');
-    related.className = 'related';
-    const link = document.createElement('a');
-    link.href = `/records/${memory.id}`;
-    link.textContent = `记忆 #${memory.id}：${memory.title || memory.snippet || memory.content}`;
-    related.append(link);
-    article.append(related);
-  }
-  const actions = document.createElement('p');
-  for (const [label, action] of [
-    ['编辑', async () => { const text = prompt('编辑收件箱条目', item.content); if (text !== null) await request(`/api/inbox/${item.id}/edit`, { content: text }); }],
-    ['标签', async () => { const text = prompt('请输入标签，用逗号分隔', (item.tags || []).join(', ')); if (text !== null) await request(`/api/inbox/${item.id}/tag`, { tags: text.split(',').map(tag => tag.trim()).filter(Boolean) }); }],
-    ['提升为记忆', async () => { await request(`/api/inbox/${item.id}/promote`, {}); }],
-    ['归档', async () => { await request(`/api/inbox/${item.id}/archive`, {}); }],
-  ]) {
-    const button = document.createElement('button'); button.textContent = label;
-    button.addEventListener('click', async () => { try { await action(); await load(); } catch (error) { status.textContent = error.message; } });
+  article.append(tags);
+  const actions = document.createElement('div'); actions.className = 'actions';
+  const run = (label, handler, className = '') => {
+    const button = document.createElement('button'); button.type = 'button'; button.textContent = label; if (className) button.className = className;
+    button.addEventListener('click', async () => { button.disabled = true; try { await handler(); await load(); } catch (error) { status.textContent = error.message; button.disabled = false; } });
     actions.append(button);
-  }
+  };
+  run('编辑内容', async () => {
+    const value = prompt('编辑收集内容', item.content);
+    if (value !== null) await request(`/api/inbox/${item.id}/edit`, { content: value });
+  });
+  run('设置标签', async () => {
+    const value = prompt('设置标签，用逗号分隔', (item.tags || []).join(', '));
+    if (value !== null) await request(`/api/inbox/${item.id}/tag`, { tags: value.split(',').map(tag => tag.trim()).filter(Boolean) });
+  });
+  run('转为正式记忆', async () => {
+    const title = prompt('正式记忆标题（可留空）', '');
+    if (title !== null) await request(`/api/inbox/${item.id}/promote`, { title: title.trim() || null });
+  });
+  run('丢弃', async () => {
+    if (confirm('确定丢弃这条收集内容吗？')) await request(`/api/inbox/${item.id}/discard`, {});
+  }, 'danger');
   article.append(actions);
   return article;
 }
+
 async function load() {
   items.replaceChildren();
   try {
-    const values = await request('/api/inbox?date=today');
-    status.textContent = values.length ? `今天有 ${values.length} 条待复盘` : '今天没有待复盘条目。';
+    const values = await request('/api/inbox?status=open&limit=500');
+    count.textContent = `还有 ${values.length} 条未整理内容`;
+    status.textContent = values.length ? '选中条目后可以批量添加标签。' : '收集箱是空的，先记录一条想法吧。';
     for (const item of values) items.append(render(item));
-  } catch (error) { status.textContent = error.message; }
+  } catch (error) { count.textContent = '无法读取收集箱'; status.textContent = error.message; }
 }
+
 captureForm.addEventListener('submit', async event => {
-  event.preventDefault(); const form = new FormData(captureForm);
+  event.preventDefault();
   try {
+    const form = new FormData(captureForm);
     await request('/api/inbox', {
       content: form.get('content'),
       tags: String(form.get('tags') || '').split(',').map(tag => tag.trim()).filter(Boolean),
-      source: form.get('source') || null,
-      source_url: form.get('source_url') || null,
+      source: 'web',
     });
-    captureForm.reset(); await load();
+    captureForm.reset(); status.textContent = '已保存。'; await load();
   } catch (error) { status.textContent = error.message; }
 });
+
+document.querySelector('#batch-tag').addEventListener('click', async () => {
+  const ids = selectedIds();
+  const tags = batchTags.value.split(',').map(tag => tag.trim()).filter(Boolean);
+  if (!ids.length) { status.textContent = '请先选择要添加标签的条目。'; return; }
+  if (!tags.length) { status.textContent = '请输入至少一个标签。'; return; }
+  try { await request('/api/inbox/batch-tag', { ids, tags }); batchTags.value = ''; status.textContent = '标签已批量添加。'; await load(); }
+  catch (error) { status.textContent = error.message; }
+});
+document.querySelector('#refresh').addEventListener('click', load);
 load();
 </script>
 </body>
@@ -3774,11 +3865,26 @@ def create_handler(
             if parsed.path in {"/api/inbox", "/api/inbox/review"}:
                 values = parse_qs(parsed.query)
                 try:
-                    items = inbox_store.review(
-                        on=values.get("date", ["today"])[0],
-                        limit=int(values.get("limit", ["100"])[0]),
-                    )
+                    limit = int(values.get("limit", ["100"])[0])
+                    if parsed.path == "/api/inbox" and "status" in values:
+                        items = inbox_store.list_items(
+                            status=values["status"][0], limit=limit
+                        )
+                    else:
+                        items = inbox_store.review(
+                            on=values.get("date", ["today"])[0], limit=limit
+                        )
                     self._json(200, items)
+                except (ValueError, TypeError) as error:
+                    self._json(400, {"error": str(error)})
+                return
+            if parsed.path == "/api/inbox/summary":
+                values = parse_qs(parsed.query)
+                try:
+                    self._json(
+                        200,
+                        inbox_store.summary(limit=int(values.get("limit", ["3"])[0])),
+                    )
                 except (ValueError, TypeError) as error:
                     self._json(400, {"error": str(error)})
                 return
@@ -4447,6 +4553,21 @@ def create_handler(
                         ))
                         return
 
+                    if parsed.path == "/api/inbox/batch-tag":
+                        item_ids = payload.get("ids")
+                        tags = payload.get("tags")
+                        if not isinstance(item_ids, list) or not all(
+                            isinstance(item_id, int) and not isinstance(item_id, bool)
+                            for item_id in item_ids
+                        ):
+                            raise ValueError("ids must be a list of integers")
+                        if not isinstance(tags, list) or not all(
+                            isinstance(tag, str) for tag in tags
+                        ):
+                            raise ValueError("tags must be a list of strings")
+                        self._json(200, inbox_store.batch_tag(item_ids, tags))
+                        return
+
                     parts = parsed.path.strip("/").split("/")
                     if len(parts) != 4:
                         self._json(404, {"error": "Not found"})
@@ -4464,6 +4585,13 @@ def create_handler(
                         result = inbox_store.tag(item_id, tags)
                     elif action == "archive":
                         result = inbox_store.archive(item_id)
+                    elif action == "discard":
+                        deleted = inbox_store.discard(item_id)
+                        self._json(
+                            200 if deleted else 404,
+                            {"deleted": True} if deleted else {"error": "Inbox item not found"},
+                        )
+                        return
                     elif action == "promote":
                         title = payload.get("title")
                         tags = payload.get("tags")
