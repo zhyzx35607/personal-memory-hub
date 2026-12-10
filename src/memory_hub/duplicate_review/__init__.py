@@ -72,10 +72,66 @@ def _similarity(
     return dot / (left_norm * right_norm) if left_norm and right_norm else 0.0
 
 
-def find_groups(store: MemoryStore, threshold: float = 0.48) -> list[dict[str, object]]:
+def _matches_query(record: dict[str, object], q: str) -> bool:
+    if not q:
+        return True
+    text = " ".join((str(record.get("title") or ""), str(record.get("content") or ""))).casefold()
+    query_terms = re.findall(r"[\u3400-\u9fff]+|[a-z0-9]+", q.casefold())
+    return bool(query_terms) and all(term in text for term in query_terms)
+
+
+def _matches_tag(record: dict[str, object], tag: str) -> bool:
+    return not tag or tag.casefold() in {
+        str(value).casefold() for value in record.get("tags", []) or []
+    }
+
+
+def _snippet(record: dict[str, object], other_tokens: Counter[str]) -> str:
+    content = str(record.get("content") or "")
+    title = str(record.get("title") or "")
+    candidates = [
+        part.strip()
+        for part in re.split(r"(?<=[.!?。！？])\s*|[\r\n]+", content)
+        if part.strip()
+    ]
+    if title:
+        candidates.append(title)
+    if not candidates:
+        candidates = [content or title]
+
+    def rank(candidate: str) -> tuple[float, int, int]:
+        tokens = _tokens({"title": "", "content": candidate})
+        overlap = sum(min(count, other_tokens.get(token, 0)) for token, count in tokens.items())
+        return overlap / math.sqrt(max(1, len(candidate))), overlap, -len(candidate)
+
+    selected = max(candidates, key=rank)
+    if len(selected) > 180:
+        source = selected
+        common = sorted(
+            (token for token in other_tokens if token in source.casefold()),
+            key=len,
+            reverse=True,
+        )
+        position = source.casefold().find(common[0]) if common else 0
+        start = max(0, position - 55)
+        start = min(start, len(source) - 180)
+        selected = ("…" if start else "") + source[start:start + 180].strip()
+        if start + 180 < len(source):
+            selected += "…"
+    return selected
+
+
+def find_groups(
+    store: MemoryStore,
+    threshold: float = 0.48,
+    q: str | None = None,
+    tag: str | None = None,
+) -> list[dict[str, object]]:
     """Return similar note pairs with complete source and record details."""
     if not 0 <= threshold <= 1:
         raise ValueError("相似度阈值必须在 0 到 1 之间")
+    query = (q or "").strip()
+    selected_tag = (tag or "").strip()
     with store._connection() as connection:
         _ensure_schema(connection)
         rows = connection.execute("SELECT * FROM notes WHERE record_type = 'note' ORDER BY id").fetchall()
@@ -98,6 +154,14 @@ def find_groups(store: MemoryStore, threshold: float = 0.48) -> list[dict[str, o
     for left_index, right_index in combinations(range(count), 2):
         left = records[left_index]
         right = records[right_index]
+        if query and not (
+            _matches_query(left, query) or _matches_query(right, query)
+        ):
+            continue
+        if selected_tag and not (
+            _matches_tag(left, selected_tag) or _matches_tag(right, selected_tag)
+        ):
+            continue
         key = _group_key((int(left["id"]), int(right["id"])))
         if key in reviewed:
             continue
@@ -107,6 +171,8 @@ def find_groups(store: MemoryStore, threshold: float = 0.48) -> list[dict[str, o
                 "id": f"{left['id']}-{right['id']}",
                 "score": round(score, 4),
                 "records": [left, right],
+                "snippet_left": _snippet(left, token_sets[right_index]),
+                "snippet_right": _snippet(right, token_sets[left_index]),
             })
     groups.sort(key=lambda group: (-float(group["score"]), str(group["id"])))
     return groups
