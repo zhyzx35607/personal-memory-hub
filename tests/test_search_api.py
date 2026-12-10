@@ -58,14 +58,24 @@ def test_phrase_ranking_date_range_and_linked_filters(tmp_path: Path) -> None:
 
 def test_browser_api_and_source_record_navigation(tmp_path: Path) -> None:
     store = MemoryStore(tmp_path / "browser.sqlite3")
-    record = store.add("Launch decision for the demo.", project="demo")
+    record = store.add(
+        "Launch decision for the demo.", project="demo", people=["Ada Lovelace"]
+    )
+    store.add("Launch decision for another demo.", project="demo", people=["Grace Hopper"])
     server = HTTPServer(("127.0.0.1", 0), create_handler(store))
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     base = f"http://127.0.0.1:{server.server_port}"
     try:
-        with urlopen(base + "/api/timeline?q=launch+decision&project=demo") as response:
+        with urlopen(
+            base + "/api/timeline?q=launch+decision&person=Ada+Lovelace"
+        ) as response:
             timeline = json.load(response)
+        assert [
+            memory["id"]
+            for group in timeline["groups"]
+            for memory in group["results"]
+        ] == [record["id"]]
         assert timeline["groups"][0]["results"][0]["source_action"]["href"] == f"/records/{record['id']}"
 
         with urlopen(base + f"/api/records/{record['id']}") as response:

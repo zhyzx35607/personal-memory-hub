@@ -1069,6 +1069,16 @@ if (profileMatch) {
     })
     .catch(error => { status.textContent = error.message; });
 } else if (recordMatch) {
+  const requestedReturn = new URLSearchParams(location.search).get('return_to');
+  let timelineReturn = '';
+  if (requestedReturn) {
+    try {
+      const destination = new URL(requestedReturn, location.origin);
+      if (destination.origin === location.origin && destination.pathname === '/timeline') {
+        timelineReturn = destination.pathname + destination.search + destination.hash;
+      }
+    } catch { /* Ignore malformed return destinations. */ }
+  }
   fetch('/api/records/' + recordMatch[1])
     .then(response => response.json())
     .then(record => {
@@ -1367,6 +1377,14 @@ if (profileMatch) {
           date.textContent = String(memory.created_at || '').slice(0, 10);
           const summary = document.createElement('p');
           summary.textContent = memory.match_summary || '';
+          const tags = document.createElement('p');
+          tags.className = 'meta';
+          for (const value of memory.tags || []) {
+            const tag = document.createElement('span');
+            tag.className = 'pill';
+            tag.textContent = `#${value}`;
+            tags.append(tag);
+          }
           const open = document.createElement('a');
           open.href = `/records/${memory.id}`;
           open.textContent = '打开原记忆';
@@ -1392,7 +1410,9 @@ if (profileMatch) {
               relatedStatus.textContent = error.message;
             }
           });
-          item.append(title, date, summary, open, document.createTextNode(' · '), hide);
+          item.append(title, date, summary);
+          if (tags.childElementCount) item.append(tags);
+          item.append(open, document.createTextNode(' · '), hide);
           return item;
         }
 
@@ -3040,6 +3060,8 @@ _TIMELINE_PAGE = r'''<!doctype html>
 body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
 form, article { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
 form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .7rem; }
+.timeline-jumps { display: flex; align-items: end; gap: .7rem; flex-wrap: wrap; }
+.timeline-jumps label { min-width: 170px; }
 label { font-size: .9rem; }
 input, select { display: block; width: 100%; box-sizing: border-box; padding: .55rem; border: 1px solid #b9c2cc; border-radius: 5px; margin-top: .2rem; font: inherit; }
 button { padding: .6rem; background: #145fc0; color: white; border: 0; border-radius: 5px; cursor: pointer; align-self: end; }
@@ -3056,18 +3078,40 @@ pre { white-space: pre-wrap; font: inherit; margin-bottom: 0; }
 <p class="muted">按记录日期或事件发生日期浏览记忆。没有发生日期的记忆会显示在记录日期时间线中。</p>
 <form id="timeline-filters">
   <label>关键词<input name="q" placeholder="搜索记忆"></label>
+  <label>人物<input name="person" placeholder="输入人物姓名"></label>
   <label>标签<input name="tag" placeholder="旅行"></label>
   <label>日期依据<select name="basis"><option value="occurrence">事件发生日期</option><option value="capture">记录日期</option></select></label>
   <label>开始日期<input name="after" type="date"></label>
   <label>结束日期<input name="before" type="date"></label>
   <button>查看时间线</button>
 </form>
+<div class="timeline-jumps" aria-label="时间线跳转">
+  <label>年份和月份<input id="timeline-month" type="month"></label>
+  <button id="jump-month" type="button">跳转到月份</button>
+  <label>具体日期<input id="timeline-day" type="date"></label>
+  <button id="jump-day" type="button">跳转到日期</button>
+</div>
 <div id="timeline-status" class="muted" aria-live="polite"></div>
 <main id="timeline-results"></main>
 <script>
 const form = document.querySelector('#timeline-filters');
 const status = document.querySelector('#timeline-status');
 const results = document.querySelector('#timeline-results');
+const monthField = document.querySelector('#timeline-month');
+const dayField = document.querySelector('#timeline-day');
+
+function timelineParameters() {
+  const parameters = new URLSearchParams(new FormData(form));
+  for (const [key, value] of [...parameters]) if (!value) parameters.delete(key);
+  if (monthField.value) parameters.set('month', monthField.value);
+  if (dayField.value) parameters.set('day', dayField.value);
+  return parameters;
+}
+
+function updateTimelineUrl(parameters = timelineParameters()) {
+  const query = parameters.toString();
+  history.replaceState(null, '', '/timeline' + (query ? '?' + query : ''));
+}
 
 function appendEntry(group, item, groupDate) {
   const article = document.createElement('article');
@@ -3094,14 +3138,24 @@ function appendEntry(group, item, groupDate) {
   const open = document.createElement('a');
   open.href = `/records/${item.id}`;
   open.textContent = '打开记忆';
+  open.addEventListener('click', () => {
+    const state = timelineParameters();
+    state.set('scroll', String(Math.round(window.scrollY)));
+    const detail = new URL(open.href);
+    detail.searchParams.set('return_to', '/timeline?' + state.toString());
+    open.href = detail.href;
+  });
   article.append(heading, timelineDate, savedDate, text, metadata, open);
   group.append(article);
 }
 
-async function loadTimeline(event) {
-  event?.preventDefault();
+async function loadTimeline({ restoreScroll = false } = {}) {
+  const restoredPosition = restoreScroll
+    ? Number(new URLSearchParams(location.search).get('scroll')) || 0
+    : 0;
   const parameters = new URLSearchParams(new FormData(form));
   for (const [key, value] of [...parameters]) if (!value) parameters.delete(key);
+  updateTimelineUrl();
   results.replaceChildren();
   status.textContent = '正在加载时间线…';
   try {
@@ -3110,6 +3164,7 @@ async function loadTimeline(event) {
     if (!response.ok) throw Error(timeline.error || '无法加载时间线');
     if (!timeline.groups.length) {
       status.textContent = '没有找到符合这些筛选条件的记忆。';
+      if (restoreScroll) window.scrollTo(0, restoredPosition);
       return;
     }
     status.textContent = `${timeline.count} 条记忆`;
@@ -3135,17 +3190,42 @@ async function loadTimeline(event) {
       monthSection.append(dayHeading);
       for (const item of group.results) appendEntry(monthSection, item, group.date);
     }
+    if (restoreScroll) window.scrollTo(0, restoredPosition);
   } catch (error) {
     status.textContent = error.message;
   }
 }
 
-form.addEventListener('submit', loadTimeline);
-for (const [key, value] of new URLSearchParams(location.search)) {
+form.addEventListener('submit', event => {
+  event.preventDefault();
+  loadTimeline();
+});
+
+document.querySelector('#jump-month').addEventListener('click', () => {
+  const [year, month] = monthField.value.split('-').map(Number);
+  if (!year || !month) return;
+  form.elements.after.value = `${monthField.value}-01`;
+  form.elements.before.value = `${monthField.value}-${String(new Date(year, month, 0).getDate()).padStart(2, '0')}`;
+  dayField.value = '';
+  loadTimeline();
+});
+
+document.querySelector('#jump-day').addEventListener('click', () => {
+  if (!dayField.value) return;
+  form.elements.after.value = dayField.value;
+  form.elements.before.value = dayField.value;
+  monthField.value = dayField.value.slice(0, 7);
+  loadTimeline();
+});
+
+const initialParameters = new URLSearchParams(location.search);
+for (const [key, value] of initialParameters) {
   const field = form.elements.namedItem(key);
   if (field) field.value = value;
 }
-loadTimeline();
+monthField.value = initialParameters.get('month') || '';
+dayField.value = initialParameters.get('day') || '';
+loadTimeline({ restoreScroll: initialParameters.has('scroll') });
 </script>
 </body>
 </html>'''
@@ -4625,6 +4705,7 @@ def create_handler(
                         timeline = store.timeline(
                             query,
                             tags=values.get("tag", []),
+                            person=values.get("person", [None])[0],
                             after=values.get("after", values.get("from", [None]))[0],
                             before=values.get("before", values.get("to", [None]))[0],
                             basis=values.get("basis", values.get("date_basis", ["capture"]))[0],
