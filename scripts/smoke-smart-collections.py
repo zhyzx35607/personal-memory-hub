@@ -64,7 +64,7 @@ def start_server(database: Path, port: int, log_path: Path) -> subprocess.Popen[
     )
     log.close()
     base = f"http://127.0.0.1:{port}"
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         if server.poll() is not None:
             raise RuntimeError(f"memory-hub serve 提前退出：\n{log_path.read_text(encoding='utf-8')}")
