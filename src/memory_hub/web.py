@@ -431,12 +431,10 @@ function card(item, terms = [], isNeighbor = false) {
     metadata.append(label);
   }
   for (const person of item.people || []) {
-    metadata.append(linkedFilter('人物', person, 'person'));
-    metadata.append(profileLink('人物', person, 'person'));
     const page = document.createElement('a');
     page.className = 'pill';
     page.href = '/people?' + new URLSearchParams({ name: person });
-    page.textContent = '联系人页面';
+    page.textContent = `人物：${person}`;
     metadata.append(page);
   }
   const linkedProjects = item.projects || (item.project ? [item.project] : []);
@@ -1200,6 +1198,147 @@ if (profileMatch) {
         article.append(duplicateReview);
       }
       results.append(article);
+      {
+        const peopleSection = document.createElement('section');
+        const peopleHeading = document.createElement('h3');
+        peopleHeading.textContent = '相关人物';
+        const peopleStatus = document.createElement('p');
+        peopleStatus.className = 'muted';
+        peopleStatus.setAttribute('aria-live', 'polite');
+        const peopleList = document.createElement('div');
+        const personForm = document.createElement('form');
+        const suggestions = document.createElement('datalist');
+        suggestions.id = `people-suggestions-${record.id}`;
+        personForm.innerHTML = '<label>添加人物<input name="name" required placeholder="输入姓名或选择已有联系人"></label>' +
+          '<button>关联人物</button>';
+        personForm.elements.name.setAttribute('list', suggestions.id);
+        peopleSection.append(peopleHeading, peopleStatus, peopleList, personForm, suggestions);
+        results.append(peopleSection);
+
+        const linkedPeople = new Map();
+        const personApi = async (path, payload) => {
+          const response = await fetch(path, payload === undefined ? {} : {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          const value = await response.json();
+          if (!response.ok) throw Error(value.error || '人物关联操作失败');
+          return value;
+        };
+        const personNames = person => [person.name, person.display_name, ...(person.aliases || [])]
+          .filter(Boolean).map(value => value.trim().toLocaleLowerCase());
+        const renderPeople = () => {
+          peopleList.replaceChildren();
+          for (const person of linkedPeople.values()) {
+            const item = document.createElement('p');
+            item.className = 'meta';
+            const link = document.createElement('a');
+            link.href = `/people/${person.id}`;
+            link.className = 'pill';
+            link.textContent = person.display_name || person.name;
+            const remove = document.createElement('button');
+            remove.type = 'button';
+            remove.className = 'secondary';
+            remove.textContent = '移除';
+            remove.addEventListener('click', async () => {
+              remove.disabled = true;
+              try {
+                await personApi(`/api/people/${person.id}/unlink`, { memory_id: Number(record.id) });
+                linkedPeople.delete(Number(person.id));
+                renderPeople();
+                peopleStatus.textContent = '已移除人物关联。';
+              } catch (error) {
+                remove.disabled = false;
+                peopleStatus.textContent = error.message;
+              }
+            });
+            item.append(link, remove);
+            peopleList.append(item);
+          }
+          if (!linkedPeople.size) {
+            const empty = document.createElement('p');
+            empty.className = 'muted';
+            empty.textContent = '尚未关联人物。';
+            peopleList.append(empty);
+          }
+        };
+        const loadLinkedPeople = async () => {
+          const names = [...new Set((record.people || []).filter(Boolean))];
+          const candidates = await Promise.all(names.map(async name => {
+            try {
+              const found = await personApi('/api/people?' + new URLSearchParams({ q: name }));
+              return found.filter(person => personNames(person).includes(name.trim().toLocaleLowerCase()));
+            } catch (_) {
+              return [];
+            }
+          }));
+          const unique = new Map(candidates.flat().map(person => [Number(person.id), person]));
+          const details = await Promise.all([...unique.values()].map(async person => {
+            try {
+              return await personApi(`/api/people/${person.id}`);
+            } catch (_) {
+              return null;
+            }
+          }));
+          for (const person of details.filter(Boolean)) {
+            if (person.linked_memories.some(memory => Number(memory.id) === Number(record.id))) {
+              linkedPeople.set(Number(person.id), person);
+            }
+          }
+          renderPeople();
+        };
+        let lookupTimer;
+        let lookupSequence = 0;
+        personForm.elements.name.addEventListener('input', () => {
+          clearTimeout(lookupTimer);
+          const query = personForm.elements.name.value.trim();
+          suggestions.replaceChildren();
+          if (!query) return;
+          const sequence = ++lookupSequence;
+          lookupTimer = setTimeout(async () => {
+            try {
+              const people = await personApi('/api/people?' + new URLSearchParams({ q: query }));
+              if (sequence !== lookupSequence || query !== personForm.elements.name.value.trim()) return;
+              for (const person of people) {
+                const option = document.createElement('option');
+                option.value = person.display_name || person.name;
+                option.label = person.display_name === person.name
+                  ? person.name : `${person.display_name}（${person.name}）`;
+                suggestions.append(option);
+              }
+            } catch (_) {
+              suggestions.replaceChildren();
+            }
+          }, 120);
+        });
+        personForm.addEventListener('submit', async event => {
+          event.preventDefault();
+          const name = personForm.elements.name.value.trim();
+          if (!name) return;
+          const button = personForm.querySelector('button');
+          button.disabled = true;
+          try {
+            const people = await personApi('/api/people?' + new URLSearchParams({ q: name }));
+            const exact = people.filter(person => personNames(person).includes(name.toLocaleLowerCase()));
+            if (exact.length > 1) throw Error('找到多个匹配人物，请从建议中选择。');
+            const person = exact[0] || await personApi('/api/people', { name });
+            await personApi(`/api/people/${person.id}/link`, { memory_id: Number(record.id) });
+            const detail = await personApi(`/api/people/${person.id}`);
+            linkedPeople.set(Number(person.id), detail);
+            renderPeople();
+            personForm.reset();
+            suggestions.replaceChildren();
+            peopleStatus.textContent = '人物关联已保存。';
+          } catch (error) {
+            peopleStatus.textContent = error.message;
+          } finally {
+            button.disabled = false;
+          }
+        });
+        renderPeople();
+        loadLinkedPeople().catch(error => { peopleStatus.textContent = error.message; });
+      }
       {
         const relatedSection = document.createElement('section');
         relatedSection.id = 'related-memories';
