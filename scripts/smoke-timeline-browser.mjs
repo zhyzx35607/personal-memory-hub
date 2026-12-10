@@ -169,7 +169,7 @@ class Cdp {
       const pending = this.pending.get(message.id);
       if (!pending) return;
       this.pending.delete(message.id);
-      if (message.error) pending.reject(new Error(message.error.message));
+      if (message.error) pending.reject(new Error(`${pending.method}: ${message.error.message}`));
       else pending.resolve(message.result);
     });
   }
@@ -178,7 +178,7 @@ class Cdp {
     await this.ready;
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      this.pending.set(id, { method, resolve, reject });
       this.socket.send(JSON.stringify({ id, method, params }));
       setTimeout(() => {
         const pending = this.pending.get(id);
@@ -269,6 +269,25 @@ async function setPersonAndTag(cdp, person, tag) {
   return actualPerson;
 }
 
+async function assertPageMatchesTimelineApi(cdp) {
+  const result = await cdp.evaluate(`(async () => {
+    const form = document.querySelector('#timeline-filters');
+    const parameters = new URLSearchParams(new FormData(form));
+    const response = await fetch('/api/timeline?' + parameters.toString());
+    if (!response.ok) throw new Error('筛选时间线 API 返回 HTTP ' + response.status);
+    const timeline = await response.json();
+    const apiIds = timeline.groups.flatMap(group => (group.results || []).map(record => Number(record.id))).sort((a, b) => a - b);
+    const pageIds = Array.from(document.querySelectorAll('#timeline-results a[href]'))
+      .map(link => Number((link.getAttribute('href') || '').match(/\\/records\\/(\\d+)/)?.[1]))
+      .filter(Number.isFinite)
+      .sort((a, b) => a - b);
+    return { apiIds, pageIds };
+  })()`);
+  if (JSON.stringify(result.apiIds) !== JSON.stringify(result.pageIds)) {
+    fail(`网页筛选结果与 API 不一致：${JSON.stringify(result)}`);
+  }
+}
+
 async function runBrowser(chromePath, targetData) {
   const profile = await mkdtemp(path.join(ROOT, '.timeline-browser-smoke-'));
   const port = await freePort();
@@ -289,7 +308,7 @@ async function runBrowser(chromePath, targetData) {
     cdp = new Cdp(page.webSocketDebuggerUrl);
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
-    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 600, deviceScaleFactor: 1, mobile: false });
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 320, deviceScaleFactor: 1, mobile: false });
     await cdp.send('Page.navigate', { url: new URL('/timeline', base).href });
     await waitUntil(cdp, `document.readyState === 'complete' && Boolean(document.querySelector('#timeline-filters'))`, '时间线页面加载');
     await waitUntil(cdp, `!document.querySelector('#timeline-status')?.textContent.includes('正在加载')`, '初始时间线加载');
@@ -299,6 +318,7 @@ async function runBrowser(chromePath, targetData) {
     await jump(cdp, '#timeline-month', targetMonth, '#jump-month', Number(target.id), '跳转到目标月份');
     const selectedPerson = await setPersonAndTag(cdp, person, tag);
     await waitUntil(cdp, hasRecordExpression(Number(target.id)), '人物和标签筛选后保留目标记忆');
+    await assertPageMatchesTimelineApi(cdp);
     await jump(cdp, '#timeline-day', targetDate, '#jump-day', Number(target.id), '跳转到目标日期');
 
     const targetTitle = String(target.title || `记忆 #${target.id}`);
@@ -308,24 +328,34 @@ async function runBrowser(chromePath, targetData) {
       link.closest('article')?.scrollIntoView({ block: 'center' });
       return window.scrollY;
     })()`);
+    if (Number(position) <= 0) fail('浏览器冒烟数据未产生非零滚动位置，无法验证详情返回时的滚动恢复。');
     await cdp.evaluate(`(() => {
       const link = Array.from(document.querySelectorAll('#timeline-results a[href]')).find(a => /\\/records\\/${Number(target.id)}(?:$|[?#])/.test(a.getAttribute('href') || ''));
       if (!link) throw new Error('找不到目标记忆详情链接');
       link.click();
     })()`);
     await waitUntil(cdp, `location.pathname === '/records/${Number(target.id)}'`, '打开记忆详情');
-    await waitUntil(cdp, `document.querySelector('h2')?.textContent.trim() === ${JSON.stringify(targetTitle)}`, '详情标题显示');
+    try {
+      await waitUntil(cdp, `Array.from(document.querySelectorAll('h2')).some(node => node.textContent.trim() === ${JSON.stringify(targetTitle)})`, '详情标题显示');
+    } catch (error) {
+      const detailState = await cdp.evaluate(`({ title: document.title, headings: Array.from(document.querySelectorAll('h1,h2')).map(node => node.textContent.trim()), status: document.querySelector('#status')?.textContent, body: document.body.innerText.slice(0, 600) })`);
+      fail(`${error.message}；详情页状态：${JSON.stringify(detailState)}`);
+    }
 
-    const returnLink = await cdp.evaluate(`(() => {
-      const link = Array.from(document.querySelectorAll('a')).find(a => a.href.includes('return_to=') && a.textContent.includes('返回'));
+    await cdp.evaluate(`(() => {
+      const link = Array.from(document.querySelectorAll('a')).find(a => a.textContent.trim() === '返回时间线');
       if (!link) throw new Error('详情页没有保留时间线位置的返回链接');
       const url = new URL(link.href);
-      const destination = url.searchParams.get('return_to');
-      if (!destination || !destination.startsWith('/timeline')) throw new Error('详情页返回链接没有指向时间线');
-      return { href: link.href, destination };
+      if (url.pathname !== '/timeline') throw new Error('详情页返回链接没有指向时间线');
+      const destination = url.searchParams;
+      if (destination.get('person') !== ${JSON.stringify(person)} || destination.get('tag') !== ${JSON.stringify(tag)} ||
+          destination.get('month') !== ${JSON.stringify(targetMonth)} || destination.get('day') !== ${JSON.stringify(targetDate)}) {
+        throw new Error('详情页返回链接没有保留筛选和日期');
+      }
+      if (Math.abs(Number(destination.get('scroll')) - ${Number(position)}) > 1) throw new Error('详情页返回链接没有保留滚动位置');
     })()`);
     await cdp.evaluate(`(() => {
-      const link = Array.from(document.querySelectorAll('a')).find(a => a.href.includes('return_to=') && a.textContent.includes('返回'));
+      const link = Array.from(document.querySelectorAll('a')).find(a => a.textContent.trim() === '返回时间线');
       link.click();
     })()`);
     await waitUntil(cdp, `location.pathname === '/timeline'`, '返回时间线');
