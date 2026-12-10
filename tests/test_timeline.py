@@ -55,3 +55,25 @@ def test_timeline_date_bases_and_legacy_record_migration(tmp_path: Path) -> None
     )
     assert fallback["effective_date"] == "2026-12-04"
     assert fallback["timeline_date_source"] == "capture"
+
+
+def test_timeline_filters_by_person_and_tag(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path / "timeline-people.sqlite3")
+    ada_memory = store.add(
+        "A museum visit with Ada", tags=["travel"], people=["Ada Lovelace"],
+        created_at="2024-06-12T10:00:00+00:00",
+    )
+    store.add(
+        "A museum visit with Grace", tags=["travel"], people=["Grace Hopper"],
+        created_at="2024-06-12T11:00:00+00:00",
+    )
+    store.add(
+        "An Ada reading note", tags=["reading"], people=["Ada Lovelace"],
+        created_at="2024-06-13T10:00:00+00:00",
+    )
+
+    timeline = store.timeline(tags=["travel"], person="Ada Lovelace")
+    records = [record for group in timeline["groups"] for record in group["results"]]
+
+    assert [record["id"] for record in records] == [ada_memory["id"]]
+    assert [group["date"] for group in timeline["groups"]] == ["2024-06-12"]

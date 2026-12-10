@@ -1019,6 +1019,7 @@ class MemoryStore:
         query: str = "",
         *,
         tags: Iterable[str] | None = None,
+        person: str | None = None,
         after: str | date | None = None,
         before: str | date | None = None,
         basis: str = "capture",
@@ -1039,7 +1040,7 @@ class MemoryStore:
             raise ValueError("date basis must be capture or occurrence")
         after_text = self._date_filter(after)
         before_text = self._date_filter(before)
-        results = self.search(query, tags=tags, limit=limit)
+        results = self.search(query, tags=tags, person=person, limit=limit)
         filtered: list[dict[str, object]] = []
         for result in results:
             capture_date = str(result["created_at"])[:10]
