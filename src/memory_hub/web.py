@@ -32,6 +32,7 @@ from memory_hub.related_memories import RelatedMemoryStore
 from memory_hub.review_cards import ReviewCardStore
 from memory_hub.smart_collections import SmartCollectionStore
 from memory_hub.store import MemoryStore
+from memory_hub.topic_digest import TopicDigestStore
 from memory_hub.voice_capture import save_audio, stored_audio_path, transcribe_audio
 from memory_hub.weekly_digest import generate_weekly_digest, render_markdown
 
@@ -297,6 +298,15 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
   <div class="pack-actions"><button id="bundle-download" type="button" disabled>下载 Markdown</button></div>
   <p id="bundle-status" class="muted" aria-live="polite"></p>
 </section>
+<section class="pack-controls" id="topic-digest-create" aria-labelledby="topic-digest-create-title">
+  <h2 id="topic-digest-create-title">主题摘要</h2>
+  <label>摘要标题<input id="topic-digest-title" value="主题摘要"></label>
+  <div class="pack-actions">
+    <button id="topic-digest-create-button" type="button" disabled>用已选记忆创建摘要</button>
+    <a href="/topic-digests">搜索已保存的摘要</a>
+  </div>
+  <p id="topic-digest-create-status" class="muted" aria-live="polite"></p>
+</section>
 <div id="status" class="muted"></div>
 <main id="results"></main>
 <script>
@@ -307,6 +317,9 @@ const bundleSelected = document.querySelector('#bundle-selected');
 const bundleTitle = document.querySelector('#bundle-title');
 const bundleDownload = document.querySelector('#bundle-download');
 const bundleStatus = document.querySelector('#bundle-status');
+const topicDigestTitle = document.querySelector('#topic-digest-title');
+const topicDigestCreateButton = document.querySelector('#topic-digest-create-button');
+const topicDigestCreateStatus = document.querySelector('#topic-digest-create-status');
 const selectedMemories = new Map();
 const quickInboxForm = document.querySelector('#quick-inbox-form');
 const quickInboxContent = document.querySelector('#quick-inbox-content');
@@ -358,6 +371,7 @@ loadInboxSummary();
 function renderBundleSelection() {
   bundleSelected.replaceChildren();
   bundleDownload.disabled = selectedMemories.size === 0;
+  topicDigestCreateButton.disabled = selectedMemories.size === 0;
   if (!selectedMemories.size) {
     const empty = document.createElement('p');
     empty.className = 'muted';
@@ -391,6 +405,29 @@ function renderBundleSelection() {
     bundleSelected.append(entry);
   }
 }
+
+topicDigestCreateButton.addEventListener('click', async () => {
+  if (!selectedMemories.size) return;
+  topicDigestCreateButton.disabled = true;
+  topicDigestCreateStatus.textContent = '正在生成主题摘要…';
+  try {
+    const response = await fetch('/api/topic-digests', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: topicDigestTitle.value.trim() || '主题摘要',
+        memory_ids: [...selectedMemories.keys()],
+      }),
+    });
+    const digest = await response.json();
+    if (!response.ok) throw Error(digest.error || '无法创建主题摘要');
+    location.href = `/topic-digests/${digest.id}`;
+  } catch (error) {
+    topicDigestCreateStatus.textContent = error.message;
+  } finally {
+    topicDigestCreateButton.disabled = selectedMemories.size === 0;
+  }
+});
 
 bundleDownload.addEventListener('click', async () => {
   if (!selectedMemories.size) return;
@@ -542,14 +579,14 @@ function card(item, terms = [], isNeighbor = false) {
   for (const tag of item.tags || []) {
     const label = document.createElement('a');
     label.className = 'pill';
-    label.href = '/duplicates?' + new URLSearchParams({ tag });
+    label.href = '/?' + new URLSearchParams({ tag });
     label.textContent = `#${tag}`;
     metadata.append(label);
   }
   for (const person of item.people || []) {
     const page = document.createElement('a');
     page.className = 'pill';
-    page.href = '/people?' + new URLSearchParams({ name: person });
+    page.href = '/?' + new URLSearchParams({ person });
     page.textContent = `人物：${person}`;
     metadata.append(page);
   }
@@ -586,7 +623,7 @@ function card(item, terms = [], isNeighbor = false) {
       renderBundleSelection();
       checkbox.checked = selectedMemories.has(id);
     });
-    choice.append(checkbox, document.createTextNode('加入 Markdown 知识包'));
+    choice.append(checkbox, document.createTextNode('选择记忆'));
     article.append(choice);
   }
 
