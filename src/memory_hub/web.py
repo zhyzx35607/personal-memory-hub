@@ -147,6 +147,7 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 </section>
 <section id="collection-edit" class="collection-edit" hidden aria-labelledby="collection-edit-title">
   <h2 id="collection-edit-title">当前智能集合</h2>
+  <label>集合名称<input id="collection-rename-name" placeholder="输入集合名称"></label>
   <p id="collection-saved-filters" class="muted"></p>
   <p id="collection-draft-filters" class="muted"></p>
   <div class="pack-actions">
@@ -526,6 +527,7 @@ else if (location.pathname === '/' && initial.toString()) search();
 const collectionList = document.querySelector('#smart-collection-list');
 const collectionActions = document.querySelector('.collection-actions');
 const collectionName = document.querySelector('#collection-name');
+const collectionRenameName = document.querySelector('#collection-rename-name');
 const collectionSaveStatus = document.querySelector('#collection-save-status');
 const collectionEdit = document.querySelector('#collection-edit');
 const collectionSavedFilters = document.querySelector('#collection-saved-filters');
@@ -608,6 +610,7 @@ async function openCollectionFromPath() {
     activeCollection = await requestCollection(`/api/smart-collections/${match[1]}`);
     collectionEdit.hidden = false;
     collectionName.value = activeCollection.name;
+    collectionRenameName.value = activeCollection.name;
     fillSearchForm(activeCollection.filters);
     collectionSavedFilters.textContent = `已保存筛选：${describeFilters(activeCollection.filters)}`;
     refreshCollectionDraft();
@@ -655,7 +658,7 @@ document.querySelector('#rename-collection').addEventListener('click', async () 
     activeCollection = await requestCollection(`/api/smart-collections/${activeCollection.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: collectionName.value }),
+      body: JSON.stringify({ name: collectionRenameName.value }),
     });
     collectionEditStatus.textContent = `已将集合重命名为“${activeCollection.name}”。`;
     document.querySelector('h1').textContent = `智能集合：${activeCollection.name}`;
@@ -4289,7 +4292,7 @@ def run_server(db_path: str, host: str = "127.0.0.1", port: int = 8765) -> None:
     inbox = InboxStore(db_path)
     people = PeopleStore(db_path)
     server = HTTPServer((host, port), create_handler(store, profiles, inbox, people))
-    print(f"Memory Hub search: http://{host}:{server.server_port}")
+    print(f"个人记忆库搜索页面：http://{host}:{server.server_port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
