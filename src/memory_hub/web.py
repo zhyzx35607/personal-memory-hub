@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import html
 import json
+import mimetypes
 import sqlite3
 from datetime import date
+from email import policy
+from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from memory_hub.bookmark_import import import_bookmarks, preview_bookmarks
@@ -28,7 +32,118 @@ from memory_hub.related_memories import RelatedMemoryStore
 from memory_hub.review_cards import ReviewCardStore
 from memory_hub.smart_collections import SmartCollectionStore
 from memory_hub.store import MemoryStore
+from memory_hub.voice_capture import save_audio, stored_audio_path, transcribe_audio
 from memory_hub.weekly_digest import generate_weekly_digest, render_markdown
+
+_MAX_VOICE_UPLOAD_BYTES = 25 * 1024 * 1024
+
+_VOICE_CAPTURE_PAGE = r'''<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>语音备忘 · 个人记忆库</title>
+<style>
+body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 760px; margin: 2rem auto; padding: 0 1rem; }
+article, section { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+label { display: block; margin: .8rem 0; font-size: .9rem; }
+input, textarea { display: block; width: 100%; box-sizing: border-box; padding: .6rem; border: 1px solid #b9c2cc; border-radius: 5px; margin-top: .25rem; font: inherit; }
+textarea { min-height: 10rem; }
+button { padding: .65rem .9rem; background: #145fc0; color: white; border: 0; border-radius: 5px; cursor: pointer; }
+button:disabled { opacity: .6; cursor: wait; }
+.muted { color: #65717e; font-size: .9rem; }
+.actions { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
+audio { display: block; width: 100%; margin: .5rem 0; }
+a { color: #145fc0; }
+</style>
+<body>
+<p><a href="/">返回个人记忆库</a></p>
+<h1>语音备忘</h1>
+<p class="muted">上传语音后查看并编辑转写文本，再确认保存为可搜索的记忆。</p>
+<section>
+  <label>选择语音文件（最大 25 MiB）<input id="audio-file" type="file" accept="audio/*,.m4a,.aac,.flac,.mp3,.ogg,.wav,.webm" required></label>
+  <div class="actions"><button id="transcribe" type="button">上传并转写</button></div>
+  <p id="status" class="muted" aria-live="polite"></p>
+</section>
+<section id="preview" hidden>
+  <h2>转写预览</h2>
+  <audio id="audio-preview" controls preload="metadata"></audio>
+  <form id="save-form">
+    <label>标题<input id="title" required maxlength="200" placeholder="例如：产品灵感"></label>
+    <label>标签（用逗号分隔）<input id="tags" placeholder="灵感, 待办"></label>
+    <label>转写文本<textarea id="transcript" required></textarea></label>
+    <div class="actions"><button id="save" type="submit">确认保存为记忆</button></div>
+  </form>
+</section>
+<script>
+const fileInput = document.querySelector('#audio-file');
+const transcribeButton = document.querySelector('#transcribe');
+const saveForm = document.querySelector('#save-form');
+const saveButton = document.querySelector('#save');
+const preview = document.querySelector('#preview');
+const audioPreview = document.querySelector('#audio-preview');
+const status = document.querySelector('#status');
+let audioName = '';
+
+fileInput.addEventListener('change', () => {
+  audioName = '';
+  preview.hidden = true;
+  audioPreview.removeAttribute('src');
+  audioPreview.load();
+});
+
+transcribeButton.addEventListener('click', async () => {
+  const file = fileInput.files[0];
+  if (!file) { status.textContent = '请先选择语音文件。'; return; }
+  transcribeButton.disabled = true;
+  fileInput.disabled = true;
+  status.textContent = '正在上传并转写，首次运行可能需要下载本地模型。';
+  try {
+    const formData = new FormData();
+    formData.append('audio', file);
+    const response = await fetch('/api/voice-capture/transcribe', { method: 'POST', body: formData });
+    const result = await response.json();
+    if (!response.ok) throw Error(result.error || '转写失败');
+    audioName = result.audio_name;
+    document.querySelector('#transcript').value = result.transcript;
+    audioPreview.src = `/voice-audio/${encodeURIComponent(audioName)}`;
+    preview.hidden = false;
+    status.textContent = '转写完成，请检查文本并确认保存。';
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    transcribeButton.disabled = false;
+    fileInput.disabled = false;
+  }
+});
+
+saveForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!audioName) { status.textContent = '请先上传并转写语音。'; return; }
+  saveButton.disabled = true;
+  status.textContent = '正在保存记忆…';
+  try {
+    const tags = document.querySelector('#tags').value.split(/[，,]/).map(tag => tag.trim()).filter(Boolean);
+    const response = await fetch('/api/voice-capture/save', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ audio_name: audioName, transcript: document.querySelector('#transcript').value,
+        title: document.querySelector('#title').value, tags }),
+    });
+    const record = await response.json();
+    if (!response.ok) throw Error(record.error || '保存失败');
+    status.replaceChildren(document.createTextNode('已保存。 '));
+    const link = document.createElement('a');
+    link.href = `/records/${record.id}`;
+    link.textContent = '打开记忆详情';
+    status.append(link);
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    saveButton.disabled = false;
+  }
+});
+</script>
+</body>
+</html>'''
 
 _PAGE = r'''<!doctype html>
 <html lang="zh-CN">
@@ -95,7 +210,7 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 </aside>
 <div class="app-main">
 <h1>个人记忆库</h1>
-<p><a href="/review" id="review-link">今日复习</a> · <a href="/today-review">今日回顾</a> · <a href="/daily-review">按日回顾</a> · <a href="/weekly-review">每周回顾</a> · <a href="/reading-queue">待读清单</a> · <a href="/duplicates">相似记忆审阅</a> · <a href="/timeline">时间线</a> · <a href="/weekly-digest">知识周报</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a> · <a href="/project-packs">项目资料包</a> · <a href="#bookmark-import">导入书签</a></p>
+<p><a href="/review" id="review-link">今日复习</a> · <a href="/today-review">今日回顾</a> · <a href="/daily-review">按日回顾</a> · <a href="/weekly-review">每周回顾</a> · <a href="/reading-queue">待读清单</a> · <a href="/duplicates">相似记忆审阅</a> · <a href="/timeline">时间线</a> · <a href="/weekly-digest">知识周报</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a> · <a href="/voice-capture">语音备忘</a> · <a href="/project-packs">项目资料包</a> · <a href="#bookmark-import">导入书签</a></p>
 <p class="muted">搜索笔记与收件箱记录，并查看时间线和来源上下文。</p>
 <section class="pack-controls" aria-labelledby="quick-inbox-title">
   <h2 id="quick-inbox-title">快速收集 <span id="inbox-open-count" class="muted"></span></h2>
@@ -1163,6 +1278,15 @@ if (profileMatch) {
           const content = document.createElement('pre');
           content.textContent = record.content;
           article.append(heading, metadata, content);
+          if (typeof record.source_url === 'string' && /^\/voice-audio\/[0-9a-f]{32}\.(?:aac|flac|m4a|mp3|ogg|wav|webm)$/.test(record.source_url)) {
+            const audio = document.createElement('audio');
+            audio.controls = true;
+            audio.preload = 'metadata';
+            audio.src = record.source_url;
+            const audioLabel = document.createElement('p');
+            audioLabel.textContent = '原始语音';
+            article.append(audioLabel, audio);
+          }
           if (Array.isArray(record.merged_sources) && record.merged_sources.length) {
             const mergedSection = document.createElement('section');
             const mergedHeading = document.createElement('h3');
@@ -4373,6 +4497,16 @@ def create_handler(
             self.end_headers()
             self.wfile.write(body)
 
+        def _audio(self, path: Path, content_type: str) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(path.stat().st_size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            with path.open("rb") as audio_file:
+                while chunk := audio_file.read(64 * 1024):
+                    self.wfile.write(chunk)
+
         def _body_json(self) -> dict[str, object]:
             length = int(self.headers.get("Content-Length", "0"))
             value = json.loads(self.rfile.read(length))
@@ -4382,6 +4516,18 @@ def create_handler(
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/voice-capture":
+                self._send(200, _VOICE_CAPTURE_PAGE, "text/html; charset=utf-8")
+                return
+            if parsed.path.startswith("/voice-audio/"):
+                audio_name = unquote(parsed.path.removeprefix("/voice-audio/"))
+                audio_path = stored_audio_path(store.db_path, audio_name)
+                if audio_path is None:
+                    self._send(404, "找不到语音文件", "text/plain; charset=utf-8")
+                    return
+                content_type = mimetypes.guess_type(audio_path.name)[0] or "application/octet-stream"
+                self._audio(audio_path, content_type)
+                return
             if parsed.path == "/memory-map":
                 self._send(200, _MEMORY_MAP_PAGE, "text/html; charset=utf-8")
                 return
@@ -4764,6 +4910,67 @@ def create_handler(
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/api/voice-capture/transcribe":
+                audio_path = None
+                try:
+                    content_type = self.headers.get("Content-Type", "")
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if length <= 0:
+                        raise ValueError("请上传语音文件")
+                    if length > _MAX_VOICE_UPLOAD_BYTES + 64 * 1024:
+                        raise ValueError("语音文件最大支持 25 MiB")
+                    request_body = self.rfile.read(length)
+                    if len(request_body) != length:
+                        raise ValueError("上传数据不完整")
+                    message = BytesParser(policy=policy.default).parsebytes(
+                        b"Content-Type: " + content_type.encode("utf-8")
+                        + b"\r\nMIME-Version: 1.0\r\n\r\n"
+                        + request_body
+                    )
+                    if not message.is_multipart():
+                        raise ValueError("请上传语音文件")
+                    audio_data = None
+                    filename = ""
+                    for part in message.iter_parts():
+                        if part.get_param("name", header="content-disposition") == "audio":
+                            audio_data = part.get_payload(decode=True)
+                            filename = part.get_filename() or ""
+                            break
+                    if audio_data is None:
+                        raise ValueError("请上传语音文件")
+                    audio_name, audio_path, _ = save_audio(audio_data, filename, store.db_path)
+                    transcript = transcribe_audio(audio_path)
+                    self._json(200, {"transcript": transcript, "audio_name": audio_name})
+                except (ValueError, RuntimeError, OSError, TypeError) as error:
+                    if audio_path is not None:
+                        audio_path.unlink(missing_ok=True)
+                    self._json(400, {"error": str(error) or "无法转写语音"})
+                return
+            if parsed.path == "/api/voice-capture/save":
+                try:
+                    payload = self._body_json()
+                    audio_name = payload.get("audio_name")
+                    transcript = payload.get("transcript")
+                    title = payload.get("title")
+                    tags = payload.get("tags", [])
+                    if not isinstance(audio_name, str) or stored_audio_path(store.db_path, audio_name) is None:
+                        raise ValueError("找不到已上传的语音文件")
+                    if not isinstance(transcript, str) or not transcript.strip():
+                        raise ValueError("转写文本不能为空")
+                    if not isinstance(title, str):
+                        raise ValueError("标题必须是文本")
+                    if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+                        raise ValueError("标签必须是文本列表")
+                    record = store.add(
+                        transcript,
+                        title=title,
+                        tags=tags,
+                        source_url=f"/voice-audio/{audio_name}",
+                    )
+                    self._json(201, record)
+                except (ValueError, TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "无法保存语音记忆"})
+                return
             if parsed.path == "/api/smart-collections":
                 try:
                     payload = self._body_json()
