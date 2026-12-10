@@ -360,8 +360,9 @@ function card(item, terms = [], isNeighbor = false) {
   const metadata = document.createElement('div');
   metadata.className = 'meta';
   for (const tag of item.tags || []) {
-    const label = document.createElement('span');
+    const label = document.createElement('a');
     label.className = 'pill';
+    label.href = '/duplicates?' + new URLSearchParams({ tag });
     label.textContent = `#${tag}`;
     metadata.append(label);
   }
@@ -427,6 +428,13 @@ function card(item, terms = [], isNeighbor = false) {
   knowledgeLink.href = `/records/${item.id}#knowledge-links`;
   knowledgeLink.textContent = ' · 查看知识脉络';
   actions.append(knowledgeLink);
+  if (item.record_type === 'note') {
+    const duplicateLink = document.createElement('a');
+    const query = item.title || String(item.snippet || '').trim().split(/\s+/).slice(0, 8).join(' ');
+    duplicateLink.href = '/duplicates?' + new URLSearchParams({ q: query });
+    duplicateLink.textContent = ' · 查找相似记忆';
+    actions.append(duplicateLink);
+  }
   if (item.source_url && /^https?:\/\//i.test(item.source_url)) {
     const originalLink = document.createElement('a');
     originalLink.href = item.source_url;
@@ -1115,6 +1123,23 @@ if (profileMatch) {
           }
         }
       results.append(article);
+      if (record.record_type === 'note') {
+        const duplicateActions = document.createElement('p');
+        const duplicateLink = document.createElement('a');
+        const query = record.title || String(record.content || '').trim().split(/\s+/).slice(0, 8).join(' ');
+        duplicateLink.href = '/duplicates?' + new URLSearchParams({ q: query });
+        duplicateLink.textContent = '查找相似记忆';
+        duplicateActions.append(duplicateLink);
+        for (const tag of record.tags || []) {
+          const tagLink = document.createElement('a');
+          tagLink.className = 'pill';
+          tagLink.style.marginLeft = '.4rem';
+          tagLink.href = '/duplicates?' + new URLSearchParams({ tag });
+          tagLink.textContent = `#${tag}`;
+          duplicateActions.append(tagLink);
+        }
+        results.append(duplicateActions);
+      }
       const knowledgeSection = document.createElement('section');
       knowledgeSection.id = 'knowledge-links';
       const knowledgeHeading = document.createElement('h3');
@@ -2963,10 +2988,15 @@ input[type="radio"] { display: inline; width: auto; margin: .2rem .35rem .2rem 0
 .comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: .8rem; }
 .comparison article { margin: 0; }
 .comparison h3 { margin-top: 0; }
+.filter-form { display: flex; align-items: end; gap: .7rem; flex-wrap: wrap; margin: 1rem 0; }
+.filter-form label { display: grid; gap: .25rem; }
+.filter-form input { box-sizing: border-box; width: min(24rem, 100%); padding: .55rem; border: 1px solid #b9c2cc; border-radius: 5px; font: inherit; }
 .muted { color: #65717e; font-size: .9rem; }
 .pill { background: #edf2f7; padding: .2rem .5rem; border-radius: 1rem; font-size: .82rem; }
 .source { overflow-wrap: anywhere; }
 .content { white-space: pre-wrap; overflow-wrap: anywhere; }
+.excerpt { background: #f2f6fa; border-left: 3px solid #6592c6; margin: .5rem 0 1rem; padding: .6rem .8rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.merged-result { border-color: #72a57b; }
 textarea { display: block; width: 100%; box-sizing: border-box; min-height: 12rem; padding: .6rem; border: 1px solid #b9c2cc; border-radius: 5px; font: inherit; }
 .actions { margin-top: .8rem; }
 </style>
@@ -2975,6 +3005,11 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 12re
   <h1>相似记忆审阅</h1>
   <p>逐组对照完整原文与来源。确认合并时可编辑合并正文；选择分别保留后，该组将从待审列表中移除。</p>
   <p><a href="/">返回记忆搜索</a> · <a href="/timeline">时间线</a></p>
+  <form id="duplicate-filter-form" class="filter-form" action="/duplicates" method="get">
+    <label>搜索关键词<input id="duplicate-search" name="q" type="search" placeholder="筛选包含相关词的候选记忆"></label>
+    <label>标签<input id="duplicate-tag" name="tag" placeholder="输入一个标签"></label>
+    <button type="submit">筛选候选</button>
+  </form>
   <button id="refresh" class="secondary" type="button">刷新候选组</button>
   <p id="status" class="muted" aria-live="polite">正在查找相似记忆…</p>
 </header>
@@ -2992,8 +3027,9 @@ async function request(path, options) {
 
 function appendMetadata(target, record) {
   for (const tag of record.tags || []) {
-    const pill = document.createElement('span');
+    const pill = document.createElement('a');
     pill.className = 'pill';
+    pill.href = '/duplicates?' + new URLSearchParams({ tag });
     pill.textContent = `#${tag}`;
     target.append(pill);
   }
@@ -3048,6 +3084,13 @@ function renderRecord(record, group, index) {
   metadata.className = 'meta';
   appendMetadata(metadata, record);
   article.append(metadata);
+  const excerptHeading = document.createElement('h4');
+  excerptHeading.textContent = '相似内容片段';
+  const excerpt = document.createElement('div');
+  excerpt.className = 'excerpt';
+  const similar = group.similar_content?.[index];
+  excerpt.textContent = similar || `${String(record.content || '').slice(0, 280)}${String(record.content || '').length > 280 ? '…' : ''}`;
+  article.append(excerptHeading, excerpt);
   sourceDetails(article, record);
   const content = document.createElement('pre');
   content.className = 'content';
@@ -3079,6 +3122,14 @@ function renderGroup(group) {
   mergedContent.value = group.records[0].content || '';
   mergeLabel.append(mergedContent);
   section.append(mergeLabel);
+  let contentEdited = false;
+  mergedContent.addEventListener('input', () => { contentEdited = true; });
+  group.records.forEach((record, index) => {
+    const radio = section.querySelector(`input[name="keep-${CSS.escape(String(group.id))}"][value="${record.id}"]`);
+    radio?.addEventListener('change', () => {
+      if (!contentEdited) mergedContent.value = record.content || '';
+    });
+  });
 
   const actions = document.createElement('div');
   actions.className = 'actions';
@@ -3099,12 +3150,8 @@ function renderGroup(group) {
         body: JSON.stringify({ keep_id: keepId, merge_ids: mergeIds, content: mergedContent.value }),
       });
       await loadGroups('已合并，并更新了候选列表。');
-      status.replaceChildren(document.createTextNode('已合并。'));
-      const search = document.createElement('a');
-      const query = result.record?.title || mergedContent.value.trim().split(/\s+/).slice(0, 8).join(' ');
-      search.href = '/?' + new URLSearchParams({ q: query });
-      search.textContent = '搜索合并后的记忆';
-      status.append(document.createTextNode(' '), search);
+      status.textContent = '已合并。请核对下方保留的正文、标签与来源信息。';
+      if (result.record) groups.prepend(renderMergeResult(result.record));
     } catch (error) {
       status.textContent = error.message;
       merge.disabled = false;
@@ -3132,11 +3179,64 @@ function renderGroup(group) {
   return section;
 }
 
+function renderMergeResult(record) {
+  const section = document.createElement('section');
+  section.className = 'group merged-result';
+  const heading = document.createElement('h2');
+  heading.textContent = `合并完成：${record.title || `记忆 #${record.id}`}`;
+  const metadata = document.createElement('div');
+  metadata.className = 'meta';
+  appendMetadata(metadata, record);
+  const content = document.createElement('pre');
+  content.className = 'content';
+  content.textContent = record.content || '';
+  section.append(heading, metadata);
+  sourceDetails(section, record);
+  section.append(content);
+  if (record.merged_sources?.length) {
+    const sourceHeading = document.createElement('h3');
+    sourceHeading.textContent = `已保留 ${record.merged_sources.length} 条原始来源信息`;
+    const list = document.createElement('ul');
+    for (const source of record.merged_sources) {
+      const item = document.createElement('li');
+      const labels = [source.source_file, source.source_conversation_id, source.source_url].filter(Boolean);
+      item.textContent = [source.title || `记忆 #${source.id}`, ...labels].join(' · ');
+      if (/^https?:\/\//i.test(source.source_url || '')) {
+        const link = document.createElement('a');
+        link.href = source.source_url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = ' · 打开来源';
+        item.append(link);
+      }
+      list.append(item);
+    }
+    section.append(sourceHeading, list);
+  }
+  const searchLink = document.createElement('a');
+  const query = record.title || String(record.content || '').trim().split(/\s+/).slice(0, 8).join(' ');
+  searchLink.href = '/?' + new URLSearchParams({ q: query });
+  searchLink.textContent = '搜索合并后的记忆';
+  section.append(searchLink);
+  return section;
+}
+
+const filterForm = document.querySelector('#duplicate-filter-form');
+const searchInput = document.querySelector('#duplicate-search');
+const tagInput = document.querySelector('#duplicate-tag');
+const initialParameters = new URLSearchParams(location.search);
+searchInput.value = initialParameters.get('q') || '';
+tagInput.value = initialParameters.get('tag') || '';
+
 async function loadGroups(message) {
   groups.replaceChildren();
   status.textContent = '正在查找相似记忆…';
   try {
-    const values = await request('/api/duplicates');
+    const parameters = new URLSearchParams();
+    if (searchInput.value.trim()) parameters.set('q', searchInput.value.trim());
+    if (tagInput.value.trim()) parameters.set('tag', tagInput.value.trim());
+    const query = parameters.toString();
+    const values = await request('/api/duplicates' + (query ? `?${query}` : ''));
     const candidates = Array.isArray(values) ? values : values.groups;
     if (!candidates?.length) {
       status.textContent = message || '没有待审阅的相似记忆。';
@@ -3149,6 +3249,15 @@ async function loadGroups(message) {
   }
 }
 
+filterForm.addEventListener('submit', event => {
+  event.preventDefault();
+  const parameters = new URLSearchParams();
+  if (searchInput.value.trim()) parameters.set('q', searchInput.value.trim());
+  if (tagInput.value.trim()) parameters.set('tag', tagInput.value.trim());
+  const query = parameters.toString();
+  history.replaceState(null, '', '/duplicates' + (query ? `?${query}` : ''));
+  loadGroups();
+});
 document.querySelector('#refresh').addEventListener('click', () => loadGroups());
 loadGroups();
 </script>
@@ -3426,8 +3535,13 @@ def create_handler(
                 self._json(200, packs.list())
                 return
             if parsed.path == "/api/duplicates":
+                values = parse_qs(parsed.query)
                 try:
-                    self._json(200, find_groups(store))
+                    self._json(200, find_groups(
+                        store,
+                        query=values.get("q", [""])[0],
+                        tag=values.get("tag", [""])[0],
+                    ))
                 except (ValueError, TypeError, sqlite3.Error) as error:
                     self._json(400, {"error": str(error)})
                 return

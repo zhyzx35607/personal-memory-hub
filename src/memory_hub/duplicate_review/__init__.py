@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from itertools import combinations
 from typing import Iterable
 
-from memory_hub.store import MemoryStore
+from memory_hub.store import MemoryStore, _fts_query
 
 
 def _now() -> str:
@@ -72,14 +72,82 @@ def _similarity(
     return dot / (left_norm * right_norm) if left_norm and right_norm else 0.0
 
 
-def find_groups(store: MemoryStore, threshold: float = 0.48) -> list[dict[str, object]]:
-    """Return similar note pairs with complete source and record details."""
+def _similar_excerpt(record: dict[str, object], other: dict[str, object]) -> str:
+    """Return the sentence in a record that best matches another record."""
+    content = str(record.get("content") or "").strip()
+    if not content:
+        return str(record.get("title") or "")
+    other_tokens = _tokens(other)
+    sentences = [part.strip() for part in re.split(r"(?<=[。！？.!?])\s*|\n+", content) if part.strip()]
+    if not sentences:
+        sentences = [content]
+    best = max(
+        sentences,
+        key=lambda sentence: sum(_tokens({"content": sentence}).get(token, 0) for token in other_tokens),
+    )
+    if len(best) > 280:
+        best = best[:277].rstrip() + "…"
+    return best
+
+
+def find_groups(
+    store: MemoryStore,
+    threshold: float = 0.48,
+    query: str = "",
+    tag: str | None = None,
+    *,
+    tags: Iterable[str] | str | None = None,
+) -> list[dict[str, object]]:
+    """Return similar note pairs, optionally narrowed by search words or tags."""
     if not 0 <= threshold <= 1:
         raise ValueError("相似度阈值必须在 0 到 1 之间")
+    requested_tags = [tags] if isinstance(tags, str) else list(tags or [])
+    if tag is not None:
+        requested_tags.append(tag)
+    selected_tags = {
+        str(tag).strip().casefold()
+        for tag in requested_tags
+        if str(tag).strip()
+    }
+    query_match = _fts_query(query)
+    if query.strip() and not query_match:
+        return []
     with store._connection() as connection:
         _ensure_schema(connection)
-        rows = connection.execute("SELECT * FROM notes WHERE record_type = 'note' ORDER BY id").fetchall()
+        rows = connection.execute(
+            "SELECT * FROM notes WHERE record_type = 'note' ORDER BY id"
+        ).fetchall()
         records = [store._note(row, connection) for row in rows]
+        matching_ids: set[int] | None = None
+        if query_match:
+            matching_ids = {
+                int(row["id"])
+                for row in connection.execute(
+                    "SELECT notes.id FROM notes_fts JOIN notes ON notes.id = notes_fts.rowid "
+                    "WHERE notes.record_type = 'note' AND notes_fts MATCH ?",
+                    (query_match,),
+                )
+            }
+        if re.search(r"[\u3400-\u9fff]", query):
+            query_tokens = _tokens({"content": query})
+            needed = max(1, math.ceil(len(query_tokens) / 2))
+            cjk_matches = {
+                int(record["id"])
+                for record in records
+                if len(query_tokens.keys() & _tokens(record).keys()) >= needed
+            }
+            matching_ids = cjk_matches if matching_ids is None else matching_ids | cjk_matches
+        if selected_tags:
+            tag_matching_ids = {
+                int(record["id"])
+                for record in records
+                if selected_tags.issubset(
+                    str(tag).casefold() for tag in (record.get("tags") or [])
+                )
+            }
+            matching_ids = (
+                tag_matching_ids if matching_ids is None else matching_ids & tag_matching_ids
+            )
         token_sets = [_tokens(record) for record in records]
         count = len(records)
         document_frequency = Counter(
@@ -98,6 +166,10 @@ def find_groups(store: MemoryStore, threshold: float = 0.48) -> list[dict[str, o
     for left_index, right_index in combinations(range(count), 2):
         left = records[left_index]
         right = records[right_index]
+        if matching_ids is not None and not (
+            int(left["id"]) in matching_ids or int(right["id"]) in matching_ids
+        ):
+            continue
         key = _group_key((int(left["id"]), int(right["id"])))
         if key in reviewed:
             continue
@@ -107,6 +179,10 @@ def find_groups(store: MemoryStore, threshold: float = 0.48) -> list[dict[str, o
                 "id": f"{left['id']}-{right['id']}",
                 "score": round(score, 4),
                 "records": [left, right],
+                "similar_content": [
+                    _similar_excerpt(left, right),
+                    _similar_excerpt(right, left),
+                ],
             })
     groups.sort(key=lambda group: (-float(group["score"]), str(group["id"])))
     return groups

@@ -82,11 +82,13 @@ def test_browser_duplicate_review_merge_search_and_keep(tmp_path: Path) -> None:
     first = store.add(
         "Rotate the archive backup each Friday and verify a restore from the saved copy.",
         title="Friday archive backup",
+        tags=["operations"],
         source_url="https://example.com/backup-runbook",
     )
     second = store.add(
         "Each Friday, rotate the archive backup and verify restoring the saved copy.",
         title="Archive backup on Friday",
+        tags=["backup"],
         source_url="https://example.com/restore-checklist",
     )
     keep_first = store.add(
@@ -104,12 +106,41 @@ def test_browser_duplicate_review_merge_search_and_keep(tmp_path: Path) -> None:
     headers = {"Content-Type": "application/json"}
     try:
         with urlopen(base + "/duplicates") as response:
-            assert "相似记忆审阅" in response.read().decode("utf-8")
+            page = response.read().decode("utf-8")
+        assert "相似记忆审阅" in page
+        assert "完整原文" in page
+        assert 'id="duplicate-search"' in page
+        assert 'id="duplicate-tag"' in page
         with urlopen(base + "/api/duplicates") as response:
             groups = json.load(response)
+        archive_group = next(
+            group
+            for group in groups
+            if {record["id"] for record in group["records"]} == {first["id"], second["id"]}
+        )
+        archive_records = {record["id"]: record for record in archive_group["records"]}
+        assert "saved copy" in archive_records[first["id"]]["content"]
+        assert "restoring the saved copy" in archive_records[second["id"]]["content"]
+        assert len(archive_group["similar_content"]) == 2
+        assert all("saved copy" in excerpt for excerpt in archive_group["similar_content"])
+
+        with urlopen(base + "/api/duplicates?q=archive") as response:
+            searched_groups = json.load(response)
+        assert searched_groups
+        assert all(
+            all("archive" in (record["title"] + " " + record["content"]).casefold()
+                for record in group["records"])
+            for group in searched_groups
+        )
+        with urlopen(base + "/api/duplicates?tag=operations") as response:
+            tagged_groups = json.load(response)
         assert any(
             {record["id"] for record in group["records"]} == {first["id"], second["id"]}
-            for group in groups
+            for group in tagged_groups
+        )
+        assert all(
+            any("operations" in record["tags"] for record in group["records"])
+            for group in tagged_groups
         )
 
         final_content = "Every Friday, rotate the archive backup and verify a restore from the saved copy."
@@ -123,6 +154,7 @@ def test_browser_duplicate_review_merge_search_and_keep(tmp_path: Path) -> None:
         with urlopen(merge) as response:
             merged = json.load(response)
         assert merged["record"]["content"] == final_content
+        assert set(merged["record"]["tags"]) == {"operations", "backup"}
 
         with urlopen(base + f"/api/records/{first['id']}") as response:
             detail = json.load(response)
