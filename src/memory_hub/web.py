@@ -1187,6 +1187,11 @@ if (profileMatch) {
         link.textContent = relation.title || `记忆 #${relation.related_id}`;
         title.append(link);
         title.append(document.createTextNode(' · 打开关联记忆'));
+        const explanation = document.createElement('p');
+        explanation.className = 'muted';
+        explanation.textContent = relation.description
+          ? `关联说明：${relation.description}`
+          : '暂无关联说明。';
         const editForm = document.createElement('form');
         editForm.innerHTML = '<label>关联说明<textarea name="description" maxlength="300" placeholder="说明这两条记忆如何关联"></textarea></label>' +
           '<button>保存说明</button>';
@@ -1213,7 +1218,7 @@ if (profileMatch) {
             await loadKnowledgeLinks();
           } catch (error) { knowledgeStatus.textContent = error.message; }
         });
-        item.append(title, editForm, remove);
+        item.append(title, explanation, editForm, remove);
         return item;
       }
 
