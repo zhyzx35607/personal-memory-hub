@@ -361,6 +361,7 @@ memory-hub mcp
 uv sync --dev
 uv run ruff check
 uv run pytest
+uv run python scripts/smoke-inbox.py
 uv run python scripts/smoke-markdown-bundle.py
 uv run python scripts/smoke_review_cards.py
 uv run python scripts/smoke-contact-context.py
