@@ -12,7 +12,12 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 from memory_hub.bookmark_import import import_bookmarks, preview_bookmarks
 from memory_hub.bookmark_urls import bookmark_url_key
 from memory_hub.context_packs import ContextPackStore
-from memory_hub.daily_review import daily_entries, weekly_review
+from memory_hub.daily_review import (
+    daily_entries,
+    get_today_review,
+    update_today_review,
+    weekly_review,
+)
 from memory_hub.inbox import InboxStore
 from memory_hub.markdown_bundle import render_bundle
 from memory_hub.people import PeopleStore
@@ -89,7 +94,7 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 </aside>
 <div class="app-main">
 <h1>个人记忆库</h1>
-<p><a href="/review" id="review-link">今日复习</a> · <a href="/daily-review">按日回顾</a> · <a href="/weekly-review">每周回顾</a> · <a href="/reading-queue">待读清单</a> · <a href="/duplicates">相似记忆审阅</a> · <a href="/timeline">时间线</a> · <a href="/weekly-digest">知识周报</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a> · <a href="/project-packs">项目资料包</a> · <a href="#bookmark-import">导入书签</a></p>
+<p><a href="/review" id="review-link">今日复习</a> · <a href="/today-review">今日回顾</a> · <a href="/daily-review">按日回顾</a> · <a href="/weekly-review">每周回顾</a> · <a href="/reading-queue">待读清单</a> · <a href="/duplicates">相似记忆审阅</a> · <a href="/timeline">时间线</a> · <a href="/weekly-digest">知识周报</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a> · <a href="/project-packs">项目资料包</a> · <a href="#bookmark-import">导入书签</a></p>
 <p class="muted">搜索笔记与收件箱记录，并查看时间线和来源上下文。</p>
 <section class="pack-controls" aria-labelledby="quick-inbox-title">
   <h2 id="quick-inbox-title">快速收集 <span id="inbox-open-count" class="muted"></span></h2>
@@ -2608,6 +2613,158 @@ loadDailyReview();
 </html>'''
 
 
+_TODAY_REVIEW_PAGE = r'''<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>今日回顾 · 个人记忆库</title>
+<style>
+body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 960px; margin: 2rem auto; padding: 0 1rem; }
+article, .review-section { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+.review-section h2 { margin: 0; }
+.review-card h3 { margin: 0 0 .4rem; }
+.review-card p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.muted { color: #65717e; font-size: .9rem; }
+.review-edit { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: .7rem; align-items: end; border: 0; padding: 0; margin: 1rem 0 0; }
+label { display: block; font-size: .9rem; }
+input, textarea { display: block; width: 100%; box-sizing: border-box; padding: .55rem; border: 1px solid #b9c2cc; border-radius: 5px; margin-top: .2rem; font: inherit; }
+textarea { min-height: 3.5rem; }
+.review-toggle { display: flex; align-items: center; gap: .45rem; }
+.review-toggle input { width: auto; margin: 0; }
+button { padding: .6rem .8rem; background: #145fc0; color: white; border: 0; border-radius: 5px; cursor: pointer; }
+.meta { display: flex; gap: .4rem; flex-wrap: wrap; }
+.pill { background: #edf2f7; padding: .2rem .5rem; border-radius: 1rem; font-size: .82rem; }
+a { color: #145fc0; }
+</style>
+<body>
+<h1>今日回顾</h1>
+<p><a href="/">搜索记忆</a> · <a href="/daily-review">按日回顾</a> · <a href="/inbox">收集箱</a></p>
+<p id="today-review-completion" aria-live="polite">正在加载今日回顾…</p>
+<p id="today-review-status" class="muted" aria-live="polite"></p>
+<main id="today-review-sections"></main>
+<script>
+const sections = document.querySelector('#today-review-sections');
+const completion = document.querySelector('#today-review-completion');
+const status = document.querySelector('#today-review-status');
+let selectedDate = '';
+
+function renderCard(item) {
+  const article = document.createElement('article');
+  article.className = 'review-card';
+  const title = document.createElement('h3');
+  title.textContent = item.title || `记忆 #${item.id}`;
+  const metadata = document.createElement('p');
+  metadata.className = 'muted';
+  metadata.textContent = `${item.record_type || '记忆'} · ${item.created_at || ''}`;
+  const body = document.createElement('p');
+  body.textContent = item.snippet || item.content || item.bookmark_note || '';
+  const details = document.createElement('a');
+  details.href = item.record_href || `/records/${item.id}`;
+  details.textContent = '打开原记忆详情';
+
+  const form = document.createElement('form');
+  form.className = 'review-edit';
+  const tagsLabel = document.createElement('label');
+  tagsLabel.textContent = '标签（用逗号分隔）';
+  const tags = document.createElement('input');
+  tags.name = 'tags';
+  tags.value = (item.tags || []).join(', ');
+  tagsLabel.append(tags);
+  const noteLabel = document.createElement('label');
+  noteLabel.textContent = '简短备注';
+  const note = document.createElement('textarea');
+  note.name = 'note';
+  note.value = item.review_note || '';
+  noteLabel.append(note);
+  const reviewedLabel = document.createElement('label');
+  reviewedLabel.className = 'review-toggle';
+  const reviewed = document.createElement('input');
+  reviewed.name = 'reviewed';
+  reviewed.type = 'checkbox';
+  reviewed.checked = Boolean(item.reviewed);
+  reviewedLabel.append(reviewed, document.createTextNode('本次已回顾'));
+  const save = document.createElement('button');
+  save.textContent = '保存本条';
+  form.append(tagsLabel, noteLabel, reviewedLabel, save);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    save.disabled = true;
+    status.textContent = '正在保存…';
+    const payload = {
+      date: selectedDate,
+      section_key: item.review_section,
+      tags: tags.value.split(',').map(tag => tag.trim()).filter(Boolean),
+      note: note.value,
+      reviewed: reviewed.checked,
+    };
+    try {
+      const response = await fetch(`/api/daily-review/today/${item.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const result = await response.json();
+      if (!response.ok) throw Error(result.error || '保存失败');
+      await loadTodayReview('已保存本条回顾。');
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      save.disabled = false;
+    }
+  });
+  article.append(title, metadata, body, details, form);
+  return article;
+}
+
+function renderSection(section) {
+  const region = document.createElement('section');
+  region.className = 'review-section';
+  const heading = document.createElement('h2');
+  heading.textContent = `${section.label}（${section.count}）`;
+  region.append(heading);
+  const items = section.items || [];
+  if (!items.length) {
+    const empty = document.createElement('p');
+    empty.className = 'muted';
+    empty.textContent = '该分组暂无可回顾的记忆。';
+    region.append(empty);
+  }
+  for (const item of items) region.append(renderCard(item));
+  return region;
+}
+
+async function loadTodayReview(message = '') {
+  sections.replaceChildren();
+  status.textContent = message || '正在加载今日记忆…';
+  try {
+    const query = selectedDate ? `?date=${encodeURIComponent(selectedDate)}` : '';
+    const response = await fetch('/api/daily-review/today' + query);
+    const review = await response.json();
+    if (!response.ok) throw Error(review.error || '无法加载今日回顾');
+    selectedDate = review.date;
+    completion.textContent = `${review.date} · 已完成 ${review.completed_count} / ${review.total_count} 条`;
+    if (review.total_count === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'muted';
+      empty.textContent = '目前没有可回顾的记忆。';
+      sections.append(empty);
+    } else {
+      for (const section of review.sections || []) sections.append(renderSection(section));
+    }
+    status.textContent = message || '补充标签或备注后保存，也可以标记本次已回顾。';
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
+const queryDate = new URLSearchParams(location.search).get('date');
+if (queryDate) selectedDate = queryDate;
+loadTodayReview();
+</script>
+</body>
+</html>'''
+
+
 _WEEKLY_REVIEW_PAGE = r'''<!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
@@ -3818,6 +3975,9 @@ def create_handler(
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/today-review":
+                self._send(200, _TODAY_REVIEW_PAGE, "text/html; charset=utf-8")
+                return
             if parsed.path == "/daily-review":
                 self._send(200, _DAILY_REVIEW_PAGE, "text/html; charset=utf-8")
                 return
@@ -4092,6 +4252,14 @@ def create_handler(
                 query = values.get("q", [""])[0]
                 try:
                     self._json(200, daily_entries(store, selected_date, query))
+                except (ValueError, TypeError, sqlite3.Error) as error:
+                    self._json(400, {"error": str(error)})
+                return
+            if parsed.path == "/api/daily-review/today":
+                values = parse_qs(parsed.query)
+                selected_date = values.get("date", [None])[0]
+                try:
+                    self._json(200, get_today_review(store, selected_date))
                 except (ValueError, TypeError, sqlite3.Error) as error:
                     self._json(400, {"error": str(error)})
                 return
@@ -4788,6 +4956,54 @@ def create_handler(
                 self._json(200, pack)
             except (ValueError, TypeError, KeyError, sqlite3.Error, json.JSONDecodeError) as error:
                 self._json(400, {"error": str(error)})
+
+        def do_PUT(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            prefix = "/api/daily-review/today/"
+            if not parsed.path.startswith(prefix):
+                self._json(404, {"error": "Not found"})
+                return
+            note_id = parsed.path.removeprefix(prefix)
+            if not note_id.isdigit() or int(note_id) < 1:
+                self._json(404, {"error": "找不到记忆"})
+                return
+            try:
+                payload = self._body_json()
+                allowed = {"date", "section_key", "tags", "note", "reviewed"}
+                if not payload or payload.keys() - allowed or not payload.keys() & {"tags", "note", "reviewed"}:
+                    raise ValueError("请提供有效的标签、简短备注或回顾状态")
+                if "date" in payload and not isinstance(payload["date"], str):
+                    raise ValueError("回顾日期必须是文本")
+                if "section_key" in payload and not isinstance(payload["section_key"], str):
+                    raise ValueError("回顾分组必须是文本")
+                if "tags" in payload and (
+                    not isinstance(payload["tags"], list)
+                    or not all(isinstance(tag, str) for tag in payload["tags"])
+                ):
+                    raise ValueError("标签必须是字符串列表")
+                if "note" in payload and not isinstance(payload["note"], str):
+                    raise ValueError("简短备注必须是文本")
+                if "reviewed" in payload and not isinstance(payload["reviewed"], bool):
+                    raise ValueError("回顾状态必须是布尔值")
+                result = update_today_review(
+                    store,
+                    int(note_id),
+                    day=payload.get("date"),
+                    section_key=payload.get("section_key"),
+                    tags=payload.get("tags"),
+                    note=payload.get("note"),
+                    reviewed=payload.get("reviewed"),
+                )
+                if result is None:
+                    self._json(404, {"error": "找不到记忆"})
+                    return
+                self._json(200, result)
+            except ValueError as error:
+                message = str(error)
+                self._json(404 if "找不到" in message or "不存在" in message else 400,
+                           {"error": message})
+            except (TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                self._json(400, {"error": str(error) or "无效的今日回顾请求"})
 
         def do_PATCH(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
