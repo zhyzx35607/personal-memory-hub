@@ -178,6 +178,7 @@ def main() -> int:
             edited_body = (
                 "## 已核实的执行安排\n\n"
                 f"先按北岸范围完善路线，再安排志愿者检查现场标识。"
+                "模板标记 __TITLE__ 和 __MEMORIES__ 应作为正文原样保存。\n\n"
                 f"[首版范围]({older_link}) [现场核对](/records/{extra['id']})"
             )
             edited, _ = _request(
@@ -185,12 +186,12 @@ def main() -> int:
                 f"/api/topic-digests/{digest_id}",
                 method="PUT",
                 body={
-                    "title": "步道计划主题摘要（已编辑）",
+                    "title": "步道计划主题摘要（已编辑） __BODY__",
                     "body": edited_body,
                     "memory_ids": [older["id"], extra["id"]],
                 },
             )
-            assert edited["title"] == "步道计划主题摘要（已编辑）"
+            assert edited["title"] == "步道计划主题摘要（已编辑） __BODY__"
             assert edited["body"] == edited_body
             assert edited["memory_ids"] == [older["id"], extra["id"]]
             assert {memory["href"] for memory in edited["memories"]} == {
@@ -201,7 +202,9 @@ def main() -> int:
                 assert isinstance(source_page, str)
 
             detail_page, _ = _request(base, f"/topic-digests/{digest_id}")
-            assert isinstance(detail_page, str) and "步道计划主题摘要（已编辑）" in detail_page
+            assert isinstance(detail_page, str)
+            assert 'value="步道计划主题摘要（已编辑） __BODY__"' in detail_page
+            assert "模板标记 __TITLE__ 和 __MEMORIES__ 应作为正文原样保存。" in detail_page
         finally:
             _stop_server(server)
 
@@ -213,7 +216,7 @@ def main() -> int:
             )
             assert [item["id"] for item in saved] == [digest_id]
             restored, _ = _request(base, f"/api/topic-digests/{digest_id}")
-            assert restored["title"] == "步道计划主题摘要（已编辑）"
+            assert restored["title"] == "步道计划主题摘要（已编辑） __BODY__"
             assert restored["body"] == edited_body
             assert restored["memory_ids"] == [older["id"], extra["id"]]
             assert {memory["href"] for memory in restored["memories"]} == {

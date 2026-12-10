@@ -5,8 +5,9 @@ from __future__ import annotations
 import html
 import json
 import mimetypes
+import re
 import sqlite3
-from datetime import date
+from datetime import date, datetime, timezone
 from email import policy
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -37,6 +38,127 @@ from memory_hub.voice_capture import save_audio, stored_audio_path, transcribe_a
 from memory_hub.weekly_digest import generate_weekly_digest, render_markdown
 
 _MAX_VOICE_UPLOAD_BYTES = 25 * 1024 * 1024
+
+_TOPIC_DIGEST_LIST_PAGE = r'''<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>已保存的主题摘要 · 个人记忆库</title>
+<style>
+body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 860px; margin: 2rem auto; padding: 0 1rem; }
+article, section { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+input, button { font: inherit; padding: .55rem .7rem; border: 1px solid #b9c2cc; border-radius: 5px; }
+button { background: #145fc0; color: white; cursor: pointer; }
+a { color: #145fc0; }
+.muted { color: #65717e; font-size: .9rem; }
+</style>
+<body>
+<p><a href="/">返回个人记忆库</a></p>
+<h1>已保存的主题摘要</h1>
+<form action="/topic-digests" method="get"><label>搜索摘要 <input name="q" value="__QUERY__" placeholder="标题或正文"></label> <button type="submit">搜索</button></form>
+<main>__ITEMS__</main>
+</body>
+</html>'''
+
+_TOPIC_DIGEST_DETAIL_PAGE = r'''<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__TITLE__ · 主题摘要</title>
+<style>
+body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 860px; margin: 2rem auto; padding: 0 1rem; }
+section, article { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+label { display: block; margin: .8rem 0; }
+input, textarea, button { font: inherit; }
+input, textarea { display: block; width: 100%; box-sizing: border-box; padding: .6rem; border: 1px solid #b9c2cc; border-radius: 5px; margin-top: .25rem; }
+textarea { min-height: 18rem; }
+button { padding: .55rem .7rem; border: 0; border-radius: 5px; background: #145fc0; color: white; cursor: pointer; }
+button:disabled { opacity: .6; cursor: wait; }
+li { margin: .65rem 0; }
+a { color: #145fc0; }
+.muted { color: #65717e; font-size: .9rem; }
+</style>
+<body data-digest-id="__ID__">
+<p><a href="/topic-digests">返回摘要列表</a> · <a href="/">个人记忆库</a></p>
+<h1>编辑主题摘要</h1>
+<section>
+  <label>摘要标题<input id="digest-title" value="__TITLE__"></label>
+  <label>摘要正文（Markdown）<textarea id="digest-body">__BODY__</textarea></label>
+  <h2>引用的原始记忆</h2>
+  <ul id="digest-memories">__MEMORIES__</ul>
+  <label>添加引用：搜索记忆<input id="memory-query" placeholder="输入关键词"></label>
+  <button id="memory-search" type="button">搜索记忆</button>
+  <div id="memory-results"></div>
+  <p><button id="digest-save" type="button">保存摘要</button> <span id="digest-status" class="muted" aria-live="polite"></span></p>
+</section>
+<script>
+const digestId = document.body.dataset.digestId;
+const status = document.querySelector('#digest-status');
+const memories = document.querySelector('#digest-memories');
+
+function addMemory(memory) {
+  if (memories.querySelector(`[data-memory-id="${CSS.escape(String(memory.id))}"]`)) return;
+  const item = document.createElement('li');
+  item.dataset.memoryId = memory.id;
+  const link = document.createElement('a');
+  link.href = `/records/${encodeURIComponent(memory.id)}`;
+  link.textContent = memory.title || `记忆 #${memory.id}`;
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.textContent = '移除引用';
+  remove.addEventListener('click', () => item.remove());
+  item.append(link, document.createTextNode(` · ${memory.created_at || ''} `), remove);
+  memories.append(item);
+}
+
+memories.querySelectorAll('[data-remove-memory]').forEach(button => {
+  button.addEventListener('click', () => button.closest('li').remove());
+});
+
+document.querySelector('#memory-search').addEventListener('click', async () => {
+  const results = document.querySelector('#memory-results');
+  results.replaceChildren();
+  const query = document.querySelector('#memory-query').value.trim();
+  if (!query) { status.textContent = '请输入搜索词。'; return; }
+  try {
+    const response = await fetch('/api/search?' + new URLSearchParams({ q: query, limit: '30' }));
+    const data = await response.json();
+    if (!response.ok) throw Error(data.error || '无法搜索记忆');
+    for (const memory of data.results || []) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = `加入：${memory.title || `记忆 #${memory.id}`}`;
+      button.disabled = Boolean(memories.querySelector(`[data-memory-id="${CSS.escape(String(memory.id))}"]`));
+      button.addEventListener('click', () => { addMemory(memory); button.disabled = true; });
+      results.append(button, document.createTextNode(' '));
+    }
+    status.textContent = `找到 ${(data.results || []).length} 条记忆。`;
+  } catch (error) { status.textContent = error.message; }
+});
+
+document.querySelector('#digest-save').addEventListener('click', async () => {
+  const button = document.querySelector('#digest-save');
+  button.disabled = true;
+  status.textContent = '正在保存…';
+  try {
+    const response = await fetch(`/api/topic-digests/${digestId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: document.querySelector('#digest-title').value,
+        body: document.querySelector('#digest-body').value,
+        memory_ids: [...memories.querySelectorAll('[data-memory-id]')].map(item => Number(item.dataset.memoryId)),
+      }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw Error(result.error || '无法保存主题摘要');
+    status.textContent = '摘要已保存。';
+  } catch (error) { status.textContent = error.message; }
+  finally { button.disabled = false; }
+});
+</script>
+</body>
+</html>'''
 
 _VOICE_CAPTURE_PAGE = r'''<!doctype html>
 <html lang="zh-CN">
@@ -4477,6 +4599,93 @@ if (!rootId || !/^\d+$/.test(rootId) || rootKind !== 'memory') {
 </html>'''
 
 
+def _topic_digest_list_page(query: str, digests: list[dict[str, object]]) -> str:
+    entries = []
+    for digest in digests:
+        digest_id = int(digest["id"])
+        title = html.escape(str(digest["title"]))
+        updated_at = html.escape(str(digest["updated_at"]))
+        preview = html.escape(" ".join(str(digest["body"]).split())[:280])
+        entries.append(
+            f'<article><h2><a href="/topic-digests/{digest_id}">{title}</a></h2>'
+            f'<p class="muted">更新于 {updated_at}</p><p>{preview}</p></article>'
+        )
+    items = "".join(entries) if entries else '<p class="muted">没有找到主题摘要。</p>'
+    return _render_topic_digest_template(
+        _TOPIC_DIGEST_LIST_PAGE,
+        {"__QUERY__": html.escape(query, quote=True), "__ITEMS__": items},
+    )
+
+
+def _topic_digest_detail_page(digest: dict[str, object]) -> str:
+    digest_id = int(digest["id"])
+    title = html.escape(str(digest["title"]), quote=True)
+    body = html.escape(str(digest["body"]), quote=False)
+    memory_items = []
+    for memory in digest["memories"]:
+        memory_id = int(memory["id"])
+        memory_title = html.escape(str(memory["title"]))
+        href = html.escape(f"/records/{memory_id}", quote=True)
+        created_at = html.escape(str(memory["created_at"]))
+        memory_items.append(
+            f'<li data-memory-id="{memory_id}"><a href="{href}">{memory_title}</a> '
+            f'<span class="muted">· {created_at}</span> '
+            '<button type="button" data-remove-memory>移除引用</button></li>'
+        )
+    return _render_topic_digest_template(
+        _TOPIC_DIGEST_DETAIL_PAGE,
+        {
+            "__ID__": str(digest_id),
+            "__TITLE__": title,
+            "__BODY__": body,
+            "__MEMORIES__": "".join(memory_items),
+        },
+    )
+
+
+def _render_topic_digest_template(template: str, replacements: dict[str, str]) -> str:
+    pattern = re.compile("|".join(re.escape(token) for token in replacements))
+    return pattern.sub(lambda match: replacements[match.group()], template)
+
+
+def _topic_digest_draft(title: str, memories: list[dict[str, object]]) -> str:
+    clean_title = " ".join(title.splitlines()).strip()
+    lines = [f"# {clean_title}", "", "按记忆时间整理的来源记录，可继续编辑。", "", "## 来源记忆", ""]
+    for memory in memories:
+        memory_title = " ".join(str(memory["title"]).splitlines()).strip() or f"记忆 #{memory['id']}"
+        created_at = str(memory["created_at"])
+        people = memory.get("people", [])
+        tags = memory.get("tags", [])
+        lines.extend(
+            [
+                f"### {created_at[:10]} · {memory_title}",
+                "",
+            ]
+        )
+        if people:
+            lines.append("人物：" + "、".join(str(person) for person in people))
+        if tags:
+            lines.append("标签：" + "、".join(str(tag) for tag in tags))
+        if people or tags:
+            lines.append("")
+        lines.extend(
+            [
+                str(memory["content"]).strip(),
+                "",
+                f"来源：[打开原始记忆](/records/{int(memory['id'])})",
+                "",
+            ]
+        )
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _topic_memory_sort_key(memory: dict[str, object]) -> tuple[datetime, int]:
+    timestamp = datetime.fromisoformat(str(memory["created_at"]).replace("Z", "+00:00"))
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+    return timestamp.astimezone(timezone.utc), int(memory["id"])
+
+
 def create_handler(
     store: MemoryStore,
     profile_store: object | None = None,
@@ -4497,6 +4706,7 @@ def create_handler(
     related_memories = RelatedMemoryStore(memory_store=store)
     memory_map = MemoryMapStore(memory_store=store)
     smart_collections = SmartCollectionStore(memory_store=store)
+    topic_digests = TopicDigestStore(memory_store=store)
     from memory_hub.duplicate_review import find_groups, mark_kept, merge_records
 
     class Handler(BaseHTTPRequestHandler):
@@ -4553,6 +4763,35 @@ def create_handler(
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/topic-digests":
+                values = parse_qs(parsed.query)
+                query = values.get("q", [""])[0]
+                try:
+                    digests = (
+                        topic_digests.search(query, limit=50)
+                        if query.strip()
+                        else topic_digests.list(limit=50)
+                    )
+                    self._send(
+                        200,
+                        _topic_digest_list_page(query, digests),
+                        "text/html; charset=utf-8",
+                    )
+                except (ValueError, TypeError, sqlite3.Error) as error:
+                    self._send(400, str(error), "text/plain; charset=utf-8")
+                return
+            if parsed.path.startswith("/topic-digests/"):
+                digest_id = unquote(parsed.path.removeprefix("/topic-digests/"))
+                digest = topic_digests.get(digest_id)
+                if digest is None:
+                    self._send(404, "找不到主题摘要", "text/plain; charset=utf-8")
+                else:
+                    self._send(
+                        200,
+                        _topic_digest_detail_page(digest),
+                        "text/html; charset=utf-8",
+                    )
+                return
             if parsed.path == "/voice-capture":
                 self._send(200, _VOICE_CAPTURE_PAGE, "text/html; charset=utf-8")
                 return
@@ -4652,6 +4891,28 @@ def create_handler(
                 return
             if parsed.path == "/api/project-packs":
                 self._json(200, project_packs.list())
+                return
+            if parsed.path == "/api/topic-digests":
+                values = parse_qs(parsed.query)
+                query = values.get("q", [""])[0]
+                try:
+                    limit = int(values.get("limit", ["50"])[0])
+                    digests = (
+                        topic_digests.search(query, limit=limit)
+                        if query.strip()
+                        else topic_digests.list(limit=limit)
+                    )
+                    self._json(200, digests)
+                except (ValueError, TypeError, sqlite3.Error) as error:
+                    self._json(400, {"error": str(error)})
+                return
+            if parsed.path.startswith("/api/topic-digests/"):
+                digest_id = unquote(parsed.path.removeprefix("/api/topic-digests/"))
+                digest = topic_digests.get(digest_id)
+                self._json(
+                    200 if digest is not None else 404,
+                    digest if digest is not None else {"error": "找不到主题摘要"},
+                )
                 return
             if parsed.path.startswith("/api/project-packs/"):
                 parts = [unquote(part) for part in parsed.path.strip("/").split("/")]
@@ -4947,6 +5208,50 @@ def create_handler(
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/api/topic-digests":
+                try:
+                    payload = self._body_json()
+                    title = payload.get("title", "主题摘要")
+                    if not isinstance(title, str):
+                        raise ValueError("摘要标题必须是文本")
+                    raw_ids = payload.get("memory_ids", [])
+                    if not isinstance(raw_ids, list):
+                        raise ValueError("引用记忆编号必须是列表")
+
+                    memory_ids = []
+                    for value in raw_ids:
+                        if isinstance(value, bool):
+                            raise ValueError("记忆编号必须是正整数")
+                        if isinstance(value, int):
+                            memory_id = value
+                        elif isinstance(value, str) and value.isascii() and value.isdigit():
+                            memory_id = int(value)
+                        else:
+                            raise ValueError("记忆编号必须是正整数")
+                        if memory_id < 1:
+                            raise ValueError("记忆编号必须是正整数")
+                        if memory_id not in memory_ids:
+                            memory_ids.append(memory_id)
+
+                    memories = []
+                    for memory_id in memory_ids:
+                        memory = store.get(memory_id)
+                        if memory is None:
+                            raise ValueError(f"找不到记忆 #{memory_id}")
+                        memories.append(memory)
+                    memories.sort(key=_topic_memory_sort_key)
+                    ordered_ids = [int(memory["id"]) for memory in memories]
+
+                    body = payload.get("body")
+                    if body is None:
+                        body = _topic_digest_draft(title, memories)
+                    if not isinstance(body, str):
+                        raise ValueError("摘要正文必须是文本")
+                    digest = topic_digests.create(title, body, ordered_ids)
+                    self._json(201, digest)
+                except (ValueError, TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "无效的主题摘要请求"})
+                return
             if parsed.path == "/api/voice-capture/transcribe":
                 audio_path = None
                 try:
@@ -5630,6 +5935,34 @@ def create_handler(
 
         def do_PUT(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            digest_prefix = "/api/topic-digests/"
+            if parsed.path.startswith(digest_prefix):
+                digest_id = unquote(parsed.path.removeprefix(digest_prefix))
+                try:
+                    payload = self._body_json()
+                    if payload.keys() - {"title", "body", "memory_ids"}:
+                        raise ValueError("只支持编辑摘要标题、正文和引用记忆")
+                    if not payload:
+                        raise ValueError("请提供需要保存的主题摘要内容")
+                    if "title" in payload and not isinstance(payload["title"], str):
+                        raise ValueError("摘要标题必须是文本")
+                    if "body" in payload and not isinstance(payload["body"], str):
+                        raise ValueError("摘要正文必须是文本")
+                    if "memory_ids" in payload and not isinstance(payload["memory_ids"], list):
+                        raise ValueError("引用记忆编号必须是列表")
+                    digest = topic_digests.update(
+                        digest_id,
+                        title=payload.get("title"),
+                        body=payload.get("body"),
+                        memory_ids=payload.get("memory_ids"),
+                    )
+                    self._json(
+                        200 if digest is not None else 404,
+                        digest if digest is not None else {"error": "找不到主题摘要"},
+                    )
+                except (ValueError, TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "无效的主题摘要请求"})
+                return
             prefix = "/api/daily-review/today/"
             if not parsed.path.startswith(prefix):
                 self._json(404, {"error": "Not found"})
