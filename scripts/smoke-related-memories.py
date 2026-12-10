@@ -148,7 +148,7 @@ def main() -> int:
                 "--title",
                 "西湖到龙井村骑行复盘",
                 "--tag",
-                "杭州骑行",
+                "路线复盘",
                 "--json",
             )
             old_gear = run_cli(
@@ -158,7 +158,17 @@ def main() -> int:
                 "--title",
                 "杭州骑行装备清单",
                 "--tag",
-                "杭州骑行",
+                "装备清单",
+                "--json",
+            )
+            isolated = run_cli(
+                database,
+                "add",
+                "火星探测器记录木卫二光谱观测与冰层取样结果。",
+                "--title",
+                "木卫二光谱观测",
+                "--tag",
+                "天文",
                 "--json",
             )
             unrelated = run_cli(
@@ -176,10 +186,14 @@ def main() -> int:
             route_id = int(old_route["id"])
             gear_id = int(old_gear["id"])
             unrelated_id = int(unrelated["id"])
+            isolated_id = int(isolated["id"])
 
             detail_page = get_page(base, f"/records/{current_id}")
             assert "related-memories" in detail_page and "相关记忆" in detail_page
             assert "打开原记忆" in detail_page and "隐藏" in detail_page
+            assert "for (const value of memory.tags || [])" in detail_page
+            assert "tag.textContent = `#${value}`;" in detail_page
+            assert "open.href = `/records/${memory.id}`;" in detail_page
 
             response = request_json(base, f"/api/records/{current_id}/related-memories")
             recommendations = response["results"]
@@ -192,13 +206,23 @@ def main() -> int:
             assert route["title"] == "西湖到龙井村骑行复盘"
             assert route["created_at"], "推荐列表没有记录日期"
             assert route["match_summary"], "推荐列表没有匹配摘要"
+            assert route["tags"] == ["路线复盘"]
 
-            related_page = get_page(base, f"/records/{route_id}")
+            href_match = re.search(r"open\.href = `([^`]+)`;", detail_page)
+            assert href_match is not None
+            detail_path = href_match.group(1).replace("${memory.id}", str(route_id))
+            assert detail_path == f"/records/{route_id}"
+            related_page = get_page(base, detail_path)
             assert "related-memories" in related_page
             original = request_json(base, f"/api/records/{route_id}")
             assert original["id"] == route_id
             assert original["title"] == "西湖到龙井村骑行复盘"
             assert "龙井村" in original["content"]
+
+            isolated_page = get_page(base, f"/records/{isolated_id}")
+            empty = request_json(base, f"/api/records/{isolated_id}/related-memories")
+            assert empty["results"] == [], "无明显相关项时不应生成虚假推荐"
+            assert "暂时没有找到相关记忆。" in isolated_page
 
             hidden = request_json(
                 base,

@@ -1378,6 +1378,14 @@ if (profileMatch) {
           date.textContent = String(memory.created_at || '').slice(0, 10);
           const summary = document.createElement('p');
           summary.textContent = memory.match_summary || '';
+          const tags = document.createElement('p');
+          tags.className = 'meta';
+          for (const value of memory.tags || []) {
+            const tag = document.createElement('span');
+            tag.className = 'pill';
+            tag.textContent = `#${value}`;
+            tags.append(tag);
+          }
           const open = document.createElement('a');
           open.href = `/records/${memory.id}`;
           open.textContent = '打开原记忆';
@@ -1403,7 +1411,9 @@ if (profileMatch) {
               relatedStatus.textContent = error.message;
             }
           });
-          item.append(title, date, summary, open, document.createTextNode(' · '), hide);
+          item.append(title, date, summary);
+          if (tags.childElementCount) item.append(tags);
+          item.append(open, document.createTextNode(' · '), hide);
           return item;
         }
 
