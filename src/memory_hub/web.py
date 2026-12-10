@@ -5,12 +5,14 @@ from __future__ import annotations
 import html
 import json
 import sqlite3
+from datetime import date
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from memory_hub.bookmark_import import import_bookmarks, preview_bookmarks
 from memory_hub.bookmark_urls import bookmark_url_key
 from memory_hub.context_packs import ContextPackStore
+from memory_hub.daily_review import daily_entries, weekly_review
 from memory_hub.inbox import InboxStore
 from memory_hub.markdown_bundle import render_bundle
 from memory_hub.people import PeopleStore
@@ -86,7 +88,7 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 </aside>
 <div class="app-main">
 <h1>个人记忆库</h1>
-<p><a href="/review" id="review-link">今日复习</a> · <a href="/reading-queue">待读清单</a> · <a href="/duplicates">相似记忆审阅</a> · <a href="/timeline">时间线</a> · <a href="/weekly-digest">知识周报</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a> · <a href="/project-packs">项目资料包</a> · <a href="#bookmark-import">导入书签</a></p>
+<p><a href="/review" id="review-link">今日复习</a> · <a href="/daily-review">按日回顾</a> · <a href="/weekly-review">每周回顾</a> · <a href="/reading-queue">待读清单</a> · <a href="/duplicates">相似记忆审阅</a> · <a href="/timeline">时间线</a> · <a href="/weekly-digest">知识周报</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a> · <a href="/project-packs">项目资料包</a> · <a href="#bookmark-import">导入书签</a></p>
 <p class="muted">搜索笔记与收件箱记录，并查看时间线和来源上下文。</p>
 <section class="pack-controls" id="bookmark-import" aria-labelledby="bookmark-import-title">
   <h2 id="bookmark-import-title">导入浏览器书签</h2>
@@ -2383,6 +2385,228 @@ loadDigest();
 </html>'''
 
 
+_DAILY_REVIEW_PAGE = r'''<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>按日回顾 · 个人记忆库</title>
+<style>
+body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
+form, article { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .7rem; align-items: end; }
+label { font-size: .9rem; }
+input { display: block; width: 100%; box-sizing: border-box; padding: .55rem; border: 1px solid #b9c2cc; border-radius: 5px; margin-top: .2rem; font: inherit; }
+button { padding: .6rem .8rem; background: #145fc0; color: white; border: 0; border-radius: 5px; cursor: pointer; }
+.secondary { background: #526171; }
+.controls { display: flex; gap: .5rem; align-items: center; }
+.muted { color: #65717e; font-size: .9rem; }
+.meta { display: flex; gap: .4rem; flex-wrap: wrap; margin: .5rem 0; }
+.pill { background: #edf2f7; padding: .2rem .5rem; border-radius: 1rem; font-size: .82rem; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+a { color: #145fc0; }
+</style>
+<body>
+<h1>按日回顾</h1>
+<p><a href="/">返回搜索</a> · <a href="/weekly-review">每周回顾</a> · <a href="/timeline">时间线</a></p>
+<form id="daily-review-filters">
+  <div class="controls"><button id="previous-day" class="secondary" type="button" aria-label="前一天">←</button><label>日期<input name="date" type="date" required></label><button id="next-day" class="secondary" type="button" aria-label="后一天">→</button></div>
+  <label>搜索当天记忆<input name="q" type="search" placeholder="关键词"></label>
+  <button>查看当天记忆</button>
+</form>
+<p id="daily-review-status" class="muted" aria-live="polite"></p>
+<main id="daily-review-results"></main>
+<script>
+const form = document.querySelector('#daily-review-filters');
+const status = document.querySelector('#daily-review-status');
+const results = document.querySelector('#daily-review-results');
+const dateField = form.elements.date;
+const queryField = form.elements.q;
+
+function localDate(value) {
+  return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
+}
+
+function shiftDate(days) {
+  const selected = new Date(`${dateField.value}T12:00:00`);
+  selected.setDate(selected.getDate() + days);
+  dateField.value = localDate(selected);
+  loadDailyReview();
+}
+
+function renderEntry(entry) {
+  const article = document.createElement('article');
+  const title = document.createElement('h2');
+  title.textContent = entry.title || `记忆 #${entry.id}`;
+  const date = document.createElement('p');
+  date.className = 'muted';
+  date.textContent = `${entry.record_type || '记忆'} · ${entry.created_at || ''}`;
+  const body = document.createElement('pre');
+  body.textContent = entry.bookmark_note || entry.content || entry.snippet || '';
+  const tags = document.createElement('div');
+  tags.className = 'meta';
+  for (const value of entry.tags || []) {
+    const tag = document.createElement('span');
+    tag.className = 'pill';
+    tag.textContent = `#${value}`;
+    tags.append(tag);
+  }
+  const link = document.createElement('a');
+  link.href = entry.record_href || `/records/${entry.id}`;
+  link.textContent = '打开原记忆详情';
+  article.append(title, date, body, tags, link);
+  return article;
+}
+
+async function loadDailyReview(event) {
+  event?.preventDefault();
+  const parameters = new URLSearchParams({ date: dateField.value });
+  if (queryField.value.trim()) parameters.set('q', queryField.value.trim());
+  history.replaceState(null, '', '/daily-review?' + parameters);
+  results.replaceChildren();
+  status.textContent = '正在加载当天记忆…';
+  try {
+    const response = await fetch('/api/daily-review?' + parameters);
+    const review = await response.json();
+    if (!response.ok) throw Error(review.error || '无法加载当天记忆');
+    status.textContent = review.count ? `${review.date} · ${review.count} 条记忆` : `${review.date} 没有符合条件的记忆。`;
+    for (const entry of review.items || []) results.append(renderEntry(entry));
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
+form.addEventListener('submit', loadDailyReview);
+document.querySelector('#previous-day').addEventListener('click', () => shiftDate(-1));
+document.querySelector('#next-day').addEventListener('click', () => shiftDate(1));
+const initial = new URLSearchParams(location.search);
+dateField.value = initial.get('date') || localDate(new Date());
+queryField.value = initial.get('q') || '';
+loadDailyReview();
+</script>
+</body>
+</html>'''
+
+
+_WEEKLY_REVIEW_PAGE = r'''<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>每周回顾 · 个人记忆库</title>
+<style>
+body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
+form, article { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+form { display: flex; gap: .7rem; flex-wrap: wrap; align-items: end; }
+label { font-size: .9rem; }
+input { display: block; width: 100%; box-sizing: border-box; padding: .55rem; border: 1px solid #b9c2cc; border-radius: 5px; margin-top: .2rem; font: inherit; }
+button { padding: .6rem .8rem; background: #145fc0; color: white; border: 0; border-radius: 5px; cursor: pointer; }
+.secondary { background: #526171; }
+.muted { color: #65717e; font-size: .9rem; }
+.meta { display: flex; gap: .4rem; flex-wrap: wrap; margin: .5rem 0; }
+.pill { background: #edf2f7; padding: .2rem .5rem; border-radius: 1rem; font-size: .82rem; }
+.theme { margin-top: 1.5rem; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+a { color: #145fc0; }
+</style>
+<body>
+<h1>每周回顾</h1>
+<p><a href="/">返回搜索</a> · <a href="/daily-review">按日回顾</a> · <a href="/weekly-digest">知识周报</a></p>
+<p class="muted">按标签归纳一周内的记忆，可从每条摘要返回原记录。</p>
+<form id="weekly-review-filters">
+  <button id="previous-week" class="secondary" type="button">上一周</button>
+  <label>周内任意一天<input name="week_start" type="date" required></label>
+  <button id="next-week" class="secondary" type="button">下一周</button>
+  <button>生成周回顾</button>
+</form>
+<p id="weekly-review-status" class="muted" aria-live="polite"></p>
+<main id="weekly-review-results"></main>
+<script>
+const form = document.querySelector('#weekly-review-filters');
+const status = document.querySelector('#weekly-review-status');
+const results = document.querySelector('#weekly-review-results');
+const weekField = form.elements.week_start;
+
+function localDate(value) {
+  return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
+}
+
+function weekStart(value) {
+  const selected = new Date(`${value}T12:00:00`);
+  const daysSinceMonday = (selected.getDay() + 6) % 7;
+  selected.setDate(selected.getDate() - daysSinceMonday);
+  return localDate(selected);
+}
+
+function moveWeek(amount) {
+  const monday = new Date(`${weekStart(weekField.value)}T12:00:00`);
+  monday.setDate(monday.getDate() + amount * 7);
+  weekField.value = localDate(monday);
+  loadWeeklyReview();
+}
+
+function renderEntry(entry) {
+  const article = document.createElement('article');
+  const title = document.createElement('h3');
+  title.textContent = entry.title || `记忆 #${entry.id}`;
+  const date = document.createElement('p');
+  date.className = 'muted';
+  date.textContent = `${entry.created_at || ''} · ${entry.record_type || '记忆'}`;
+  const body = document.createElement('pre');
+  body.textContent = entry.bookmark_note || entry.content || entry.snippet || '';
+  const tags = document.createElement('div');
+  tags.className = 'meta';
+  for (const value of entry.tags || []) {
+    const tag = document.createElement('span');
+    tag.className = 'pill';
+    tag.textContent = `#${value}`;
+    tags.append(tag);
+  }
+  const link = document.createElement('a');
+  link.href = entry.record_href || `/records/${entry.id}`;
+  link.textContent = '打开原记忆详情';
+  article.append(title, date, body, tags, link);
+  return article;
+}
+
+async function loadWeeklyReview(event) {
+  event?.preventDefault();
+  const start = weekStart(weekField.value);
+  weekField.value = start;
+  const parameters = new URLSearchParams({ week_start: start });
+  history.replaceState(null, '', '/weekly-review?' + parameters);
+  results.replaceChildren();
+  status.textContent = '正在整理本周记忆…';
+  try {
+    const response = await fetch('/api/weekly-review?' + parameters);
+    const review = await response.json();
+    if (!response.ok) throw Error(review.error || '无法生成周回顾');
+    status.textContent = `${review.after} 至 ${review.before} · ${review.count} 条记忆`;
+    for (const group of review.groups || []) {
+      const section = document.createElement('section');
+      section.className = 'theme';
+      const heading = document.createElement('h2');
+      heading.textContent = `${group.theme} · ${group.count}`;
+      section.append(heading);
+      for (const entry of group.items || []) section.append(renderEntry(entry));
+      results.append(section);
+    }
+    if (!review.count) status.textContent = `${review.after} 至 ${review.before} 没有记忆。`;
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
+form.addEventListener('submit', loadWeeklyReview);
+document.querySelector('#previous-week').addEventListener('click', () => moveWeek(-1));
+document.querySelector('#next-week').addEventListener('click', () => moveWeek(1));
+const initial = new URLSearchParams(location.search);
+const selected = initial.get('week_start') || localDate(new Date());
+weekField.value = weekStart(selected);
+loadWeeklyReview();
+</script>
+</body>
+</html>'''
+
+
 _TIMELINE_PAGE = r'''<!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
@@ -3436,6 +3660,12 @@ def create_handler(
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/daily-review":
+                self._send(200, _DAILY_REVIEW_PAGE, "text/html; charset=utf-8")
+                return
+            if parsed.path == "/weekly-review":
+                self._send(200, _WEEKLY_REVIEW_PAGE, "text/html; charset=utf-8")
+                return
             if parsed.path == "/capture":
                 self._send(200, _CAPTURE_PAGE, "text/html; charset=utf-8")
                 return
@@ -3680,6 +3910,23 @@ def create_handler(
                         self._send(200, markdown, "text/markdown; charset=utf-8")
                     else:
                         self._json(200, {**digest, "entries": digest["items"], "markdown": markdown})
+                except (ValueError, TypeError, sqlite3.Error) as error:
+                    self._json(400, {"error": str(error)})
+                return
+            if parsed.path == "/api/daily-review":
+                values = parse_qs(parsed.query)
+                selected_date = values.get("date", [date.today().isoformat()])[0]
+                query = values.get("q", [""])[0]
+                try:
+                    self._json(200, daily_entries(store, selected_date, query))
+                except (ValueError, TypeError, sqlite3.Error) as error:
+                    self._json(400, {"error": str(error)})
+                return
+            if parsed.path == "/api/weekly-review":
+                values = parse_qs(parsed.query)
+                selected_week = values.get("week_start", [date.today().isoformat()])[0]
+                try:
+                    self._json(200, weekly_review(store, selected_week))
                 except (ValueError, TypeError, sqlite3.Error) as error:
                     self._json(400, {"error": str(error)})
                 return
