@@ -1,4 +1,4 @@
-"""通过实际 serve 命令检查快速收集箱保存、整理和搜索流程。"""
+"""通过实际 serve 命令检查快速收集箱保存、整理、搜索和丢弃流程。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -113,6 +113,22 @@ def main() -> int:
             assert memory["title"] == "Cedar migration checklist"
             results = _request_json(base + "/api/search?q=cedar+migration+checklist")
             assert any(item["id"] == memory["id"] for item in results["results"])
+
+            discarded_item = _request_json(
+                base + "/api/inbox",
+                "POST",
+                {"content": "Discard this temporary inbox capture"},
+            )
+            discarded = _request_json(
+                base + f"/api/inbox/{discarded_item['id']}/discard", "POST", {}
+            )
+            assert discarded == {"deleted": True}
+            try:
+                _request_json(base + f"/api/inbox/{discarded_item['id']}")
+            except HTTPError as error:
+                assert error.code == 404
+            else:
+                raise AssertionError("discarded inbox item should not be found")
         finally:
             server.terminate()
             try:
@@ -121,7 +137,7 @@ def main() -> int:
                 server.kill()
                 server.wait(timeout=5)
 
-    print("真实服务已保存文本和链接、刷新收集箱、整理记忆并搜索到整理结果。")
+    print("真实服务已保存文本和链接、整理并搜索记忆，也验证了丢弃流程。")
     return 0
 
 

@@ -175,14 +175,17 @@ def find_groups(
             continue
         score = _similarity(token_sets[left_index], token_sets[right_index], idf)
         if score >= threshold:
+            snippets = [
+                _similar_excerpt(left, right),
+                _similar_excerpt(right, left),
+            ]
             groups.append({
                 "id": f"{left['id']}-{right['id']}",
                 "score": round(score, 4),
                 "records": [left, right],
-                "similar_content": [
-                    _similar_excerpt(left, right),
-                    _similar_excerpt(right, left),
-                ],
+                "similar_content": snippets,
+                "snippet_left": snippets[0],
+                "snippet_right": snippets[1],
             })
     groups.sort(key=lambda group: (-float(group["score"]), str(group["id"])))
     return groups
