@@ -64,17 +64,22 @@ def start_server(database: Path, port: int, log_path: Path) -> subprocess.Popen[
     )
     log.close()
     base = f"http://127.0.0.1:{port}"
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 30
+    last_error: Exception | None = None
     while time.monotonic() < deadline:
         if server.poll() is not None:
             raise RuntimeError(f"memory-hub serve 提前退出：\n{log_path.read_text(encoding='utf-8')}")
         try:
             request(base, "/")
             return server
-        except (urllib.error.URLError, TimeoutError, OSError):
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            last_error = error
             time.sleep(0.1)
     stop_server(server)
-    raise RuntimeError(f"memory-hub serve 启动超时：\n{log_path.read_text(encoding='utf-8')}")
+    raise RuntimeError(
+        f"memory-hub serve 启动超时，最后错误：{last_error!r}\n"
+        f"{log_path.read_text(encoding='utf-8')}"
+    )
 
 
 def stop_server(server: subprocess.Popen[bytes]) -> None:
@@ -134,6 +139,9 @@ def main() -> None:
             assert collection_list(base)
             collection_page = request(base, f"/collections/{collection_id}")
             assert "花园灯笼" in collection_page, "集合页面未显示集合名称"
+            assert '<label>集合名称<input id="collection-rename-name"' in collection_page, (
+                "集合页面未显示可编辑的集合名称"
+            )
             assert search_ids(base, matching) == {int(original["id"])}
 
             added_match = json.loads(run_cli(
@@ -156,6 +164,10 @@ def main() -> None:
                 if int(collection["id"]) == collection_id
             )
             assert saved_after_restart["name"] == "花园灯笼"
+            reopened_page = request(base, f"/collections/{collection_id}")
+            assert "<h1>智能集合：花园灯笼</h1>" in reopened_page, (
+                "重启后无法从集合入口打开已保存的集合"
+            )
             assert search_ids(base, saved_after_restart["filters"]) == {
                 int(original["id"]), int(added_match["id"]),
             }

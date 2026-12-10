@@ -7,6 +7,7 @@ import sqlite3
 from http.server import HTTPServer
 from pathlib import Path
 from threading import Thread
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from memory_hub.people import PeopleStore
@@ -186,6 +187,58 @@ def test_browser_duplicate_review_merge_search_and_keep(tmp_path: Path) -> None:
         assert {record["id"] for record in kept_search["results"]} >= {
             keep_first["id"], keep_second["id"],
         }
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_duplicate_review_filters_keep_full_comparison_pair(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path / "duplicate-filters.sqlite3")
+    first = store.add(
+        "Every Friday, rotate the cedar archive backup and verify a restore from the saved copy.",
+        title="Cedar archive rotation",
+        tags=["operations"],
+    )
+    second = store.add(
+        "Rotate the cedar archive backup each Friday, then verify restoring the saved copy.",
+        title="Friday backup verification",
+        tags=["runbook"],
+    )
+    other_first = store.add(
+        "Water the balcony herbs every Wednesday and check the soil before adding more water.",
+        title="Balcony herb care",
+        tags=["garden"],
+    )
+    store.add(
+        "Each Wednesday, check the balcony herb soil and water the plants only when dry.",
+        title="Wednesday watering check",
+        tags=["garden"],
+    )
+    server = HTTPServer(("127.0.0.1", 0), create_handler(store))
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        with urlopen(base + "/duplicates") as response:
+            page = response.read().decode("utf-8")
+        assert 'name="q"' in page
+        assert 'name="tag"' in page
+        assert "snippet_left" in page and "snippet_right" in page
+
+        filtered_groups = []
+        for query in ({"q": "cedar"}, {"tag": "runbook"}):
+            with urlopen(base + "/api/duplicates?" + urlencode(query)) as response:
+                filtered_groups.append(json.load(response))
+        expected = {first["id"], second["id"]}
+        for groups in filtered_groups:
+            assert len(groups) == 1
+            group = groups[0]
+            assert {record["id"] for record in group["records"]} == expected
+            assert group["snippet_left"] and group["snippet_right"]
+        assert all(other_first["id"] not in {
+            record["id"] for record in groups[0]["records"]
+        } for groups in filtered_groups)
     finally:
         server.shutdown()
         server.server_close()

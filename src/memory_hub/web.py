@@ -147,6 +147,7 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 </section>
 <section id="collection-edit" class="collection-edit" hidden aria-labelledby="collection-edit-title">
   <h2 id="collection-edit-title">当前智能集合</h2>
+  <label>集合名称<input id="collection-rename-name" placeholder="输入集合名称"></label>
   <p id="collection-saved-filters" class="muted"></p>
   <p id="collection-draft-filters" class="muted"></p>
   <div class="pack-actions">
@@ -534,6 +535,7 @@ else if (location.pathname === '/' && initial.toString()) search();
 const collectionList = document.querySelector('#smart-collection-list');
 const collectionActions = document.querySelector('.collection-actions');
 const collectionName = document.querySelector('#collection-name');
+const collectionRenameName = document.querySelector('#collection-rename-name');
 const collectionSaveStatus = document.querySelector('#collection-save-status');
 const collectionEdit = document.querySelector('#collection-edit');
 const collectionSavedFilters = document.querySelector('#collection-saved-filters');
@@ -616,6 +618,7 @@ async function openCollectionFromPath() {
     activeCollection = await requestCollection(`/api/smart-collections/${match[1]}`);
     collectionEdit.hidden = false;
     collectionName.value = activeCollection.name;
+    collectionRenameName.value = activeCollection.name;
     fillSearchForm(activeCollection.filters);
     collectionSavedFilters.textContent = `已保存筛选：${describeFilters(activeCollection.filters)}`;
     refreshCollectionDraft();
@@ -663,7 +666,7 @@ document.querySelector('#rename-collection').addEventListener('click', async () 
     activeCollection = await requestCollection(`/api/smart-collections/${activeCollection.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: collectionName.value }),
+      body: JSON.stringify({ name: collectionRenameName.value }),
     });
     collectionEditStatus.textContent = `已将集合重命名为“${activeCollection.name}”。`;
     document.querySelector('h1').textContent = `智能集合：${activeCollection.name}`;
@@ -1122,6 +1125,17 @@ if (profileMatch) {
             article.append(mergedSection);
           }
         }
+      if (record.record_type === 'note' && !conversation) {
+        const duplicateFilters = new URLSearchParams();
+        if (record.title) duplicateFilters.set('q', record.title);
+        if (record.tags?.length) duplicateFilters.set('tag', record.tags[0]);
+        const duplicateReview = document.createElement('p');
+        const duplicateLink = document.createElement('a');
+        duplicateLink.href = '/duplicates' + (duplicateFilters.size ? `?${duplicateFilters}` : '');
+        duplicateLink.textContent = '审阅相似记忆';
+        duplicateReview.append(duplicateLink);
+        article.append(duplicateReview);
+      }
       results.append(article);
       if (record.record_type === 'note') {
         const duplicateActions = document.createElement('p');
@@ -2999,6 +3013,11 @@ input[type="radio"] { display: inline; width: auto; margin: .2rem .35rem .2rem 0
 .merged-result { border-color: #72a57b; }
 textarea { display: block; width: 100%; box-sizing: border-box; min-height: 12rem; padding: .6rem; border: 1px solid #b9c2cc; border-radius: 5px; font: inherit; }
 .actions { margin-top: .8rem; }
+.filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .7rem; align-items: end; background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+.filters label { display: block; font-size: .9rem; }
+.filters input { display: block; width: 100%; box-sizing: border-box; padding: .55rem; border: 1px solid #b9c2cc; border-radius: 5px; margin-top: .2rem; font: inherit; }
+.snippet { background: #f6f8fa; border-left: 3px solid #9eb6d0; margin: .5rem 0; padding: .55rem .75rem; white-space: pre-wrap; }
+.merge-result { border: 2px solid #6eaf80; }
 </style>
 <body>
 <header>
@@ -3012,11 +3031,26 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 12re
   </form>
   <button id="refresh" class="secondary" type="button">刷新候选组</button>
   <p id="status" class="muted" aria-live="polite">正在查找相似记忆…</p>
+  <div id="merge-result" aria-live="polite"></div>
 </header>
 <main id="groups"></main>
 <script>
 const status = document.querySelector('#status');
 const groups = document.querySelector('#groups');
+const mergeResult = document.querySelector('#merge-result');
+const filters = document.querySelector('#duplicate-filters');
+const initialFilters = new URLSearchParams(location.search);
+filters.elements.q.value = initialFilters.get('q') || '';
+filters.elements.tag.value = initialFilters.get('tag') || '';
+
+function duplicateApiUrl() {
+  const query = new URLSearchParams();
+  for (const key of ['q', 'tag']) {
+    const value = String(filters.elements[key].value || '').trim();
+    if (value) query.set(key, value);
+  }
+  return '/api/duplicates' + (query.size ? `?${query}` : '');
+}
 
 async function request(path, options) {
   const response = await fetch(path, options);
@@ -3092,11 +3126,79 @@ function renderRecord(record, group, index) {
   excerpt.textContent = similar || `${String(record.content || '').slice(0, 280)}${String(record.content || '').length > 280 ? '…' : ''}`;
   article.append(excerptHeading, excerpt);
   sourceDetails(article, record);
+  const snippet = index === 0 ? group.snippet_left : group.snippet_right;
+  if (snippet) {
+    const snippetLabel = document.createElement('p');
+    snippetLabel.className = 'muted';
+    snippetLabel.textContent = '相似内容片段';
+    const snippetPreview = document.createElement('blockquote');
+    snippetPreview.className = 'snippet';
+    snippetPreview.textContent = snippet;
+    article.append(snippetLabel, snippetPreview);
+  }
   const content = document.createElement('pre');
   content.className = 'content';
   content.textContent = record.content || '';
   article.append(content);
   return article;
+}
+
+function showMergedRecord(record) {
+  mergeResult.replaceChildren();
+  const article = document.createElement('article');
+  article.className = 'merge-result';
+  const heading = document.createElement('h2');
+  heading.textContent = '合并结果已保存';
+  const title = document.createElement('h3');
+  title.textContent = record.title || `记忆 #${record.id}`;
+  const metadata = document.createElement('div');
+  metadata.className = 'meta';
+  appendMetadata(metadata, record);
+  const content = document.createElement('pre');
+  content.className = 'content';
+  content.textContent = record.content || '';
+  article.append(heading, title, metadata, content);
+
+  const sources = record.merged_sources || [];
+  if (sources.length) {
+    const sourceHeading = document.createElement('h4');
+    sourceHeading.textContent = '已保留的来源信息';
+    article.append(sourceHeading);
+    for (const source of sources) {
+      const provenance = document.createElement('p');
+      provenance.className = 'muted';
+      provenance.textContent = [
+        source.title || `记忆 #${source.id}`,
+        source.source_file ? `来源文件：${source.source_file}` : '',
+        source.source_conversation_id ? `会话：${source.source_conversation_id}` : '',
+        source.source_conversation_branch ? `分支：${source.source_conversation_branch}` : '',
+        source.source_url ? `来源网址：${source.source_url}` : '',
+      ].filter(Boolean).join(' · ');
+      article.append(provenance);
+      if (source.source_url && /^https?:\/\//i.test(source.source_url)) {
+        const link = document.createElement('a');
+        link.href = source.source_url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = '打开原始来源';
+        article.append(link);
+      }
+    }
+  } else {
+    sourceDetails(article, record);
+  }
+  const query = record.title || (record.content || '').trim().split(/\s+/).slice(0, 8).join(' ');
+  if (query) {
+    const search = document.createElement('a');
+    search.href = '/?' + new URLSearchParams({ q: query });
+    search.textContent = '搜索合并后的记忆';
+    article.append(search);
+  }
+  const details = document.createElement('a');
+  details.href = `/records/${encodeURIComponent(record.id)}`;
+  details.textContent = '打开合并后的记忆详情';
+  article.append(document.createTextNode(' · '), details);
+  mergeResult.append(article);
 }
 
 function renderGroup(group) {
@@ -4403,7 +4505,7 @@ def run_server(db_path: str, host: str = "127.0.0.1", port: int = 8765) -> None:
     inbox = InboxStore(db_path)
     people = PeopleStore(db_path)
     server = HTTPServer((host, port), create_handler(store, profiles, inbox, people))
-    print(f"Memory Hub search: http://{host}:{server.server_port}")
+    print(f"个人记忆库搜索页面：http://{host}:{server.server_port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
