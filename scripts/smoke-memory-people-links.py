@@ -143,6 +143,9 @@ def main() -> int:
 
             detail_shell = get_page(base, f"/records/{first_id}")
             assert "相关人物" in detail_shell or "关联人物" in detail_shell
+            assert "输入姓名或选择已有联系人" in detail_shell
+            assert "personForm.addEventListener('submit'" in detail_shell
+            assert "`/api/people/${person.id}/unlink`" in detail_shell
 
             created_person = request_json(
                 base,
@@ -171,6 +174,9 @@ def main() -> int:
                 f"/records/{first_id}",
                 f"/records/{second_id}",
             ]
+            for memory in linked:
+                record_page = get_page(base, memory["source_ref"]["href"])
+                assert "相关人物" in record_page or "关联人物" in record_page
 
             for query, memory_id in (("release-checklist", first_id), ("renewal-follow-up", second_id)):
                 result = request_json(base, f"/api/search?q={query}")
@@ -190,6 +196,11 @@ def main() -> int:
             assert removed["unlinked"] is True
             unlinked_record = request_json(base, f"/api/records/{first_id}")
             assert "张三" not in unlinked_record["people"]
+            first_search = request_json(base, "/api/search?q=release-checklist")
+            first_result = next(
+                item for item in first_search["results"] if int(item["id"]) == first_id
+            )
+            assert "张三" not in first_result["people"]
             remaining = request_json(base, f"/api/people/{person_id}")
             assert [int(memory["id"]) for memory in remaining["linked_memories"]] == [second_id]
         finally:
