@@ -20,6 +20,7 @@ from memory_hub.daily_review import (
 )
 from memory_hub.inbox import InboxStore
 from memory_hub.markdown_bundle import render_bundle
+from memory_hub.memory_map.store import MemoryMapStore
 from memory_hub.people import PeopleStore
 from memory_hub.project_packs import ProjectPackStore
 from memory_hub.reading_queue import ReadingQueueStore
@@ -1186,6 +1187,12 @@ if (profileMatch) {
             article.append(mergedSection);
           }
         }
+      const mapActions = document.createElement('p');
+      const mapLink = document.createElement('a');
+      mapLink.href = `/memory-map?kind=memory&id=${encodeURIComponent(record.id)}`;
+      mapLink.textContent = '打开记忆关系图';
+      mapActions.append(mapLink);
+      article.insertBefore(mapActions, article.children[1] || null);
       if (record.record_type === 'note' && !conversation) {
         const duplicateFilters = new URLSearchParams();
         if (record.title) duplicateFilters.set('q', record.title);
@@ -4049,6 +4056,186 @@ loadGroups();
 </html>'''
 
 
+_MEMORY_MAP_PAGE = r'''<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>记忆关系图 · 个人记忆库</title>
+<style>
+body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 1120px; margin: 2rem auto; padding: 0 1rem; }
+a { color: #145fc0; }
+.panel, article { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+.muted { color: #65717e; font-size: .9rem; }
+.actions { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+button { padding: .5rem .7rem; background: #145fc0; color: white; border: 0; border-radius: 5px; cursor: pointer; }
+button:disabled { opacity: .55; cursor: wait; }
+.secondary { background: #526171; }
+.map-scroll { overflow: auto; }
+svg { display: block; width: 100%; min-width: 680px; height: auto; min-height: 420px; background: #fbfcfd; border-radius: 7px; }
+.edge { stroke: #bac7d4; stroke-width: 2; }
+.edge-label { fill: #65717e; font-size: 13px; text-anchor: middle; }
+.node { cursor: pointer; }
+.node rect { stroke-width: 2; }
+.node text { fill: #20252d; font-size: 15px; text-anchor: middle; dominant-baseline: middle; pointer-events: none; }
+.node-memory rect { fill: #e9f2ff; stroke: #72a4de; }
+.node-person rect { fill: #e8f6ef; stroke: #6ab58c; }
+.node-tag rect { fill: #fff3df; stroke: #e4ae5f; }
+.node-root rect { stroke: #145fc0; stroke-width: 3; }
+.node:hover rect, .node:focus rect { filter: brightness(.96); }
+.node-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: .65rem; }
+.node-card { border: 1px solid #dce1e6; border-radius: 7px; padding: .7rem; overflow-wrap: anywhere; }
+.node-card p { margin: .2rem 0 .55rem; }
+@media (max-width: 650px) { body { margin-top: 1rem; } }
+</style>
+<body>
+<h1>记忆关系图</h1>
+<p><a href="/">返回搜索</a> · <a id="root-detail" href="/">打开起点记忆</a></p>
+<section class="panel">
+  <div class="actions"><button id="back-root" class="secondary" type="button">返回起点</button><span id="status" class="muted" aria-live="polite">正在读取本地关联并匹配相关记忆…</span></div>
+  <p class="muted">人物、标签和显式记忆关联来自本地保存的数据。“相关记忆”会根据本地标题、正文和标签即时匹配，属于推荐结果，不会保存为关联。点击节点可打开记忆详情或人物、标签筛选结果；展开关系可继续浏览。</p>
+  <div class="map-scroll"><svg id="map" viewBox="0 0 960 620" role="img" aria-label="记忆、人物和标签关系图"></svg></div>
+</section>
+<section class="panel"><h2>当前关系</h2><div id="nodes" class="node-list"></div></section>
+<script>
+const status = document.querySelector('#status');
+const svg = document.querySelector('#map');
+const nodeList = document.querySelector('#nodes');
+const params = new URLSearchParams(location.search);
+const rootKind = params.get('kind') || 'memory';
+const rootId = params.get('id') || '';
+const rootNodeId = `${rootKind}:${rootId}`;
+const nodes = new Map();
+const edges = new Map();
+const expanded = new Set();
+let focusId = rootNodeId;
+
+function destination(node) {
+  if (node.href) return node.href;
+  if (node.type === 'memory') return `/records/${encodeURIComponent(node.entity_id)}`;
+  if (node.type === 'person' || node.type === 'person-name') {
+    return '/?' + new URLSearchParams({ person: node.label || node.entity_id });
+  }
+  if (node.type === 'tag') return '/?' + new URLSearchParams({ tag: node.entity_id });
+  return node.href || '#';
+}
+
+async function expandNode(node) {
+  if (!node?.expandable) return;
+  if (expanded.has(node.id)) {
+    focusId = node.id;
+    render();
+    status.textContent = `正在查看“${node.title || node.label}”的已展开关系。`;
+    return;
+  }
+  status.textContent = `正在展开“${node.title || node.label}”并匹配相关记忆…`;
+  try {
+    const kind = node.id.slice(0, node.id.indexOf(':'));
+    const identifier = kind === 'person-name' || kind === 'tag'
+      ? node.entity_id
+      : node.id.slice(node.id.indexOf(':') + 1);
+    const response = await fetch(`/api/memory-map/${encodeURIComponent(kind)}/${encodeURIComponent(identifier)}`);
+    const value = await response.json();
+    if (!response.ok) throw Error(value.error || '无法读取关系');
+    if (value.focus) nodes.set(value.focus.id, { ...value.focus, href: destination(value.focus) });
+    for (const item of value.nodes || []) nodes.set(item.id, { ...item, href: destination(item) });
+    for (const edge of value.edges || []) edges.set(`${edge.source}\u0000${edge.target}\u0000${edge.type}`, edge);
+    expanded.add(node.id);
+    focusId = node.id;
+    render();
+    const count = (value.nodes || []).length;
+    status.textContent = count ? `已展开 ${count} 个节点，相关记忆为本地内容匹配结果。` : '没有发现相邻节点。';
+  } catch (error) { status.textContent = error.message; }
+}
+
+function svgElement(name, attributes = {}) {
+  const element = document.createElementNS('http://www.w3.org/2000/svg', name);
+  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+  return element;
+}
+
+function renderMap() {
+  svg.replaceChildren();
+  const values = [...nodes.values()];
+  if (!values.length) return;
+  const root = nodes.get(rootNodeId) || values[0];
+  const center = { x: 480, y: 310 };
+  const others = values.filter(node => node.id !== root.id);
+  const positions = new Map([[root.id, center]]);
+  const radiusX = 350, radiusY = 235;
+  others.forEach((node, index) => {
+    const angle = -Math.PI / 2 + 2 * Math.PI * index / Math.max(others.length, 1);
+    positions.set(node.id, { x: center.x + radiusX * Math.cos(angle), y: center.y + radiusY * Math.sin(angle) });
+  });
+  for (const edge of edges.values()) {
+    const from = positions.get(edge.source), to = positions.get(edge.target);
+    if (!from || !to) continue;
+    svg.append(svgElement('line', { x1: from.x, y1: from.y, x2: to.x, y2: to.y, class: 'edge' }));
+    const label = svgElement('text', { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 - 5, class: 'edge-label' });
+    label.textContent = edge.type === 'related'
+      ? `本地匹配 · ${edge.label || '相关记忆'}`
+      : edge.label || edge.type || '关联';
+    svg.append(label);
+  }
+  for (const node of values) {
+    const point = positions.get(node.id);
+    const link = svgElement('a', { href: destination(node), 'aria-label': `打开${node.type === 'memory' ? '记忆' : node.type === 'person' ? '人物' : '标签'}：${node.title || node.label}` });
+    const group = svgElement('g', { class: `node node-${node.type || node.kind}${node.id === root.id ? ' node-root' : ''}`, tabindex: '0', role: 'link' });
+    group.append(svgElement('rect', { x: point.x - 88, y: point.y - 29, width: 176, height: 58, rx: 12 }));
+    const title = svgElement('text', { x: point.x, y: point.y });
+    title.textContent = (node.title || node.label || node.id).slice(0, 22);
+    group.append(title);
+    link.append(group);
+    svg.append(link);
+  }
+}
+
+function renderList() {
+  nodeList.replaceChildren();
+  const current = nodes.get(focusId);
+  const heading = document.createElement('p');
+  heading.className = 'muted';
+  heading.textContent = `当前展开：${current?.title || current?.label || '起点'}；已发现 ${nodes.size} 个节点。`;
+  nodeList.append(heading);
+  const focusEdges = [...edges.values()].filter(edge => edge.source === focusId || edge.target === focusId);
+  const relatedIds = new Set(focusEdges.flatMap(edge => [edge.source, edge.target]));
+  relatedIds.delete(focusId);
+  const related = [...relatedIds].map(id => nodes.get(id)).filter(Boolean);
+  if (!related.length) {
+    const empty = document.createElement('p'); empty.className = 'muted'; empty.textContent = '此处没有发现相邻节点。'; nodeList.append(empty); return;
+  }
+  for (const node of related) {
+    const card = document.createElement('article'); card.className = 'node-card';
+    const link = document.createElement('a'); link.href = destination(node); link.textContent = node.title || node.label || node.id;
+    const nodeEdges = focusEdges.filter(edge => edge.source === node.id || edge.target === node.id);
+    const relationLabels = [];
+    if (node.type === 'memory' && nodeEdges.some(edge => edge.type === 'related')) relationLabels.push('本地内容匹配推荐');
+    if (node.type === 'memory' && nodeEdges.some(edge => edge.type === 'knowledge')) relationLabels.push('已保存的显式关联');
+    if (node.type === 'memory' && !relationLabels.length) relationLabels.push('记忆');
+    if (node.type === 'person' || node.type === 'person-name') relationLabels.push('人物');
+    if (node.type === 'tag') relationLabels.push('标签');
+    const type = document.createElement('p'); type.className = 'muted'; type.textContent = relationLabels.join(' · ') || '关联节点';
+    card.append(type, link);
+    if (node.expandable) {
+      const button = document.createElement('button'); button.type = 'button'; button.className = 'secondary'; button.textContent = expanded.has(node.id) ? '查看关系' : '展开关系';
+      button.addEventListener('click', () => expandNode(node)); card.append(document.createTextNode(' · '), button);
+    }
+    nodeList.append(card);
+  }
+}
+
+function render() { renderMap(); renderList(); }
+document.querySelector('#back-root').addEventListener('click', () => { focusId = rootNodeId; render(); status.textContent = '已返回起点。'; });
+document.querySelector('#root-detail').href = `/records/${encodeURIComponent(rootId)}`;
+if (!rootId || !/^\d+$/.test(rootId) || rootKind !== 'memory') {
+  status.textContent = '关系图需要从一条记忆打开。';
+} else {
+  expandNode({ id: rootNodeId, type: 'memory', entity_id: rootId, title: `记忆 #${rootId}`, expandable: true });
+}
+</script>
+</body>
+</html>'''
+
+
 def create_handler(
     store: MemoryStore,
     profile_store: object | None = None,
@@ -4067,6 +4254,7 @@ def create_handler(
     people_data = people_store or PeopleStore(store.db_path)
     review_cards = ReviewCardStore(memory_store=store)
     related_memories = RelatedMemoryStore(memory_store=store)
+    memory_map = MemoryMapStore(memory_store=store)
     smart_collections = SmartCollectionStore(memory_store=store)
     from memory_hub.duplicate_review import find_groups, mark_kept, merge_records
 
@@ -4114,6 +4302,25 @@ def create_handler(
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/memory-map":
+                self._send(200, _MEMORY_MAP_PAGE, "text/html; charset=utf-8")
+                return
+            if parsed.path.startswith("/api/memory-map/"):
+                parts = [unquote(part) for part in parsed.path.strip("/").split("/")]
+                if len(parts) != 4:
+                    self._json(404, {"error": "找不到这组记忆关系"})
+                    return
+                values = parse_qs(parsed.query)
+                try:
+                    result = memory_map.expand(
+                        parts[2], parts[3], limit=int(values.get("limit", ["30"])[0])
+                    )
+                except (ValueError, TypeError, sqlite3.Error) as error:
+                    self._json(400, {"error": str(error) or "无法读取本地记忆关系"})
+                    return
+                self._json(200 if result is not None else 404,
+                           result if result is not None else {"error": "找不到这组记忆关系"})
+                return
             if parsed.path == "/today-review":
                 self._send(200, _TODAY_REVIEW_PAGE, "text/html; charset=utf-8")
                 return
