@@ -713,7 +713,7 @@ function card(item, terms = [], isNeighbor = false) {
   for (const person of item.people || []) {
     const page = document.createElement('a');
     page.className = 'pill';
-    page.href = '/?' + new URLSearchParams({ person });
+    page.href = '/people?' + new URLSearchParams({ name: person });
     page.textContent = `人物：${person}`;
     metadata.append(page);
   }
@@ -4031,7 +4031,7 @@ if (pathPerson) loadPerson(pathPerson[1]);
 else if (queryName) {
   request('/api/people?name=' + encodeURIComponent(queryName))
     .then(person => { history.replaceState({}, '', `/people/${person.id}`); loadPerson(person.id); })
-    .catch(() => loadList(queryName));
+    .catch(() => { window.location.assign('/?' + new URLSearchParams({ person: queryName })); });
 } else loadList();
 
 window.addEventListener('popstate', () => {
@@ -4633,7 +4633,7 @@ function destination(node) {
   if (node.href) return node.href;
   if (node.type === 'memory') return `/records/${encodeURIComponent(node.entity_id)}`;
   if (node.type === 'person' || node.type === 'person-name') {
-    return '/?' + new URLSearchParams({ person: node.label || node.entity_id });
+    return '/people?' + new URLSearchParams({ name: node.label || node.entity_id });
   }
   if (node.type === 'tag') return '/?' + new URLSearchParams({ tag: node.entity_id });
   return node.href || '#';

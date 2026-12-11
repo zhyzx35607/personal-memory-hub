@@ -168,12 +168,26 @@ def main() -> int:
             person_page = get_page(base, f"/people/{person_id}")
             assert "按时间回顾关联记忆" in person_page
             person = request_json(base, f"/api/people/{person_id}")
+            named_person_page = get_page(base, "/people?name=%E5%BC%A0%E4%B8%89")
+            assert (
+                "const queryName = new URLSearchParams(location.search).get('name');"
+                in named_person_page
+            )
+            assert (
+                "request('/api/people?name=' + encodeURIComponent(queryName))"
+                in named_person_page
+            )
+            person_by_name = request_json(base, "/api/people?name=%E5%BC%A0%E4%B8%89")
+            assert int(person_by_name["id"]) == person_id
             linked = person["linked_memories"]
             assert [int(memory["id"]) for memory in linked] == [first_id, second_id]
             assert [memory["source_ref"]["href"] for memory in linked] == [
                 f"/records/{first_id}",
                 f"/records/{second_id}",
             ]
+            graph = request_json(base, f"/api/memory-map/memory/{first_id}")
+            person_nodes = [node for node in graph["nodes"] if node["type"] == "person"]
+            assert person_nodes[0]["href"] == "/people?name=%E5%BC%A0%E4%B8%89"
             for memory in linked:
                 record_page = get_page(base, memory["source_ref"]["href"])
                 assert "相关人物" in record_page or "关联人物" in record_page

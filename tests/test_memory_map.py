@@ -39,7 +39,7 @@ def test_memory_map_expands_saved_links_and_survives_reopen(tmp_path: Path) -> N
     assert graph["focus"]["entity_id"] == start["id"]  # type: ignore[index]
     assert _node(graph, "tag", "共同方案")["href"] == "/?tag=%E5%85%B1%E5%90%8C%E6%96%B9%E6%A1%88"
     person_node = _node(graph, "person", person["id"])
-    assert person_node["href"] == "/?person=%E6%9E%97%E6%99%93"
+    assert person_node["href"] == "/people?name=%E6%9E%97%E6%99%93"
     assert _node(graph, "memory", knowledge_target["id"])["href"] == (
         f"/records/{knowledge_target['id']}"
     )

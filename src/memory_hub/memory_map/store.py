@@ -89,7 +89,7 @@ class MemoryMapStore:
             "entity_id": identifier,
             "title": display,
             "label": display,
-            "href": f"/?person={quote(display)}",
+            "href": f"/people?name={quote(display)}",
             "expandable": True,
         }
 
