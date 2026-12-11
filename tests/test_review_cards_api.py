@@ -7,6 +7,7 @@ from http.server import HTTPServer
 from pathlib import Path
 from threading import Thread
 from urllib.error import HTTPError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from memory_hub.store import MemoryStore
@@ -49,6 +50,7 @@ def test_review_card_http_flow_survives_application_restart(tmp_path: Path) -> N
     store = MemoryStore(database)
     note = store.add(
         "SQLite 用事务保证一组数据库操作要么全部成功，要么全部回滚。",
+        tags=["数据库"],
         title="SQLite 事务",
         source_url="https://example.org/sqlite-transactions",
     )
@@ -57,6 +59,9 @@ def test_review_card_http_flow_survives_application_restart(tmp_path: Path) -> N
         page = urlopen(base + "/review").read().decode("utf-8")
         assert "复习卡片" in page and "翻面查看答案" in page
         assert 'id="status-filter"' in page and "查看来源内容" in page
+        tagged_page = urlopen(base + "/review?tag=" + quote("数据库")).read().decode("utf-8")
+        assert 'id="tag-filter"' in tagged_page
+        assert "new URLSearchParams(location.search).get('tag')" in tagged_page
         detail = urlopen(base + f"/records/{note['id']}").read().decode("utf-8")
         assert "创建复习卡" in detail and "保存修改" in detail and "删除卡片" in detail
         source = _request(base + f"/api/records/{note['id']}")
@@ -95,6 +100,13 @@ def test_review_card_http_flow_survives_application_restart(tmp_path: Path) -> N
         assert today["cards"][0]["question"] == "SQLite 事务如何保证原子性？"
         due = _request(base + "/api/review-cards?status=due")
         assert [card["id"] for card in due] == [created["id"]]
+        tagged_due = _request(
+            base + "/api/review-cards?status=due&tag=" + quote("数据库")
+        )
+        assert [card["id"] for card in tagged_due] == [created["id"]]
+        assert tagged_due[0]["tags"] == ["数据库"]
+        assert _request(base + "/api/review-card-tags") == ["数据库"]
+        assert _request(base + "/api/review-cards?status=due&tag=" + quote("无关标签")) == []
         reviewed = _request(
             base + f"/api/review-cards/{created['id']}/answer",
             "POST",

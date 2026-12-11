@@ -14,6 +14,7 @@ import time
 from datetime import date, timedelta
 from pathlib import Path
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -107,6 +108,8 @@ def main() -> int:
                 "SQLite 事务会让一组操作全部成功，或全部回滚。",
                 "--title",
                 "SQLite 事务",
+                "--tag",
+                "知识点",
                 "--json",
             ],
             cwd=ROOT,
@@ -120,10 +123,20 @@ def main() -> int:
         try:
             detail_status, detail = request(f"{base}/records/{note_id}")
             assert detail_status == 200 and "创建复习卡" in detail.decode("utf-8")
-            page_status, page = request(base + "/review")
+            tag_query = urlencode({"tag": "知识点"})
+            page_status, page = request(f"{base}/review?{tag_query}")
             assert page_status == 200
-            for label in ("复习卡片", "翻面查看答案", "记住了", "再看一次", "复习状态"):
+            for label in (
+                "复习卡片",
+                "翻面查看答案",
+                "记住了",
+                "再看一次",
+                "复习状态",
+                "来源标签",
+            ):
                 assert label in page.decode("utf-8"), f"复习页缺少操作：{label}"
+            assert "new URLSearchParams(location.search).get('tag')" in page.decode("utf-8")
+            assert "/records/${card.note_id}" in page.decode("utf-8")
 
             card = json_request(
                 base + "/api/review-cards",
@@ -134,9 +147,17 @@ def main() -> int:
                     "answer": "一组操作全部成功，或全部回滚。",
                 },
             )["card"]
-            assert card["note_id"] == note_id
+            assert card["note_id"] == note_id and card["tags"] == ["知识点"]
+            source_page_status, _ = request(f"{base}/records/{card['note_id']}")
+            assert source_page_status == 200, "卡片关联的来源记忆无法打开"
             due = json_request(base + "/api/review-cards?status=due")
             assert [item["id"] for item in due] == [card["id"]]
+            tagged = json_request(f"{base}/api/review-cards?{tag_query}")
+            assert [item["id"] for item in tagged] == [card["id"]]
+            untagged = json_request(
+                f"{base}/api/review-cards?{urlencode({'tag': '无关标签'})}"
+            )
+            assert untagged == []
             assert "/records/${card.note_id}" in page.decode("utf-8")
 
             tomorrow = (date.today() + timedelta(days=1)).isoformat()
@@ -187,7 +208,7 @@ def main() -> int:
         finally:
             stop_app(process)
 
-    print("复习卡烟雾检查通过：网页创建与复习、来源回看及重启后 SQLite 状态均正常。")
+    print("复习卡烟雾检查通过：真实服务创建卡片、标签筛选、复习状态保存、来源记忆回看及重启持久化均正常。")
     return 0
 
 

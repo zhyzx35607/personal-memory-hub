@@ -97,7 +97,9 @@ class ReviewCardStore:
             self._memory_store.close()
 
     @staticmethod
-    def _card(row: sqlite3.Row, today: date) -> dict[str, object]:
+    def _card(
+        row: sqlite3.Row, today: date, tags: list[str] | None = None
+    ) -> dict[str, object]:
         due_on = row["due_on"]
         status = (
             "paused"
@@ -123,6 +125,7 @@ class ReviewCardStore:
             "source_content": row["content"],
             "record_type": row["record_type"],
             "source_url": row["source_url"],
+            "tags": tags or [],
         }
 
     @classmethod
@@ -140,7 +143,23 @@ class ReviewCardStore:
             values,
         ).fetchall()
         current_day = _today(today)
-        return [cls._card(row, current_day) for row in rows]
+        note_ids = sorted({int(row["note_id"]) for row in rows})
+        tags_by_note: dict[int, list[str]] = {}
+        if note_ids:
+            placeholders = ", ".join("?" for _ in note_ids)
+            tag_rows = connection.execute(
+                f"""SELECT note_tags.note_id, tags.name
+                    FROM note_tags JOIN tags ON tags.id = note_tags.tag_id
+                    WHERE note_tags.note_id IN ({placeholders})
+                    ORDER BY tags.name COLLATE NOCASE""",
+                note_ids,
+            ).fetchall()
+            for tag_row in tag_rows:
+                tags_by_note.setdefault(int(tag_row["note_id"]), []).append(tag_row["name"])
+        return [
+            cls._card(row, current_day, tags_by_note.get(int(row["note_id"]), []))
+            for row in rows
+        ]
 
     @staticmethod
     def _status_where(status: str, day: str) -> tuple[str, tuple[object, ...]]:
@@ -197,15 +216,17 @@ class ReviewCardStore:
         note_id: int,
         status: str = "all",
         today: date | None = None,
+        tag: str | None = None,
     ) -> list[dict[str, object]]:
         day = _today(today)
         status_where, values = self._status_where(status, day.isoformat())
+        tag_where, tag_values = self._tag_where(tag)
         with self._connection() as connection:
             return self._select(
                 connection,
-                f"WHERE review_cards.note_id = ? AND {status_where} "
+                f"WHERE review_cards.note_id = ? AND {status_where}{tag_where} "
                 "ORDER BY review_cards.id",
-                (note_id, *values),
+                (note_id, *values, *tag_values),
                 day,
             )
 
@@ -213,17 +234,41 @@ class ReviewCardStore:
         self,
         status: str = "all",
         today: date | None = None,
+        tag: str | None = None,
     ) -> list[dict[str, object]]:
-        """List cards in one review state: all, due, scheduled, or paused."""
+        """List cards by review state and, optionally, an exact source-memory tag."""
         day = _today(today)
         status_where, values = self._status_where(status, day.isoformat())
+        tag_where, tag_values = self._tag_where(tag)
         with self._connection() as connection:
             return self._select(
                 connection,
-                f"WHERE {status_where} ORDER BY review_cards.due_on, review_cards.id",
-                values,
+                f"WHERE {status_where}{tag_where} ORDER BY review_cards.due_on, review_cards.id",
+                (*values, *tag_values),
                 day,
             )
+
+    @staticmethod
+    def _tag_where(tag: str | None) -> tuple[str, tuple[object, ...]]:
+        if tag is None or not tag.strip():
+            return "", ()
+        return (
+            " AND EXISTS (SELECT 1 FROM note_tags "
+            "JOIN tags ON tags.id = note_tags.tag_id "
+            "WHERE note_tags.note_id = review_cards.note_id AND tags.name = ?)",
+            (tag.strip(),),
+        )
+
+    def tags(self) -> list[str]:
+        """Return tags on memories that have at least one review card."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                """SELECT DISTINCT tags.name
+                   FROM tags JOIN note_tags ON note_tags.tag_id = tags.id
+                   JOIN review_cards ON review_cards.note_id = note_tags.note_id
+                   ORDER BY tags.name COLLATE NOCASE"""
+            ).fetchall()
+            return [row["name"] for row in rows]
 
     def due(self, today: date | None = None) -> list[dict[str, object]]:
         return self.list("due", today)

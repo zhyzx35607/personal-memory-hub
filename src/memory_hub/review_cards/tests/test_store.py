@@ -61,3 +61,18 @@ def test_cards_can_be_filtered_by_review_status(tmp_path):
         assert "all, due, scheduled, paused" in str(error)
     else:
         raise AssertionError("unknown status should be rejected")
+
+
+def test_cards_inherit_and_filter_source_memory_tags(tmp_path):
+    notes = MemoryStore(tmp_path / "memory.db")
+    tagged = notes.add("一条学习记忆", tags=["学习", "计划"], title="学习计划")
+    other = notes.add("另一条记忆", tags=["工作"], title="工作记录")
+    cards = ReviewCardStore(memory_store=notes)
+
+    learning_card = cards.create(tagged["id"], "学习记忆", "今天学了什么？", "SQLite")
+    cards.create(other["id"], "另一条记忆", "工作是什么？", "工作记录")
+
+    assert learning_card["tags"] == ["学习", "计划"]
+    assert set(cards.tags()) == {"学习", "计划", "工作"}
+    assert [card["id"] for card in cards.list(tag="学习")] == [learning_card["id"]]
+    assert cards.list(tag="不存在") == []

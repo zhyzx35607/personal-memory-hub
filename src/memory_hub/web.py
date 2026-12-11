@@ -2573,7 +2573,15 @@ button { padding: .6rem .85rem; background: #145fc0; color: white; border: 0; bo
 button.secondary { background: #526171; }
 .actions { display: flex; gap: .6rem; flex-wrap: wrap; margin: 1rem 0; }
 .muted { color: #65717e; font-size: .9rem; }
-.answer { border-left: 3px solid #9eb6d0; padding: .5rem .75rem; white-space: pre-wrap; }
+.flashcard { perspective: 900px; margin: 1rem 0; }
+.flashcard-inner { min-height: 13rem; position: relative; transform-style: preserve-3d; transition: transform .45s ease; }
+.flashcard.is-flipped .flashcard-inner { transform: rotateY(180deg); }
+.flashcard-face { position: absolute; inset: 0; box-sizing: border-box; padding: 1.25rem; border: 1px solid #dce1e6; border-radius: 9px; background: #fff; backface-visibility: hidden; display: flex; flex-direction: column; justify-content: space-between; overflow-y: auto; }
+.flashcard-back { transform: rotateY(180deg); background: #f8fbff; }
+.flashcard-face h2, .flashcard-face p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.answer { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tags { display: flex; gap: .4rem; flex-wrap: wrap; }
+.tag { border-radius: 999px; background: #e9f1fb; color: #31577c; padding: .2rem .65rem; font-size: .85rem; }
 .source-content { border-left: 3px solid #c8d2dc; padding: .5rem .75rem; white-space: pre-wrap; }
 a { color: #145fc0; }
 </style>
@@ -2587,12 +2595,19 @@ a { color: #145fc0; }
   <option value="due">待复习</option><option value="upcoming">已安排</option>
   <option value="paused">已暂停</option><option value="all">全部卡片</option>
 </select></label>
+<label>来源标签<select id="tag-filter" aria-label="按来源记忆标签筛选"><option value="">全部标签</option></select></label>
 <p id="summary" class="muted">正在读取到期卡片…</p>
 <main id="queue"></main>
 <script>
 const summary = document.querySelector('#summary');
 const queue = document.querySelector('#queue');
 const statusFilter = document.querySelector('#status-filter');
+const tagFilter = document.querySelector('#tag-filter');
+let selectedTag = new URLSearchParams(location.search).get('tag') || '';
+let cachedStatus = null;
+let cachedCards = [];
+let availableTags = null;
+if (selectedTag) statusFilter.value = 'all';
 
 async function request(path, options = {}) {
   const response = await fetch(path, options);
@@ -2606,6 +2621,14 @@ function renderCard(card) {
   const source = document.createElement('a');
   source.href = `/records/${card.note_id}`;
   source.textContent = `打开来源记忆 #${card.note_id}${card.title ? ` · ${card.title}` : ''}`;
+  const tags = document.createElement('p');
+  tags.className = 'tags';
+  for (const name of card.tags || []) {
+    const tag = document.createElement('span');
+    tag.className = 'tag';
+    tag.textContent = name;
+    tags.append(tag);
+  }
   const sourceDetails = document.createElement('details');
   const sourceHeading = document.createElement('summary');
   sourceHeading.textContent = '查看来源内容';
@@ -2613,8 +2636,42 @@ function renderCard(card) {
   sourceContent.className = 'source-content';
   sourceContent.textContent = card.source_content || card.content || card.excerpt || '暂无来源内容';
   sourceDetails.append(sourceHeading, sourceContent);
+  const flashcard = document.createElement('div');
+  flashcard.className = 'flashcard';
+  const flashcardInner = document.createElement('div');
+  flashcardInner.className = 'flashcard-inner';
+  const front = document.createElement('section');
+  front.className = 'flashcard-face flashcard-front';
   const question = document.createElement('h2');
   question.textContent = card.question;
+  const answer = document.createElement('p');
+  answer.className = 'answer';
+  answer.textContent = card.answer;
+  const back = document.createElement('section');
+  back.className = 'flashcard-face flashcard-back';
+  const answerHeading = document.createElement('h2');
+  answerHeading.textContent = '答案';
+  const backButton = document.createElement('button');
+  backButton.type = 'button';
+  backButton.className = 'secondary';
+  backButton.textContent = '翻回问题';
+  const reveal = document.createElement('button');
+  reveal.type = 'button';
+  reveal.textContent = '翻面查看答案';
+  const actions = document.createElement('div');
+  actions.className = 'actions';
+  actions.hidden = true;
+  const flip = () => {
+    const flipped = flashcard.classList.toggle('is-flipped');
+    actions.hidden = !flipped;
+    for (const button of actions.querySelectorAll('button')) button.disabled = !flipped;
+  };
+  reveal.addEventListener('click', flip);
+  backButton.addEventListener('click', flip);
+  front.append(question, reveal);
+  back.append(answerHeading, answer, backButton);
+  flashcardInner.append(front, back);
+  flashcard.append(flashcardInner);
   const due = document.createElement('p');
   due.className = 'muted';
   const now = new Date();
@@ -2622,10 +2679,6 @@ function renderCard(card) {
   const canReview = !card.paused && card.due_on <= today;
   due.textContent = card.paused ? '状态：已暂停' :
     (canReview ? '状态：待复习' : `状态：已安排 · 下次复习 ${card.due_on}`);
-  const answer = document.createElement('div');
-  answer.className = 'answer';
-  answer.hidden = true;
-  answer.textContent = card.answer;
   const excerptDetails = document.createElement('details');
   const sourceSummary = document.createElement('summary');
   sourceSummary.textContent = '查看来源摘录';
@@ -2633,18 +2686,6 @@ function renderCard(card) {
   sourceExcerpt.className = 'answer';
   sourceExcerpt.textContent = card.excerpt || '此卡片没有单独摘录，请打开来源记忆查看。';
   excerptDetails.append(sourceSummary, sourceExcerpt);
-  const reveal = document.createElement('button');
-  reveal.type = 'button';
-  reveal.textContent = '翻面查看答案';
-  reveal.disabled = card.status === 'paused';
-  reveal.addEventListener('click', () => {
-    answer.hidden = false;
-    actions.hidden = false;
-    reveal.disabled = true;
-    for (const button of actions.querySelectorAll('button')) button.disabled = false;
-  });
-  const actions = document.createElement('div');
-  actions.className = 'actions';
   if (canReview) {
     for (const [label, remembered, style] of [['记住了', true, ''], ['再看一次', false, 'secondary']]) {
       const button = document.createElement('button');
@@ -2664,6 +2705,7 @@ function renderCard(card) {
           next.className = 'muted';
           next.textContent = `${label}。下次出现：${result.card.due_on}`;
           article.append(next);
+          cachedStatus = null;
           await loadQueue();
         } catch (error) {
           summary.textContent = error.message;
@@ -2673,29 +2715,42 @@ function renderCard(card) {
       actions.append(button);
     }
   }
-  article.append(source, due, question, reveal, answer, sourceDetails, excerptDetails, actions);
+  article.append(source, tags, due, flashcard, sourceDetails, excerptDetails, actions);
   return article;
 }
 
 async function loadQueue() {
   try {
     const status = statusFilter.value;
-    const cards = await request('/api/review-cards?' + new URLSearchParams({ status }));
+    if (availableTags === null) availableTags = await request('/api/review-card-tags');
+    if (status !== cachedStatus) {
+      cachedCards = await request('/api/review-cards?' + new URLSearchParams({ status }));
+      cachedStatus = status;
+    }
     const labels = { due: '待复习', upcoming: '已安排', paused: '已暂停', all: '全部' };
-    summary.textContent = `${labels[status]}：${cards.length} 张卡片`;
+    const requestedTag = selectedTag || tagFilter.value;
+    tagFilter.replaceChildren(new Option('全部标签', ''));
+    for (const name of availableTags) tagFilter.append(new Option(name, name));
+    tagFilter.value = availableTags.includes(requestedTag) ? requestedTag : '';
+    selectedTag = tagFilter.value;
+    const visibleCards = selectedTag
+      ? await request('/api/review-cards?' + new URLSearchParams({ status, tag: selectedTag }))
+      : cachedCards;
+    summary.textContent = `${labels[status]}${selectedTag ? ` · 标签：${selectedTag}` : ''}：${visibleCards.length} 张卡片`;
     queue.replaceChildren();
-    if (!cards.length) {
+    if (!visibleCards.length) {
       const empty = document.createElement('p');
-      empty.textContent = status === 'due' ? '今天没有待复习卡片。' : '此状态下没有卡片。';
+      empty.textContent = selectedTag ? '此标签下没有符合条件的卡片。' : status === 'due' ? '今天没有待复习卡片。' : '此状态下没有卡片。';
       queue.append(empty);
     }
-    for (const card of cards) queue.append(renderCard(card));
+    for (const card of visibleCards) queue.append(renderCard(card));
   } catch (error) {
     summary.textContent = error.message;
   }
 }
 
 statusFilter.addEventListener('change', loadQueue);
+tagFilter.addEventListener('change', () => { selectedTag = tagFilter.value; loadQueue(); });
 loadQueue();
 </script>
 </body>
@@ -5197,15 +5252,19 @@ def create_handler(
                 self._json(200 if item is not None else 404,
                            item if item is not None else {"error": "该记忆尚未加入待读清单"})
                 return
+            if parsed.path == "/api/review-card-tags":
+                self._json(200, review_cards.tags())
+                return
             if parsed.path == "/api/review-cards":
                 values = parse_qs(parsed.query)
                 note_id = values.get("note_id", [None])[0]
+                tag = values.get("tag", [None])[0]
                 try:
                     if note_id is not None:
-                        cards = review_cards.for_note(int(note_id))
+                        cards = review_cards.for_note(int(note_id), tag=tag)
                     else:
                         status = values.get("status", ["all"])[0]
-                        cards = review_cards.list(status=status)
+                        cards = review_cards.list(status=status, tag=tag)
                     self._json(200, cards)
                 except (ValueError, TypeError) as error:
                     self._json(400, {"error": str(error)})
