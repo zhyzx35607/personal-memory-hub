@@ -11,9 +11,10 @@ import sys
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode
-from urllib.request import Request, urlopen
+from urllib.error import URLError
+from urllib.request import urlopen
+
+from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 SPOKEN_NOTE = "明天下午三点，提醒我提交蓝天计划的预算报告。"
@@ -30,16 +31,6 @@ def get_json(url: str, *, timeout: float = 5) -> dict[str, object]:
         return json.load(response)
 
 
-def post_json(url: str, payload: dict[str, object]) -> dict[str, object]:
-    request = Request(
-        url,
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-    )
-    with urlopen(request, timeout=10) as response:
-        return json.load(response)
-
-
 def wait_for_server(process: subprocess.Popen[bytes], base_url: str) -> None:
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
@@ -51,21 +42,6 @@ def wait_for_server(process: subprocess.Popen[bytes], base_url: str) -> None:
         except (URLError, TimeoutError, OSError, json.JSONDecodeError):
             time.sleep(0.1)
     raise RuntimeError("等待 memory-hub serve 启动超时")
-
-
-def multipart_audio_request(url: str, audio_path: Path) -> Request:
-    boundary = "----MemoryHubVoiceCaptureBoundary"
-    content = audio_path.read_bytes()
-    body = (
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="audio"; filename="{audio_path.name}"\r\n'
-        "Content-Type: audio/wav\r\n\r\n"
-    ).encode("ascii") + content + f"\r\n--{boundary}--\r\n".encode("ascii")
-    return Request(
-        url,
-        data=body,
-        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
-    )
 
 
 def main() -> None:
@@ -103,53 +79,80 @@ def main() -> None:
         )
         try:
             wait_for_server(server, base_url)
-            with urlopen(base_url + "/", timeout=5) as response:
-                home_html = response.read().decode("utf-8")
-            assert 'href="/voice-capture"' in home_html, "首页没有语音备忘入口"
-            with urlopen(base_url + "/voice-capture", timeout=5) as response:
-                capture_html = response.read().decode("utf-8")
-            assert 'id="audio-file"' in capture_html and 'id="transcript"' in capture_html
-            assert 'id="save-form"' in capture_html, "语音备忘页缺少确认保存表单"
-            try:
-                with urlopen(
-                    multipart_audio_request(base_url + "/api/voice-capture/transcribe", audio_path),
-                    timeout=600,
-                ) as response:
-                    preview = json.load(response)
-            except HTTPError as error:
-                detail = error.read().decode("utf-8", errors="replace")
-                raise RuntimeError(f"上传转写失败（HTTP {error.code}）：{detail}") from error
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(
+                    headless=True,
+                    args=["--no-sandbox", "--autoplay-policy=no-user-gesture-required"],
+                )
+                page = browser.new_page()
+                page.set_default_timeout(600_000)
+                page.goto(base_url + "/")
+                assert page.get_by_role("link", name="语音备忘").count() == 1
+                page.get_by_role("link", name="语音备忘").click()
+                page.locator("#audio-file").set_input_files(str(audio_path))
+                page.get_by_role("button", name="上传并转写").click()
+                page.wait_for_function(
+                    "document.querySelector('#status').textContent.includes('转写完成')"
+                )
 
-            transcript = str(preview["transcript"]).strip()
-            audio_name = str(preview["audio_name"])
-            assert transcript, "真实语音转写结果为空"
-            edited_transcript = transcript + "\n补充：青禾计划的确认检索词。"
-            saved = post_json(
-                base_url + "/api/voice-capture/save",
-                {
-                    "audio_name": audio_name,
-                    "transcript": edited_transcript,
-                    "title": "语音备忘冒烟检查",
-                    "tags": ["语音备忘冒烟"],
-                },
-            )
-            memory_id = str(saved["id"])
-            assert edited_transcript in str(saved["content"])
-            assert "语音备忘冒烟" in saved["tags"]
+                transcript = page.locator("#transcript").input_value().strip()
+                assert transcript, "真实语音转写结果为空"
+                assert page.locator("#preview").is_visible(), "转写预览没有显示"
+                assert page.locator("#audio-preview").get_attribute("src"), "预览没有关联上传音频"
+                edited_transcript = transcript + "\n补充：青禾计划的确认检索词。"
+                page.locator("#transcript").fill(edited_transcript)
+                page.locator("#title").fill("语音备忘冒烟检查")
+                page.locator("#tags").fill("语音备忘冒烟")
+                page.get_by_role("button", name="确认保存为记忆").click()
+                page.wait_for_function("document.querySelector('#status a[href^=\"/records/\"]')")
 
-            query = urlencode({"q": transcript, "tag": "语音备忘冒烟"})
-            search = get_json(base_url + "/api/search?" + query)
-            assert any(str(item["id"]) == memory_id for item in search["results"])
+                detail_path = page.locator("#status a").get_attribute("href")
+                assert detail_path is not None
+                memory_id = detail_path.removeprefix("/records/")
+                page.locator("#status a").click()
+                page.wait_for_url("**" + detail_path)
+                detail_text = page.locator("body").inner_text()
+                assert "语音备忘冒烟检查" in detail_text
+                assert edited_transcript in "\n".join(page.locator("pre").all_text_contents())
 
-            detail = urlopen(base_url + f"/records/{quote(memory_id, safe='')}", timeout=5)
-            with detail:
-                detail_html = detail.read().decode("utf-8")
-            playback_path = "/voice-audio/" + quote(audio_name, safe="")
-            assert playback_path in detail_html
+                audio = page.locator("audio[controls]")
+                assert audio.count() == 1, "记忆详情没有语音播放器"
+                playback_path = audio.get_attribute("src")
+                assert playback_path and playback_path.startswith("/voice-audio/")
+                playback_state = audio.evaluate(
+                    """async element => {
+                      await element.play();
+                      await new Promise(resolve => {
+                        if (element.currentTime > 0) return resolve();
+                        element.addEventListener('timeupdate', resolve, { once: true });
+                        setTimeout(resolve, 5000);
+                      });
+                      return { currentTime: element.currentTime, paused: element.paused };
+                    }"""
+                )
+                assert not playback_state["paused"] and playback_state["currentTime"] > 0, (
+                    "浏览器没有实际播放保存的语音"
+                )
+                with urlopen(base_url + playback_path, timeout=10) as response:
+                    playback = response.read()
+                assert playback == audio_bytes, "详情播放器的音频与上传 WAV 不一致"
+                audio.evaluate("element => element.pause()")
 
-            with urlopen(base_url + playback_path, timeout=10) as response:
-                playback = response.read()
-            assert playback == audio_bytes, "音频回放内容与上传的 WAV 不一致"
+                page.goto(base_url + "/")
+                page.locator('#search input[name="q"]').fill(transcript)
+                page.locator('#search button').click()
+                matching = page.locator("#results article.card").filter(has_text="语音备忘冒烟检查")
+                assert matching.count() == 1, "使用转写文本搜索不到刚保存的语音记忆"
+                source_link = matching.get_by_role("link", name="打开来源记录")
+                assert source_link.get_attribute("href") == detail_path
+
+                page.locator('#search input[name="q"]').fill("")
+                page.locator('#search input[name="tag"]').fill("语音备忘冒烟")
+                page.locator('#search button').click()
+                tagged = page.locator("#results article.card").filter(has_text="语音备忘冒烟检查")
+                assert tagged.count() == 1, "按标签筛选找不到刚保存的语音记忆"
+                assert memory_id in tagged.get_by_role("link", name="打开来源记录").get_attribute("href")
+                browser.close()
             print("语音记忆真实流程通过：转写、编辑保存、标签搜索、详情回放。")
         except Exception as error:
             server_log.flush()
