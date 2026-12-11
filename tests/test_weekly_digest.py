@@ -183,7 +183,11 @@ def test_weekly_report_is_editable_persistent_and_links_to_memories(tmp_path: Pa
             {"name": "陈宁", "count": 1},
         ]
 
-        edited_content = "本周先交付原型，并安排研究资料复核。"
+        edited_content = (
+            "本周先交付原型，并安排研究资料复核。\n\n"
+            f"- 原记忆：[原型决定](/records/{note['id']})\n"
+            f"- 原记忆：[用户研究资料](/records/{bookmark['id']})"
+        )
         request = Request(
             base + "/api/weekly-reports",
             data=json.dumps(
@@ -216,6 +220,8 @@ def test_weekly_report_is_editable_persistent_and_links_to_memories(tmp_path: Pa
             reopened = json.load(response)["report"]
         assert reopened["title"] == "产品周报"
         assert reopened["content"] == edited_content
+        assert f"/records/{note['id']}" in reopened["content"]
+        assert f"/records/{bookmark['id']}" in reopened["content"]
         assert reopened["memory_ids"] == [note["id"], bookmark["id"]]
         assert [entry["id"] for entry in reopened["entries"]] == [note["id"], bookmark["id"]]
 

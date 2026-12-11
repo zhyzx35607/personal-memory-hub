@@ -3044,7 +3044,7 @@ function renderDigest(digest, report) {
     for (const entry of digest.items) results.append(renderEntry(entry));
   }
   reportTitle.value = report?.title || rangeTitle();
-  reportContent.value = report?.content || buildDraft();
+  reportContent.value = report ? report.content : buildDraft();
   contentEdited = Boolean(report);
   reportStatus.textContent = report ? `已载入保存于 ${report.updated_at || '此前'} 的周报。` : '这是新周报草稿，编辑后可以保存。';
 }

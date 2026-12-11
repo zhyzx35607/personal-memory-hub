@@ -194,6 +194,8 @@ def _report_entry_ids(memory_ids: Iterable[int | str] | None) -> list[int]:
         return []
     identifiers: list[int] = []
     for value in memory_ids:
+        if isinstance(value, bool) or not isinstance(value, (int, str)):
+            raise ValueError("周报记忆编号必须是正整数")
         try:
             identifier = int(value)
         except (TypeError, ValueError) as error:
