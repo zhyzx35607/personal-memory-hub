@@ -15,3 +15,6 @@ __pycache__/
 build/
 dist/
 *.egg-info/
+
+# Temporary browser validation downloads and caches
+.tmp-browser-validation/
