@@ -91,13 +91,15 @@ def parse_bookmarks(source: str | Path) -> list[Bookmark]:
         return _parse_html(source.read_text(encoding="utf-8-sig"))
     if not isinstance(source, str):
         raise TypeError("书签 HTML 必须是文本或文件路径")
-    if "<" in source:
+    if source.lstrip("\ufeff \t\r\n").startswith("<"):
         return _parse_html(source)
     if not source.strip():
         return []
     path = Path(source).expanduser()
     if path.is_file():
         return _parse_html(path.read_text(encoding="utf-8-sig"))
+    if "<" in source:
+        return _parse_html(source)
     raise FileNotFoundError(path)
 
 

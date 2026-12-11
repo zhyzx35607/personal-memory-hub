@@ -12,7 +12,7 @@ from pathlib import Path
 from threading import Thread
 from urllib.request import Request, urlopen
 
-from memory_hub.bookmark_import import import_bookmarks, preview_bookmarks
+from memory_hub.bookmark_import import import_bookmarks, parse_bookmarks, preview_bookmarks
 from memory_hub.cli import build_parser
 from memory_hub.store import MemoryStore
 from memory_hub.web import create_handler
@@ -58,6 +58,22 @@ def test_parser_keeps_parent_folder_after_empty_or_anonymous_nested_list() -> No
         items = preview_bookmarks(document)["items"]
         assert len(items) == 1
         assert items[0]["folder_path"] == "工作"
+
+
+def test_parser_reads_a_path_with_angle_brackets_and_html_with_leading_whitespace(
+    tmp_path: Path,
+) -> None:
+    archive = tmp_path / "收藏<导出>.html"
+    archive.write_text(
+        '<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><DT><A '
+        'HREF="https://example.com/path">中文标题</A></DL>',
+        encoding="utf-8",
+    )
+
+    assert parse_bookmarks(str(archive))[0]["title"] == "中文标题"
+    assert parse_bookmarks("  \n" + archive.read_text(encoding="utf-8"))[0]["url"] == (
+        "https://example.com/path"
+    )
 
 
 def test_preview_marks_invalid_urls_and_import_skips_them(tmp_path: Path) -> None:
