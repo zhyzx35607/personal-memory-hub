@@ -835,29 +835,29 @@ def _timeline_markdown(
     value: dict[str, object], after: str | None, before: str | None
 ) -> str:
     basis = str(value.get("basis", "capture"))
-    basis_label = "occurrence date" if basis == "occurrence" else "capture date"
-    lines = [f"# Personal Timeline by {basis_label}"]
+    basis_label = "事件日期" if basis == "occurrence" else "记录日期"
+    lines = [f"# 记忆时间线（按{basis_label}）"]
     if after or before:
-        lines.extend(["", f"Date range: {after or 'earliest'} through {before or 'latest'}"])
+        lines.extend(["", f"日期范围：{after or '最早'} 至 {before or '最近'}"])
     count = int(value.get("count", 0))
-    lines.extend(["", f"{count} memor{'y' if count == 1 else 'ies'}"])
+    lines.extend(["", f"共 {count} 条记忆"])
     for group in value.get("groups", []):
-        lines.extend(["", f"## {group.get('date', 'Undated')}"])
+        lines.extend(["", f"## {group.get('date', '日期未知')}"])
         for record in group.get("results", []):
             identifier = record.get("id")
-            title = str(record.get("title") or f"Memory #{identifier}")
+            title = str(record.get("title") or f"记忆 #{identifier}")
             link_title = title.replace("\\", "\\\\").replace("]", "\\]")
             lines.extend(["", f"### [{link_title}](/records/{identifier})"])
             captured = str(record.get("created_at", ""))[:10]
-            lines.append(f"Captured {captured}" if captured else "Capture date unavailable")
+            lines.append(f"记录日期：{captured}" if captured else "记录日期不可用")
             occurrence = record.get("occurrence_date")
             if occurrence:
-                lines.append(f"Occurred {occurrence}")
+                lines.append(f"事件日期：{occurrence}")
             elif basis == "occurrence":
-                lines.append("Occurrence date not set, shown by capture date")
+                lines.append("未设置事件日期，按记录日期显示")
             tags = record.get("tags") or []
             if tags:
-                lines.append(f"Tags: {', '.join(str(tag) for tag in tags)}")
+                lines.append(f"标签：{', '.join(str(tag) for tag in tags)}")
             content = str(record.get("content", "")).strip()
             if content:
                 lines.extend(["", content])
@@ -868,9 +868,9 @@ def _run_timeline(
     args: argparse.Namespace, store: MemoryStore, parser: argparse.ArgumentParser
 ) -> int:
     if args.out and args.format != "markdown":
-        parser.error("--out requires --format markdown")
+        parser.error("使用 --out 时必须指定 --format markdown")
     if args.out and args.json_output:
-        parser.error("--out cannot be combined with --json")
+        parser.error("--out 不能与 --json 同时使用")
     timeline = store.timeline(
         args.query,
         tags=args.tag,
@@ -885,17 +885,17 @@ def _run_timeline(
         if args.out:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(markdown, encoding="utf-8")
-            print(f"Wrote timeline Markdown to {args.out}.")
+            print(f"已将时间线 Markdown 写入：{args.out}")
         else:
             print(markdown, end="")
     else:
-        basis_label = "occurrence date" if args.basis == "occurrence" else "capture date"
-        print(f"Timeline by {basis_label}: {timeline['count']} memories")
+        basis_label = "事件日期" if args.basis == "occurrence" else "记录日期"
+        print(f"按{basis_label}排列：共 {timeline['count']} 条记忆")
         for group in timeline["groups"]:
             print(f"\n{group['date']}")
             for record in group["results"]:
                 print(_format_note(record))
-                print(f"Open: /records/{record['id']}\n")
+                print(f"打开：/records/{record['id']}\n")
     return 0
 
 

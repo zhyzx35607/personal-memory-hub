@@ -697,10 +697,14 @@ class MemoryStore:
         person: str | None = None,
         project: str | None = None,
         folder: str | None = None,
+        date_basis: str = "capture",
     ) -> list[dict[str, object]]:
         """Find memory records with relevance ranking and optional metadata filters."""
         if not 1 <= limit <= 500:
-            raise ValueError("limit must be between 1 and 500")
+            raise ValueError("每页数量必须在 1 到 500 之间")
+        normalized_date_basis = date_basis.strip().casefold()
+        if normalized_date_basis not in {"capture", "occurrence"}:
+            raise ValueError("日期依据必须是 capture（记录日期）或 occurrence（事件日期）")
         selected_tags = _clean_tags(tags)
         if tag is not None:
             selected_tags.extend(name for name in _clean_tags(tag) if name not in selected_tags)
@@ -718,11 +722,18 @@ class MemoryStore:
 
         filters: list[str] = []
         filter_parameters: list[object] = []
+        date_expression = (
+            "CASE WHEN NULLIF(notes.occurrence_date, '') IS NOT NULL "
+            "THEN notes.occurrence_date "
+            "ELSE substr(notes.created_at, 1, 10) END"
+            if normalized_date_basis == "occurrence"
+            else "substr(notes.created_at, 1, 10)"
+        )
         if after_text:
-            filters.append("substr(notes.created_at, 1, 10) >= ?")
+            filters.append(f"{date_expression} >= ?")
             filter_parameters.append(after_text)
         if before_text:
-            filters.append("substr(notes.created_at, 1, 10) <= ?")
+            filters.append(f"{date_expression} <= ?")
             filter_parameters.append(before_text)
         if person:
             person_filter = (
@@ -1030,17 +1041,23 @@ class MemoryStore:
         Memories without an occurrence date use their capture date in occurrence mode.
         """
         if not 1 <= limit <= 500:
-            raise ValueError("limit must be between 1 and 500")
+            raise ValueError("每页数量必须在 1 到 500 之间")
         normalized_basis = basis.strip().casefold()
         normalized_basis = {
             "captured": "capture",
             "occurred": "occurrence",
         }.get(normalized_basis, normalized_basis)
         if normalized_basis not in {"capture", "occurrence"}:
-            raise ValueError("date basis must be capture or occurrence")
-        after_text = self._date_filter(after)
-        before_text = self._date_filter(before)
-        results = self.search(query, tags=tags, person=person, limit=limit)
+            raise ValueError("日期依据必须是 capture（记录日期）或 occurrence（事件日期）")
+        results = self.search(
+            query,
+            tags=tags,
+            person=person,
+            after=after,
+            before=before,
+            limit=limit,
+            date_basis=normalized_basis,
+        )
         filtered: list[dict[str, object]] = []
         for result in results:
             capture_date = str(result["created_at"])[:10]
@@ -1050,10 +1067,6 @@ class MemoryStore:
                 str(occurrence_date) if normalized_basis == "occurrence" and has_occurrence_date
                 else capture_date
             )
-            if after_text and effective_date < after_text:
-                continue
-            if before_text and effective_date > before_text:
-                continue
             filtered.append({
                 **result,
                 "effective_date": effective_date,
@@ -1104,7 +1117,7 @@ class MemoryStore:
         try:
             parsed = value if isinstance(value, date) else date.fromisoformat(value)
         except ValueError as error:
-            raise ValueError("dates must use YYYY-MM-DD format") from error
+            raise ValueError("日期格式须为 YYYY-MM-DD") from error
         return parsed.isoformat()
 
     def get(self, note_id: int | str) -> dict[str, object] | None:

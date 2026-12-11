@@ -41,7 +41,7 @@ memory-hub --help
 在源码目录中安装开发依赖并运行交互示例：
 
 ```sh
-uv sync --dev
+uv sync --locked --group dev
 uv run memory-hub demo
 ```
 
@@ -67,9 +67,22 @@ memory-hub delete <记录编号>
 
 ## 按时间线浏览记忆
 
-运行 `memory-hub serve`，在网页导航中打开“时间线”。记忆会按所选日期归组，并显示标题、摘要、标签和关联人物。你可以选择以记录日期或事件发生日期排列，再用年份和月份快速跳到相应时段；也可以直接选择某一天查看当天记录。人物和标签筛选可组合使用，适合沿着某个人或某个主题回看一段时间里的记忆。
+运行 `memory-hub serve`，在网页导航中打开“时间线”。页面会按日期归组记忆，并显示标题、摘要、标签和关联人物。选择“记录日期”可按保存时间回看；选择“事件发生日期”可按记忆中记录的事件日期回看，没有事件日期的记忆仍按保存时间显示。
 
-点击任一条记忆可打开现有详情页，查看完整内容及来源。详情页的返回链接会带你回到进入详情前的时间线浏览位置，保留日期范围、人物和标签等筛选条件，方便继续浏览相邻记录。
+在“年份和月份”中选择月份并点击“跳转到月份”，或在“具体日期”中选择日期并点击“跳转到日期”，即可查看对应时段。也可以填写人物姓名或标签，并与关键词、日期依据及日期范围组合筛选。点击记忆标题下方的“打开记忆”可进入详情页；返回时间线时会恢复当时的筛选条件和滚动位置。
+
+命令行也可按日期范围查看分组结果，或导出 Markdown：
+
+```sh
+memory-hub timeline --after 2026-06-01 --before 2026-06-30
+memory-hub timeline --tag 旅行 --after 2026-06-01 --before 2026-06-30 --basis occurrence --format markdown --out 六月旅行记忆.md
+```
+
+网页时间线支持人物筛选；命令行如需同时按人物筛选，可使用 `search --timeline`：
+
+```sh
+memory-hub search "" --person "林澄" --tag 沟通 --after 2026-06-01 --before 2026-06-30 --timeline
+```
 
 ## 快速收集箱
 
@@ -427,7 +440,7 @@ memory-hub mcp
 
 ```sh
 uv sync --dev
-uv run ruff check
+uv run ruff check .
 uv run pytest
 uv run python scripts/smoke-inbox.py
 uv run python scripts/smoke-markdown-bundle.py

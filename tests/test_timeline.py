@@ -5,6 +5,8 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from memory_hub.store import MemoryStore
 
 
@@ -77,3 +79,39 @@ def test_timeline_filters_by_person_and_tag(tmp_path: Path) -> None:
 
     assert [record["id"] for record in records] == [ada_memory["id"]]
     assert [group["date"] for group in timeline["groups"]] == ["2024-06-12"]
+
+
+@pytest.mark.parametrize("basis, year", [("capture", "2010"), ("occurrence", "2018")])
+def test_timeline_date_range_is_applied_before_result_limit(
+    tmp_path: Path, basis: str, year: str
+) -> None:
+    database = tmp_path / "timeline-date-jump.sqlite3"
+    store = MemoryStore(database)
+    older_memory = store.add(
+        "A memory from an earlier trip",
+        people=["Ada Lovelace"],
+        created_at="2010-06-12T10:00:00+00:00",
+    )
+    store.set_occurrence_date(older_memory["id"], "2018-06-12")
+
+    with sqlite3.connect(database) as connection:
+        connection.executemany(
+            "INSERT INTO notes(title, content, created_at, updated_at, people_json) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [
+                (f"Recent memory {index}", "A more recent memory", "2025-06-12T10:00:00+00:00",
+                 "2025-06-12T10:00:00+00:00", '["Ada Lovelace"]')
+                for index in range(501)
+            ],
+        )
+
+    timeline = store.timeline(
+        person="Ada Lovelace",
+        after=f"{year}-06-01",
+        before=f"{year}-06-30",
+        basis=basis,
+    )
+    records = [record for group in timeline["groups"] for record in group["results"]]
+
+    assert [record["id"] for record in records] == [older_memory["id"]]
+    assert timeline["groups"][0]["date"] == f"{year}-06-12"

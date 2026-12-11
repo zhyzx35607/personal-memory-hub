@@ -217,6 +217,15 @@ async function waitUntil(cdp, expression, description, timeout = 10000) {
   fail(`等待超时：${description}`);
 }
 
+async function clickAndWaitForPathname(cdp, clickExpression, pathname, description) {
+  try {
+    await cdp.evaluate(clickExpression);
+  } catch (error) {
+    if (!/Inspected target navigated or closed/.test(error.message)) throw error;
+  }
+  await waitUntil(cdp, `location.pathname === ${JSON.stringify(pathname)}`, description);
+}
+
 function hasRecordExpression(id) {
   return `Array.from(document.querySelectorAll('#timeline-results a[href]')).some(a => /\\/records\\/${id}(?:$|[?#])/.test(a.getAttribute('href') || ''))`;
 }
@@ -288,6 +297,26 @@ async function assertPageMatchesTimelineApi(cdp) {
   }
 }
 
+async function assertEntryShowsMemoryDetails(cdp, target, person, tag) {
+  const articleText = await cdp.evaluate(`(() => {
+    const link = Array.from(document.querySelectorAll('#timeline-results a[href]'))
+      .find(item => /\\/records\\/${Number(target.id)}(?:$|[?#])/.test(item.getAttribute('href') || ''));
+    return link?.closest('article')?.innerText || '';
+  })()`);
+  const summary = String(target.snippet || target.content || '').trim().slice(0, 24);
+  const expectedFields = [
+    [String(target.title || `记忆 #${target.id}`), '标题'],
+    [person, '关联人物'],
+    [tag, '标签'],
+    [summary, '摘要'],
+  ];
+  for (const [value, label] of expectedFields) {
+    if (!value || !articleText.includes(value)) {
+      fail(`时间线记忆卡片没有显示${label}“${value}”：${articleText}`);
+    }
+  }
+}
+
 async function runBrowser(chromePath, targetData) {
   const profile = await mkdtemp(path.join(ROOT, '.timeline-browser-smoke-'));
   const port = await freePort();
@@ -319,8 +348,11 @@ async function runBrowser(chromePath, targetData) {
     const selectedPerson = await setPersonAndTag(cdp, person, tag);
     await waitUntil(cdp, hasRecordExpression(Number(target.id)), '人物和标签筛选后保留目标记忆');
     await assertPageMatchesTimelineApi(cdp);
+    await assertEntryShowsMemoryDetails(cdp, target, person, tag);
     await jump(cdp, '#timeline-day', targetDate, '#jump-day', Number(target.id), '跳转到目标日期');
 
+    const unsubmittedQuery = '__未提交筛选__';
+    await setValueAndDispatch(cdp, '#timeline-filters [name="q"]', unsubmittedQuery);
     const targetTitle = String(target.title || `记忆 #${target.id}`);
     const position = await cdp.evaluate(`(() => {
       const link = Array.from(document.querySelectorAll('#timeline-results a[href]')).find(a => /\\/records\\/${Number(target.id)}(?:$|[?#])/.test(a.getAttribute('href') || ''));
@@ -329,12 +361,11 @@ async function runBrowser(chromePath, targetData) {
       return window.scrollY;
     })()`);
     if (Number(position) <= 0) fail('浏览器冒烟数据未产生非零滚动位置，无法验证详情返回时的滚动恢复。');
-    await cdp.evaluate(`(() => {
+    await clickAndWaitForPathname(cdp, `(() => {
       const link = Array.from(document.querySelectorAll('#timeline-results a[href]')).find(a => /\\/records\\/${Number(target.id)}(?:$|[?#])/.test(a.getAttribute('href') || ''));
       if (!link) throw new Error('找不到目标记忆详情链接');
       link.click();
-    })()`);
-    await waitUntil(cdp, `location.pathname === '/records/${Number(target.id)}'`, '打开记忆详情');
+    })()`, `/records/${Number(target.id)}`, '打开记忆详情');
     try {
       await waitUntil(cdp, `Array.from(document.querySelectorAll('h2')).some(node => node.textContent.trim() === ${JSON.stringify(targetTitle)})`, '详情标题显示');
     } catch (error) {
@@ -352,29 +383,30 @@ async function runBrowser(chromePath, targetData) {
           destination.get('month') !== ${JSON.stringify(targetMonth)} || destination.get('day') !== ${JSON.stringify(targetDate)}) {
         throw new Error('详情页返回链接没有保留筛选和日期');
       }
+      if (destination.get('q') === ${JSON.stringify(unsubmittedQuery)}) throw new Error('详情页返回链接带入了未提交的筛选');
       if (Math.abs(Number(destination.get('scroll')) - ${Number(position)}) > 1) throw new Error('详情页返回链接没有保留滚动位置');
     })()`);
-    await cdp.evaluate(`(() => {
+    await clickAndWaitForPathname(cdp, `(() => {
       const link = Array.from(document.querySelectorAll('a')).find(a => a.textContent.trim() === '返回时间线');
       link.click();
-    })()`);
-    await waitUntil(cdp, `location.pathname === '/timeline'`, '返回时间线');
+    })()`, '/timeline', '返回时间线');
     await waitUntil(cdp, `document.querySelector('#timeline-filters') && ${hasRecordExpression(Number(target.id))}`, '恢复筛选后的时间线');
     const restored = await cdp.evaluate(`(() => {
       const form = document.querySelector('#timeline-filters');
       return {
         person: form.elements.namedItem('person')?.value || '',
         tag: form.elements.namedItem('tag')?.value || '',
+        query: form.elements.namedItem('q')?.value || '',
         month: document.querySelector('#timeline-month')?.value || '',
         day: document.querySelector('#timeline-day')?.value || '',
         scrollY: window.scrollY,
       };
     })()`);
-    if (restored.person !== selectedPerson || restored.tag !== tag || restored.month !== targetMonth || restored.day !== targetDate) {
+    if (restored.person !== selectedPerson || restored.tag !== tag || restored.query !== '' || restored.month !== targetMonth || restored.day !== targetDate) {
       fail(`返回后筛选或日期没有恢复：${JSON.stringify(restored)}`);
     }
     await waitUntil(cdp, `Math.abs(window.scrollY - ${Number(position)}) <= 4`, '恢复时间线滚动位置', 8000);
-    console.log(`浏览器冒烟通过：${targetMonth} 月跳转、人物“${person}”和标签“${tag}”筛选、${targetDate} 日跳转、详情返回与滚动位置恢复。`);
+    console.log(`浏览器冒烟通过：${targetMonth} 月跳转、人物“${person}”和标签“${tag}”筛选、${targetDate} 日跳转、未提交筛选状态隔离、详情返回与滚动位置恢复。`);
   } finally {
     cdp?.close();
     if (browser && browser.exitCode === null) {

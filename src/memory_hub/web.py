@@ -1491,6 +1491,14 @@ if (profileMatch) {
       mapLink.textContent = '打开记忆关系图';
       mapActions.append(mapLink);
       article.insertBefore(mapActions, article.children[1] || null);
+      if (timelineReturn) {
+        const returnActions = document.createElement('p');
+        const returnLink = document.createElement('a');
+        returnLink.href = timelineReturn;
+        returnLink.textContent = '返回时间线';
+        returnActions.append(returnLink);
+        article.insertBefore(returnActions, article.firstChild);
+      }
       if (record.record_type === 'note' && !conversation) {
         const duplicateFilters = new URLSearchParams();
         if (record.title) duplicateFilters.set('q', record.title);
@@ -3539,6 +3547,7 @@ const status = document.querySelector('#timeline-status');
 const results = document.querySelector('#timeline-results');
 const monthField = document.querySelector('#timeline-month');
 const dayField = document.querySelector('#timeline-day');
+let latestTimelineRequest = 0;
 
 function timelineParameters() {
   const parameters = new URLSearchParams(new FormData(form));
@@ -3575,11 +3584,17 @@ function appendEntry(group, item, groupDate) {
     pill.textContent = `#${tag}`;
     metadata.append(pill);
   }
+  for (const person of item.people || []) {
+    const pill = document.createElement('span');
+    pill.className = 'pill';
+    pill.textContent = `人物：${person}`;
+    metadata.append(pill);
+  }
   const open = document.createElement('a');
   open.href = `/records/${item.id}`;
   open.textContent = '打开记忆';
   open.addEventListener('click', () => {
-    const state = timelineParameters();
+    const state = new URLSearchParams(location.search);
     state.set('scroll', String(Math.round(window.scrollY)));
     const detail = new URL(open.href);
     detail.searchParams.set('return_to', '/timeline?' + state.toString());
@@ -3590,17 +3605,18 @@ function appendEntry(group, item, groupDate) {
 }
 
 async function loadTimeline({ restoreScroll = false } = {}) {
+  const requestId = ++latestTimelineRequest;
   const restoredPosition = restoreScroll
     ? Number(new URLSearchParams(location.search).get('scroll')) || 0
     : 0;
-  const parameters = new URLSearchParams(new FormData(form));
-  for (const [key, value] of [...parameters]) if (!value) parameters.delete(key);
+  const parameters = timelineParameters();
   updateTimelineUrl();
   results.replaceChildren();
   status.textContent = '正在加载时间线…';
   try {
     const response = await fetch('/api/timeline?' + parameters);
     const timeline = await response.json();
+    if (requestId !== latestTimelineRequest) return;
     if (!response.ok) throw Error(timeline.error || '无法加载时间线');
     if (!timeline.groups.length) {
       status.textContent = '没有找到符合这些筛选条件的记忆。';
@@ -3632,7 +3648,7 @@ async function loadTimeline({ restoreScroll = false } = {}) {
     }
     if (restoreScroll) window.scrollTo(0, restoredPosition);
   } catch (error) {
-    status.textContent = error.message;
+    if (requestId === latestTimelineRequest) status.textContent = error.message;
   }
 }
 
@@ -3665,6 +3681,16 @@ for (const [key, value] of initialParameters) {
 }
 monthField.value = initialParameters.get('month') || '';
 dayField.value = initialParameters.get('day') || '';
+if (!initialParameters.has('after') && !initialParameters.has('before')) {
+  if (dayField.value) {
+    form.elements.after.value = dayField.value;
+    form.elements.before.value = dayField.value;
+  } else if (/^\d{4}-\d{2}$/.test(monthField.value)) {
+    const [year, month] = monthField.value.split('-').map(Number);
+    form.elements.after.value = `${monthField.value}-01`;
+    form.elements.before.value = `${monthField.value}-${String(new Date(year, month, 0).getDate()).padStart(2, '0')}`;
+  }
+}
 loadTimeline({ restoreScroll: initialParameters.has('scroll') });
 </script>
 </body>
