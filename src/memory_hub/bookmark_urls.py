@@ -7,7 +7,14 @@ def bookmark_url_key(url: str) -> str:
     """Normalize an HTTP(S) bookmark URL using the importer's deduplication rules."""
     parsed = urlsplit(url.strip())
     scheme = parsed.scheme.casefold()
-    if scheme not in {"http", "https"} or not parsed.hostname:
+    if (
+        scheme not in {"http", "https"}
+        or not parsed.hostname
+        or any(
+            char.isspace() or char == "\\" or ord(char) < 0x20 or ord(char) == 0x7F
+            for char in parsed.netloc
+        )
+    ):
         raise ValueError("bookmark URL must use http or https")
     host = parsed.hostname.casefold()
     try:
