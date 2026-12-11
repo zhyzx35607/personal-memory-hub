@@ -10,12 +10,25 @@ from http.server import HTTPServer
 from pathlib import Path
 from threading import Thread
 from urllib.parse import urlencode
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from memory_hub.store import MemoryStore
 from memory_hub.web import create_handler
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _start_server(store: MemoryStore) -> tuple[HTTPServer, Thread, str]:
+    server = HTTPServer(("127.0.0.1", 0), create_handler(store))
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread, f"http://127.0.0.1:{server.server_port}"
+
+
+def _stop_server(server: HTTPServer, thread: Thread) -> None:
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=2)
 
 
 def test_weekly_digest_filters_and_exports_original_links(tmp_path: Path) -> None:
@@ -131,3 +144,93 @@ def test_weekly_digest_filters_and_exports_original_links(tmp_path: Path) -> Non
     assert "先复用可访问性检查表。" in markdown
     assert "发布检查笔记" not in markdown
     store.close()
+
+
+def test_weekly_report_is_editable_persistent_and_links_to_memories(tmp_path: Path) -> None:
+    database = tmp_path / "saved-weekly-report.sqlite3"
+    store = MemoryStore(database)
+    note = store.add(
+        "确定先完成简化版原型。",
+        title="原型决定",
+        tags=["产品", "决策"],
+        people=["林敏"],
+        created_at="2025-03-03T09:00:00+00:00",
+    )
+    bookmark = store.add(
+        "需要对照现有研究。",
+        title="用户研究资料",
+        tags=["产品", "研究"],
+        people=["林敏", "陈宁"],
+        record_type="bookmark",
+        source_url="https://example.com/research",
+        created_at="2025-03-04T09:00:00+00:00",
+    )
+    store.add(
+        "下周事项不应进入本周报。",
+        title="下周跟进",
+        tags=["产品"],
+        created_at="2025-03-10T09:00:00+00:00",
+    )
+    server, thread, base = _start_server(store)
+    query = urlencode({"after": "2025-03-03", "before": "2025-03-09"})
+    try:
+        with urlopen(base + "/api/weekly-digest?" + query) as response:
+            digest = json.load(response)
+        assert {item["id"] for item in digest["items"]} == {note["id"], bookmark["id"]}
+        assert digest["tag_summary"][0] == {"name": "产品", "count": 2}
+        assert digest["people_summary"] == [
+            {"name": "林敏", "count": 2},
+            {"name": "陈宁", "count": 1},
+        ]
+
+        edited_content = "本周先交付原型，并安排研究资料复核。"
+        request = Request(
+            base + "/api/weekly-reports",
+            data=json.dumps(
+                {
+                    "after": "2025-03-03",
+                    "before": "2025-03-09",
+                    "title": "产品周报",
+                    "content": edited_content,
+                    "memory_ids": [note["id"], bookmark["id"]],
+                },
+                ensure_ascii=False,
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(request) as response:
+            saved = json.load(response)
+        assert saved["content"] == edited_content
+        assert saved["memory_ids"] == [note["id"], bookmark["id"]]
+        assert [entry["id"] for entry in saved["entries"]] == [note["id"], bookmark["id"]]
+    finally:
+        _stop_server(server, thread)
+        store.close()
+
+    # Reopen the same SQLite file through a fresh store and HTTP application.
+    reopened_store = MemoryStore(database)
+    server, thread, base = _start_server(reopened_store)
+    try:
+        with urlopen(base + "/api/weekly-reports?" + query) as response:
+            reopened = json.load(response)["report"]
+        assert reopened["title"] == "产品周报"
+        assert reopened["content"] == edited_content
+        assert reopened["memory_ids"] == [note["id"], bookmark["id"]]
+        assert [entry["id"] for entry in reopened["entries"]] == [note["id"], bookmark["id"]]
+
+        # The saved entry ids are the real detail routes exposed by the app.
+        for memory_id, expected_title in (
+            (note["id"], "原型决定"),
+            (bookmark["id"], "用户研究资料"),
+        ):
+            with urlopen(f"{base}/records/{memory_id}") as response:
+                detail_page = response.read().decode("utf-8")
+            assert "recordMatch" in detail_page
+            with urlopen(f"{base}/api/records/{memory_id}") as response:
+                detail = json.load(response)
+            assert detail["id"] == memory_id
+            assert detail["title"] == expected_title
+    finally:
+        _stop_server(server, thread)
+        reopened_store.close()

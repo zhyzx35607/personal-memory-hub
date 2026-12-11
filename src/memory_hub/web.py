@@ -35,7 +35,12 @@ from memory_hub.smart_collections import SmartCollectionStore
 from memory_hub.store import MemoryStore
 from memory_hub.topic_digest import TopicDigestStore
 from memory_hub.voice_capture import save_audio, stored_audio_path, transcribe_audio
-from memory_hub.weekly_digest import generate_weekly_digest, render_markdown
+from memory_hub.weekly_digest import (
+    generate_weekly_digest,
+    get_weekly_report,
+    render_markdown,
+    save_weekly_report,
+)
 
 _MAX_VOICE_UPLOAD_BYTES = 25 * 1024 * 1024
 
@@ -2798,89 +2803,174 @@ saveButton.addEventListener('click', async () => {
 </html>'''
 
 
-_WEEKLY_DIGEST_PAGE = r'''<!doctype html>
+_WEEKLY_DIGEST_PAGE = r'''
+<!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>知识周报 · 个人记忆库</title>
+<title>个人知识周报 · 个人记忆库</title>
 <style>
-body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
-form, article, .preview { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .7rem; }
+body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 980px; margin: 2rem auto; padding: 0 1rem; }
+form, section, article { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+form { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: .7rem; align-items: end; }
 label { font-size: .9rem; }
-input, select { display: block; width: 100%; box-sizing: border-box; padding: .55rem; border: 1px solid #b9c2cc; border-radius: 5px; margin-top: .2rem; font: inherit; }
+input, select, textarea { display: block; width: 100%; box-sizing: border-box; padding: .55rem; border: 1px solid #b9c2cc; border-radius: 5px; margin-top: .2rem; font: inherit; }
+textarea { min-height: 20rem; resize: vertical; line-height: 1.5; }
 button { padding: .6rem .8rem; background: #145fc0; color: white; border: 0; border-radius: 5px; cursor: pointer; align-self: end; }
+button:disabled { opacity: .55; cursor: not-allowed; }
 .secondary { background: #526171; }
-.actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 .muted { color: #65717e; font-size: .9rem; }
 .meta { display: flex; gap: .4rem; flex-wrap: wrap; margin: .5rem 0; }
 .pill { background: #edf2f7; padding: .2rem .5rem; border-radius: 1rem; font-size: .82rem; }
+.summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; }
+.summary-grid section { margin: 0; padding: .75rem; }
+.summary-grid h3 { margin-top: 0; }
+.memory-card { display: grid; grid-template-columns: auto 1fr; gap: .8rem; align-items: start; }
+.memory-card input { width: auto; margin-top: .35rem; transform: scale(1.2); }
+.memory-card h3 { margin: 0; }
+.memory-card pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: .5rem 0; font: inherit; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 a { color: #145fc0; }
 </style>
 <body>
 <h1>个人知识周报</h1>
-<p><a href="/">返回搜索</a> · <a href="/timeline">时间线</a></p>
-<p class="muted">汇总所选日期内新收藏的网页和笔记，可按类型与标签筛选，并下载 Markdown 周报。</p>
+<p><a href="/">返回搜索</a> · <a href="/timeline">时间线</a> · <a href="/weekly-review">每周回顾</a></p>
+<p class="muted">按周查看新增记忆、重要标签和关联人物。勾选要纳入周报的记忆，编辑内容后保存；周报中的链接可以回到原记忆详情。</p>
 <form id="digest-filters">
   <label>开始日期<input name="after" type="date" required></label>
   <label>结束日期<input name="before" type="date" required></label>
-  <label>记忆类型<select name="type"><option value="all">全部类型</option><option value="bookmark">网页收藏</option><option value="note">笔记</option></select></label>
-  <label>标签<input name="tag" placeholder="例如：阅读（多个标签用逗号分隔）"></label>
-  <button>生成周报</button>
+  <label>记忆类型<select name="type"><option value="all">全部记忆</option><option value="bookmark">网页收藏</option><option value="note">笔记</option></select></label>
+  <label>标签筛选<input name="tag" placeholder="例如：阅读（多个标签用逗号分隔）"></label>
+  <button>生成/载入周报</button>
 </form>
-<div class="actions"><button id="download-markdown" class="secondary" type="button" disabled>下载 Markdown</button></div>
 <p id="digest-status" class="muted" aria-live="polite"></p>
-<main id="digest-results"></main>
-<section class="preview" id="markdown-preview" hidden><h2>Markdown 预览</h2><pre></pre></section>
+<section id="digest-summary" hidden>
+  <h2>本周汇总</h2>
+  <p id="digest-count" class="muted"></p>
+  <div class="summary-grid">
+    <section><h3>重要标签</h3><div id="tag-summary" class="meta"></div></section>
+    <section><h3>关联人物</h3><div id="people-summary" class="meta"></div></section>
+  </div>
+</section>
+<section id="entries-section" hidden>
+  <h2>新增记忆</h2>
+  <p class="muted">勾选后会加入周报。重新生成同一日期范围时，会自动恢复已保存的选择。</p>
+  <div id="digest-results"></div>
+</section>
+<section id="report-editor" hidden>
+  <h2>可编辑周报</h2>
+  <label>周报标题<input id="report-title" type="text"></label>
+  <label>周报内容<textarea id="report-content" spellcheck="false"></textarea></label>
+  <div class="actions">
+    <button id="save-report" type="button">保存周报</button>
+    <button id="download-markdown" class="secondary" type="button">下载 Markdown</button>
+  </div>
+  <p id="report-status" class="muted" aria-live="polite"></p>
+</section>
 <script>
 const form = document.querySelector('#digest-filters');
 const status = document.querySelector('#digest-status');
+const summary = document.querySelector('#digest-summary');
+const count = document.querySelector('#digest-count');
+const tagSummary = document.querySelector('#tag-summary');
+const peopleSummary = document.querySelector('#people-summary');
+const entriesSection = document.querySelector('#entries-section');
 const results = document.querySelector('#digest-results');
-const markdownPreview = document.querySelector('#markdown-preview pre');
+const reportEditor = document.querySelector('#report-editor');
+const reportTitle = document.querySelector('#report-title');
+const reportContent = document.querySelector('#report-content');
+const reportStatus = document.querySelector('#report-status');
+const saveButton = document.querySelector('#save-report');
 const downloadButton = document.querySelector('#download-markdown');
-let currentMarkdown = '';
+let currentDigest = null;
+let selectedIds = new Set();
+let contentEdited = false;
 
-function localDate(date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+function localDate(value) {
+  return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
 }
 const today = new Date();
 const weekStart = new Date(today);
-weekStart.setDate(weekStart.getDate() - 6);
+weekStart.setDate(today.getDate() - ((today.getDay() + 6) % 7));
+const weekEnd = new Date(weekStart);
+weekEnd.setDate(weekStart.getDate() + 6);
 form.elements.after.value = localDate(weekStart);
-form.elements.before.value = localDate(today);
+form.elements.before.value = localDate(weekEnd);
+const initialParameters = new URLSearchParams(location.search);
+if (initialParameters.get('after')) form.elements.after.value = initialParameters.get('after');
+if (initialParameters.get('before')) form.elements.before.value = initialParameters.get('before');
+if (['all', 'bookmark', 'note'].includes(initialParameters.get('type'))) form.elements.type.value = initialParameters.get('type');
+if (initialParameters.getAll('tag').length) form.elements.tag.value = initialParameters.getAll('tag').join(', ');
 
 function recordTypeLabel(value) {
-  return ({ bookmark: '网页收藏', note: '笔记', inbox: '收件箱条目' })[value] || value || '记忆';
+  return ({ bookmark: '网页收藏', note: '笔记', inbox: '收件箱', conversation: '对话', person: '人物', project: '项目' })[value] || value || '记忆';
+}
+
+function digestParameters() {
+  const parameters = new URLSearchParams({ all_memory: '1' });
+  parameters.set('after', form.elements.after.value);
+  parameters.set('before', form.elements.before.value);
+  if (form.elements.type.value) parameters.set('type', form.elements.type.value);
+  for (const tag of String(form.elements.tag.value || '').split(',').map(value => value.trim()).filter(Boolean)) parameters.append('tag', tag);
+  return parameters;
+}
+
+function rangeTitle() {
+  return `个人知识周报（${form.elements.after.value} 至 ${form.elements.before.value}）`;
+}
+
+function renderSummary(values, target, emptyText) {
+  target.replaceChildren();
+  if (!values.length) {
+    const empty = document.createElement('span');
+    empty.className = 'muted';
+    empty.textContent = emptyText;
+    target.append(empty);
+    return;
+  }
+  for (const value of values) {
+    const pill = document.createElement('span');
+    pill.className = 'pill';
+    pill.textContent = `${value.name} × ${value.count}`;
+    target.append(pill);
+  }
 }
 
 function renderEntry(entry) {
   const article = document.createElement('article');
-  const title = document.createElement('h2');
+  article.className = 'memory-card';
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.checked = selectedIds.has(Number(entry.id));
+  checkbox.setAttribute('aria-label', `选择${entry.title || `记忆 #${entry.id}`}`);
+  checkbox.addEventListener('change', () => {
+    const id = Number(entry.id);
+    if (checkbox.checked) selectedIds.add(id); else selectedIds.delete(id);
+    if (!contentEdited) reportContent.value = buildDraft();
+  });
+  const body = document.createElement('div');
+  const title = document.createElement('h3');
   title.textContent = entry.title || `记忆 #${entry.id}`;
   const details = document.createElement('p');
   details.className = 'muted';
-  details.textContent = `${recordTypeLabel(entry.record_type)} · 收藏于 ${entry.created_at || ''}`;
-  article.append(title, details);
-
+  details.textContent = `${recordTypeLabel(entry.record_type)} · ${entry.created_at || ''}`;
+  body.append(title, details);
   const sourceUrl = entry.source_url || entry.url;
   if (sourceUrl) {
     const source = document.createElement('a');
     source.href = sourceUrl;
-    source.rel = 'noopener noreferrer';
     source.target = '_blank';
+    source.rel = 'noopener noreferrer';
     source.textContent = sourceUrl;
-    article.append(source);
+    body.append(source);
   }
-  const note = entry.record_type === 'bookmark'
-    ? (entry.bookmark_note || '')
-    : (entry.content || '');
-  const noteHeading = document.createElement('h3');
-  noteHeading.textContent = '个人备注';
-  const noteBlock = document.createElement('pre');
-  noteBlock.textContent = note || '（没有个人备注）';
-  article.append(noteHeading, noteBlock);
-
+  const note = entry.record_type === 'bookmark' ? (entry.bookmark_note || '') : (entry.content || '');
+  if (note) {
+    const noteBlock = document.createElement('pre');
+    noteBlock.textContent = note;
+    body.append(noteBlock);
+  }
   const tags = document.createElement('div');
   tags.className = 'meta';
   for (const value of entry.tags || []) {
@@ -2889,76 +2979,143 @@ function renderEntry(entry) {
     tag.textContent = `#${value}`;
     tags.append(tag);
   }
-  article.append(tags);
-  const detailsLink = document.createElement('a');
-  detailsLink.href = `/records/${entry.id}`;
-  detailsLink.textContent = '打开记忆详情';
-  article.append(detailsLink);
+  body.append(tags);
+  const link = document.createElement('a');
+  link.href = `/records/${entry.id}`;
+  link.textContent = '打开原记忆详情';
+  body.append(link);
+  article.append(checkbox, body);
   return article;
+}
+
+function markdownValue(value) {
+  return String(value || '').replace(/\r\n/g, '\n').trim();
+}
+
+function buildDraft() {
+  if (!currentDigest) return '';
+  const entries = currentDigest.items.filter(entry => selectedIds.has(Number(entry.id)));
+  const lines = [`# ${reportTitle.value.trim() || rangeTitle()}`, '', `时间范围：${currentDigest.after} 至 ${currentDigest.before}`, `共 ${entries.length} 条记忆。`, ''];
+  if (currentDigest.tag_summary.length) lines.push(`重要标签：${currentDigest.tag_summary.map(value => `${value.name}（${value.count}）`).join('、')}`, '');
+  if (currentDigest.people_summary.length) lines.push(`关联人物：${currentDigest.people_summary.map(value => `${value.name}（${value.count}）`).join('、')}`, '');
+  for (const entry of entries) {
+    lines.push(`## ${entry.title || `记忆 #${entry.id}`}`, '', `- 日期：${String(entry.created_at || '').slice(0, 10)}`, `- 类型：${recordTypeLabel(entry.record_type)}`, `- 原记忆：[打开记忆详情](/records/${entry.id})`);
+    if (entry.tags && entry.tags.length) lines.push(`- 标签：${entry.tags.join('、')}`);
+    const sourceUrl = entry.source_url || entry.url;
+    if (sourceUrl) lines.push(`- 来源：[打开原始链接](${sourceUrl})`);
+    const note = entry.record_type === 'bookmark' ? (entry.bookmark_note || '') : (entry.content || '');
+    if (markdownValue(note)) lines.push('', '个人备注：', '', markdownValue(note));
+    lines.push('');
+  }
+  return lines.join('\n');
+}
+
+async function readJson(url, options) {
+  const response = await fetch(url, options);
+  const payload = await response.json();
+  if (!response.ok) throw Error(payload.error || '请求失败');
+  return payload;
+}
+
+function renderDigest(digest, report) {
+  currentDigest = digest;
+  summary.hidden = false;
+  entriesSection.hidden = false;
+  reportEditor.hidden = false;
+  count.textContent = `${digest.after} 至 ${digest.before} · 共 ${digest.count || digest.items.length} 条记忆`;
+  renderSummary(digest.tag_summary || [], tagSummary, '没有标签');
+  renderSummary(digest.people_summary || [], peopleSummary, '没有关联人物');
+  selectedIds = report ? new Set((report.memory_ids || []).map(Number)) : new Set(digest.items.map(entry => Number(entry.id)));
+  results.replaceChildren();
+  if (!digest.items.length) {
+    const empty = document.createElement('p');
+    empty.className = 'muted';
+    empty.textContent = '这个日期范围内没有符合条件的记忆。';
+    results.append(empty);
+  } else {
+    for (const entry of digest.items) results.append(renderEntry(entry));
+  }
+  reportTitle.value = report?.title || rangeTitle();
+  reportContent.value = report?.content || buildDraft();
+  contentEdited = Boolean(report);
+  reportStatus.textContent = report ? `已载入保存于 ${report.updated_at || '此前'} 的周报。` : '这是新周报草稿，编辑后可以保存。';
 }
 
 async function loadDigest(event) {
   event?.preventDefault();
   const parameters = digestParameters();
-  results.replaceChildren();
-  document.querySelector('#markdown-preview').hidden = true;
-  downloadButton.disabled = true;
-  currentMarkdown = '';
-  status.textContent = '正在生成周报…';
+  if (!form.elements.after.value || !form.elements.before.value || form.elements.after.value > form.elements.before.value) {
+    status.textContent = '请填写有效的日期范围。';
+    return;
+  }
+  status.textContent = '正在生成并载入周报…';
+  reportStatus.textContent = '';
   try {
-    const response = await fetch('/api/weekly-digest?' + parameters);
-    const digest = await response.json();
-    if (!response.ok) throw Error(digest.error || '无法生成周报');
-    const entries = digest.items || digest.entries || digest.memories || [];
-    currentMarkdown = digest.markdown || '';
-    downloadButton.disabled = !currentMarkdown;
-    markdownPreview.textContent = currentMarkdown;
-    document.querySelector('#markdown-preview').hidden = !currentMarkdown;
-    if (!entries.length) {
-      status.textContent = '这个日期范围内没有符合条件的新收藏。';
-      return;
-    }
-    status.textContent = `找到 ${entries.length} 条记忆。`;
-    for (const entry of entries) results.append(renderEntry(entry));
+    const [digest, saved] = await Promise.all([
+      readJson('/api/weekly-digest?' + parameters),
+      readJson('/api/weekly-reports?' + new URLSearchParams({ after: form.elements.after.value, before: form.elements.before.value })),
+    ]);
+    renderDigest(digest, saved.report);
+    history.replaceState(null, '', '/weekly-digest?' + parameters);
+    status.textContent = saved.report ? `找到 ${digest.items.length} 条记忆，已恢复保存的周报。` : `找到 ${digest.items.length} 条记忆。`;
   } catch (error) {
     status.textContent = error.message;
+    summary.hidden = true;
+    entriesSection.hidden = true;
+    reportEditor.hidden = true;
   }
-}
-
-function digestParameters() {
-  const parameters = new URLSearchParams();
-  for (const [key, value] of new FormData(form)) {
-    if (key === 'tag') {
-      for (const tag of String(value).split(',').map(part => part.trim()).filter(Boolean)) parameters.append('tag', tag);
-    } else if (value) parameters.set(key, value);
-  }
-  return parameters;
 }
 
 form.addEventListener('submit', loadDigest);
-downloadButton.addEventListener('click', async () => {
-  if (!currentMarkdown) return;
-  const parameters = digestParameters();
-  const response = await fetch('/api/weekly-digest?' + parameters + '&format=markdown');
-  if (!response.ok) {
-    status.textContent = 'Markdown 下载失败。';
-    return;
+reportTitle.addEventListener('input', () => {
+  if (!contentEdited) reportContent.value = buildDraft();
+});
+reportContent.addEventListener('input', () => { contentEdited = true; });
+saveButton.addEventListener('click', async () => {
+  if (!currentDigest) return;
+  saveButton.disabled = true;
+  reportStatus.textContent = '正在保存周报…';
+  try {
+    const report = await readJson('/api/weekly-reports', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        after: currentDigest.after,
+        before: currentDigest.before,
+        title: reportTitle.value.trim() || rangeTitle(),
+        content: reportContent.value,
+        memory_ids: [...selectedIds],
+      }),
+    });
+    reportTitle.value = report.title;
+    reportContent.value = report.content;
+    selectedIds = new Set((report.memory_ids || []).map(Number));
+    contentEdited = true;
+    reportStatus.textContent = `周报已保存（${report.updated_at || '刚刚'}）。重新生成同一日期范围即可重开。`;
+    status.textContent = '周报保存成功。';
+  } catch (error) {
+    reportStatus.textContent = error.message;
+  } finally {
+    saveButton.disabled = false;
   }
-  const markdown = await response.text();
-  const blobUrl = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }));
+});
+downloadButton.addEventListener('click', () => {
+  const content = reportContent.value;
+  if (!content) return;
+  const blobUrl = URL.createObjectURL(new Blob([content], { type: 'text/markdown;charset=utf-8' }));
   const link = document.createElement('a');
   link.href = blobUrl;
-  link.download = '个人知识周报.md';
+  link.download = `${reportTitle.value.trim() || '个人知识周报'}.md`;
   link.click();
   URL.revokeObjectURL(blobUrl);
-  status.textContent = '周报 Markdown 已下载。';
+  reportStatus.textContent = '周报 Markdown 已下载。';
 });
 
 loadDigest();
 </script>
 </body>
-</html>'''
-
+</html>
+'''
 
 _DAILY_REVIEW_PAGE = r'''<!doctype html>
 <html lang="zh-CN">
@@ -5107,12 +5264,25 @@ def create_handler(
                         before=values.get("before", [None])[0],
                         record_type=values.get("type", ["all"])[0],
                         tags=values.get("tag", []),
+                        include_all_types=values.get("all_memory") == ["1"],
                     )
                     markdown = render_markdown(digest)
                     if values.get("format") == ["markdown"]:
                         self._send(200, markdown, "text/markdown; charset=utf-8")
                     else:
                         self._json(200, {**digest, "entries": digest["items"], "markdown": markdown})
+                except (ValueError, TypeError, sqlite3.Error) as error:
+                    self._json(400, {"error": str(error)})
+                return
+            if parsed.path == "/api/weekly-reports":
+                values = parse_qs(parsed.query)
+                try:
+                    report = get_weekly_report(
+                        store,
+                        after=values.get("after", [None])[0],
+                        before=values.get("before", [None])[0],
+                    )
+                    self._json(200, {"report": report})
                 except (ValueError, TypeError, sqlite3.Error) as error:
                     self._json(400, {"error": str(error)})
                 return
@@ -5208,6 +5378,39 @@ def create_handler(
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/api/weekly-reports":
+                try:
+                    payload = self._body_json()
+                    after = payload.get("after")
+                    before = payload.get("before")
+                    title = payload.get("title")
+                    content = payload.get("content")
+                    memory_ids = payload.get("memory_ids", [])
+                    if not isinstance(after, str) or not isinstance(before, str):
+                        raise ValueError("周报开始和结束日期必须使用 YYYY-MM-DD 格式")
+                    if title is not None and not isinstance(title, str):
+                        raise ValueError("周报标题必须是文本")
+                    if not isinstance(content, str):
+                        raise ValueError("周报内容必须是文本")
+                    if not isinstance(memory_ids, list) or not all(
+                        isinstance(memory_id, int) and not isinstance(memory_id, bool)
+                        for memory_id in memory_ids
+                    ):
+                        raise ValueError("memory_ids 必须是整数列表")
+                    report = save_weekly_report(
+                        store,
+                        after=after,
+                        before=before,
+                        title=title,
+                        content=content,
+                        memory_ids=memory_ids,
+                    )
+                    self._json(200, report)
+                except ValueError as error:
+                    self._json(400, {"error": str(error)})
+                except (TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "无效的周报保存请求"})
+                return
             if parsed.path == "/api/topic-digests":
                 try:
                     payload = self._body_json()
