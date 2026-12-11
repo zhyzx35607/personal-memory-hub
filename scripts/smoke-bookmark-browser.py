@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 import signal
 import socket
 import subprocess
@@ -13,6 +12,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.error import URLError
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 
 try:
@@ -113,7 +113,7 @@ def import_selected_bookmarks(page) -> dict[str, object]:
     ) as response_event:
         page.get_by_role("button", name="确认导入").click()
     result = response_event.value.json()
-    page.wait_for_url(re.compile(r"/\?bookmark_ids=[0-9,]+$"))
+    page.wait_for_url(lambda url: bool(parse_qs(urlsplit(url).query).get("bookmark_ids")))
     page.get_by_role("heading", name="本次导入的书签").wait_for()
     return result
 

@@ -1084,7 +1084,7 @@ function renderBookmarkPreview(value) {
   }
   const summary = document.createElement('p');
   const existingCount = value.items.filter(item => item.existing).length;
-  summary.textContent = `共 ${value.count} 条书签，其中 ${value.valid_count} 条有效、${value.invalid_url_count} 条网址无效；涉及 ${folderPaths.size} 个文件夹；已存在 ${existingCount} 个相同链接。`;
+  summary.textContent = `共 ${value.count} 条书签，其中 ${value.valid_count} 条有效、${value.invalid_url_count} 条网址无效；涉及 ${folderPaths.size} 个文件夹、${value.unique_url_count} 个不同网址；${value.duplicate_url_group_count} 组重复网址，多出 ${value.duplicate_bookmark_count} 条重复收藏；已存在 ${existingCount} 个相同链接。`;
   bookmarkPreview.append(summary);
   const folderHeading = document.createElement('h3');
   folderHeading.textContent = '选择文件夹和书签';
@@ -5717,14 +5717,14 @@ def create_handler(
                             isinstance(index, int) and not isinstance(index, bool)
                             for index in selected_indices
                         ):
-                            raise ValueError("selected_indices 必须是整数列表")
+                            raise ValueError("所选书签编号必须是整数列表")
                         if len(set(selected_indices)) != len(selected_indices):
-                            raise ValueError("selected_indices 不能重复")
+                            raise ValueError("所选书签编号不能重复")
                         if any(index < 0 or index >= len(items) for index in selected_indices):
-                            raise ValueError("selected_indices 超出书签条目范围")
+                            raise ValueError("所选书签编号超出书签条目范围")
                         skip_existing = payload.get("skip_existing", False)
                         if not isinstance(skip_existing, bool):
-                            raise ValueError("skip_existing 必须是布尔值")
+                            raise ValueError("跳过已有链接选项必须是布尔值")
                         tags = payload.get("tags", [])
                         if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
                             raise ValueError("标签必须是字符串列表")

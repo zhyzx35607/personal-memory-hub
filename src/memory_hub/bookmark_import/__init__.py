@@ -23,6 +23,7 @@ class _BookmarkParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.bookmarks: list[Bookmark] = []
         self.folders: list[str] = []
+        self._folder_pushes: list[bool] = []
         self._pending_folder: str | None = None
         self._folder_text: list[str] | None = None
         self._bookmark_attrs: dict[str, str] | None = None
@@ -37,9 +38,13 @@ class _BookmarkParser(HTMLParser):
                 key.casefold(): value or "" for key, value in attrs
             }
             self._bookmark_text = []
-        elif tag == "dl" and self._pending_folder is not None:
-            self.folders.append(self._pending_folder)
-            self._pending_folder = None
+        elif tag == "dl":
+            pending_folder = self._pending_folder
+            pushed_folder = pending_folder is not None
+            if pending_folder is not None:
+                self.folders.append(pending_folder)
+                self._pending_folder = None
+            self._folder_pushes.append(pushed_folder)
 
     def handle_endtag(self, tag: str) -> None:
         tag = tag.casefold()
@@ -58,8 +63,9 @@ class _BookmarkParser(HTMLParser):
                 })
             self._bookmark_attrs = None
             self._bookmark_text = []
-        elif tag == "dl" and self.folders:
-            self.folders.pop()
+        elif tag == "dl" and self._folder_pushes:
+            if self._folder_pushes.pop():
+                self.folders.pop()
 
     def handle_data(self, data: str) -> None:
         if self._folder_text is not None:

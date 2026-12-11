@@ -25,6 +25,12 @@ class _ChineseArgumentParser(argparse.ArgumentParser):
             if action.option_strings == ["-h", "--help"]:
                 action.help = "显示此帮助信息并退出"
 
+    def format_usage(self) -> str:
+        return super().format_usage().replace("usage:", "用法：", 1)
+
+    def format_help(self) -> str:
+        return super().format_help().replace("usage:", "用法：", 1)
+
 
 _READING_STATUS_VALUES = {
     "todo": "todo",

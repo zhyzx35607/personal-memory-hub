@@ -46,6 +46,20 @@ def test_preview_builds_folder_tree_from_store_records() -> None:
     ]
 
 
+def test_parser_keeps_parent_folder_after_empty_or_anonymous_nested_list() -> None:
+    documents = [
+        '<DL><DT><H3>工作</H3><DL><DT><H3></H3><DL></DL>'
+        '<DT><A HREF="https://example.com/empty-heading">空标题</A></DL></DL>',
+        '<DL><DT><H3>工作</H3><DL><DT><DL></DL>'
+        '<DT><A HREF="https://example.com/anonymous-list">匿名目录</A></DL></DL>',
+    ]
+
+    for document in documents:
+        items = preview_bookmarks(document)["items"]
+        assert len(items) == 1
+        assert items[0]["folder_path"] == "工作"
+
+
 def test_preview_marks_invalid_urls_and_import_skips_them(tmp_path: Path) -> None:
     bookmarks = [
         {
@@ -123,8 +137,10 @@ def test_duplicate_preview_matches_import_normalization(tmp_path: Path) -> None:
 
 def test_cli_help_headings_are_simplified_chinese() -> None:
     help_text = build_parser().format_help()
+    assert "用法：" in help_text
     assert "位置参数:" in help_text
     assert "选项:" in help_text
+    assert "usage:" not in help_text
     assert "positional arguments:" not in help_text
     assert "options:" not in help_text
 
