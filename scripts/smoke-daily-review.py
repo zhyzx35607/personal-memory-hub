@@ -27,6 +27,52 @@ def _free_port() -> int:
         return int(listener.getsockname()[1])
 
 
+def _start_server(
+    database: Path, environment: dict[str, str], port: int
+) -> subprocess.Popen[bytes]:
+    server = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "memory_hub",
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--db",
+            str(database),
+        ],
+        cwd=ROOT,
+        env=environment,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    base = f"http://127.0.0.1:{port}"
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if server.poll() is not None:
+            raise RuntimeError("serve 命令提前退出")
+        try:
+            with urlopen(base + "/", timeout=1) as response:
+                if response.status == 200:
+                    return server
+        except (OSError, URLError):
+            time.sleep(0.1)
+    _stop_server(server)
+    raise RuntimeError("等待 serve 页面启动超时")
+
+
+def _stop_server(server: subprocess.Popen[bytes]) -> None:
+    if server.poll() is None:
+        server.terminate()
+    try:
+        server.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        server.kill()
+        server.wait(timeout=5)
+
+
 def _request_json(
     url: str,
     *,
@@ -124,38 +170,8 @@ def main() -> int:
 
         port = _free_port()
         base = f"http://127.0.0.1:{port}"
-        server = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "memory_hub",
-                "serve",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(port),
-                "--db",
-                str(database),
-            ],
-            cwd=ROOT,
-            env=environment,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        server = _start_server(database, environment, port)
         try:
-            deadline = time.monotonic() + 10
-            while True:
-                if server.poll() is not None:
-                    raise RuntimeError("serve 命令提前退出")
-                try:
-                    with urlopen(base + "/", timeout=1) as response:
-                        response.read(1)
-                    break
-                except (OSError, URLError):
-                    if time.monotonic() >= deadline:
-                        raise RuntimeError("等待 serve 页面启动超时")
-                    time.sleep(0.1)
-
             with urlopen(base + "/", timeout=3) as response:
                 home_page = response.read().decode("utf-8")
             assert 'href="/today-review"' in home_page
@@ -165,6 +181,9 @@ def main() -> int:
             with urlopen(base + "/today-review", timeout=3) as response:
                 today_page = response.read().decode("utf-8")
             assert "今日回顾" in today_page
+            assert "标签（用逗号分隔）" in today_page
+            assert "简短备注" in today_page
+            assert "本次已回顾" in today_page
 
             daily_review = _request_json(f"{base}/api/daily-review/today")
             sections = {section["key"]: section for section in daily_review["sections"]}
@@ -183,6 +202,19 @@ def main() -> int:
             assert aged_unorganized["id"] in unorganized_ids
             assert daily_review["completed_count"] == 0
             assert daily_review["total_count"] >= 3
+            deployment_card = next(
+                item
+                for section in sections.values()
+                for item in section["items"]
+                if item["id"] == deployment["id"]
+            )
+            assert deployment_card["record_href"] == f"/records/{deployment['id']}"
+            with urlopen(base + deployment_card["record_href"], timeout=3) as response:
+                detail_page = response.read().decode("utf-8")
+            assert "recordMatch" in detail_page
+            detail = _request_json(f"{base}/api{deployment_card['record_href']}")
+            assert detail["title"] == "近期发布计划"
+            assert "current release plan" in detail["content"]
 
             _request_json(
                 f"{base}/api/daily-review/today/{aged_unorganized['id']}",
@@ -223,6 +255,31 @@ def main() -> int:
             assert saved["review_note"] == "已确认发布顺序，等待周五执行。"
             assert saved["reviewed"] is True
             assert refreshed["completed_count"] == 2
+
+            _stop_server(server)
+            port = _free_port()
+            base = f"http://127.0.0.1:{port}"
+            server = _start_server(database, environment, port)
+            persisted = _request_json(f"{base}/api/daily-review/today")
+            assert persisted["completed_count"] == 2
+            persisted_sections = {
+                section["key"]: section for section in persisted["sections"]
+            }
+            persisted_unorganized_ids = {
+                item["id"] for item in persisted_sections["unorganized"]["items"]
+            }
+            assert aged_unorganized["id"] in persisted_unorganized_ids
+            persisted_items = [
+                item
+                for section in persisted["sections"]
+                for item in section["items"]
+            ]
+            persisted_deployment = next(
+                item for item in persisted_items if item["id"] == deployment["id"]
+            )
+            assert persisted_deployment["tags"] == ["daily-review", "work"]
+            assert persisted_deployment["review_note"] == "已确认发布顺序，等待周五执行。"
+            assert persisted_deployment["reviewed"] is True
 
             day_query = urlencode({"date": today.isoformat(), "q": "release"})
             with urlopen(f"{base}/daily-review?{day_query}", timeout=3) as response:
@@ -265,12 +322,7 @@ def main() -> int:
                 str(item["id"]) for item in weekly["items"]
             }
         finally:
-            server.terminate()
-            try:
-                server.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                server.kill()
-                server.wait(timeout=5)
+            _stop_server(server)
 
     print("今日回顾编辑持久化、按日/周回顾和记忆详情跳转均已通过。")
     return 0
