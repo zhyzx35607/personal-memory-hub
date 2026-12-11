@@ -4983,14 +4983,52 @@ def create_handler(
             self.wfile.write(body)
 
         def _audio(self, path: Path, content_type: str) -> None:
-            self.send_response(200)
+            size = path.stat().st_size
+            start, end = 0, size - 1
+            status = 200
+            byte_range = self.headers.get("Range")
+            if byte_range is not None:
+                match = re.fullmatch(r"bytes=(\d*)-(\d*)", byte_range.strip())
+                if match is None or size == 0:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    return
+                first, last = match.groups()
+                if first:
+                    start = int(first)
+                    end = min(int(last), size - 1) if last else size - 1
+                elif last:
+                    suffix_length = int(last)
+                    start = max(0, size - suffix_length)
+                else:
+                    start = size
+                if start >= size or end < start:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    return
+                status = 206
+
+            length = end - start + 1 if size else 0
+            self.send_response(status)
             self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(path.stat().st_size))
+            self.send_header("Content-Length", str(length))
+            self.send_header("Accept-Ranges", "bytes")
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             with path.open("rb") as audio_file:
-                while chunk := audio_file.read(64 * 1024):
+                audio_file.seek(start)
+                remaining = length
+                while remaining and (chunk := audio_file.read(min(64 * 1024, remaining))):
                     self.wfile.write(chunk)
+                    remaining -= len(chunk)
 
         def _body_json(self) -> dict[str, object]:
             length = int(self.headers.get("Content-Length", "0"))
