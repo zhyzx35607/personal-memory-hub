@@ -19,7 +19,8 @@ try:
     from playwright.sync_api import sync_playwright
 except ImportError as error:
     raise SystemExit(
-        "此冒烟流程需要可选依赖 Playwright：pip install playwright && playwright install chromium"
+        "此冒烟流程需要项目开发依赖：uv sync --locked --group dev；"
+        "请将 PLAYWRIGHT_BROWSERS_PATH 指向已有 Chromium 缓存，无需下载浏览器。"
     ) from error
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -139,10 +140,14 @@ def search_and_open_source(page, query: str, title: str, source_url: str) -> Non
 
 
 def main() -> None:
-    with tempfile.TemporaryDirectory(prefix="bookmark-browser-smoke-", dir=ROOT) as temp_dir:
+    with tempfile.TemporaryDirectory(prefix="bookmark-browser-smoke-") as temp_dir:
         database = Path(temp_dir) / "bookmarks.db"
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True)
+            launch_options = {"headless": True}
+            chromium_executable = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+            if chromium_executable:
+                launch_options["executable_path"] = chromium_executable
+            browser = playwright.chromium.launch(**launch_options)
             context = browser.new_context()
             context.route(
                 "https://**/*",
@@ -152,7 +157,38 @@ def main() -> None:
                     body="<!doctype html><title>本地拦截的原始网页</title>",
                 ),
             )
+            diagnostics: dict[str, list[str]] = {
+                "console_errors": [],
+                "page_errors": [],
+                "http_5xx": [],
+            }
+
+            def track_page(tracked_page) -> None:
+                tracked_page.on(
+                    "console",
+                    lambda message: diagnostics["console_errors"].append(message.text)
+                    if message.type == "error"
+                    else None,
+                )
+                tracked_page.on(
+                    "pageerror",
+                    lambda error: diagnostics["page_errors"].append(str(error)),
+                )
+                tracked_page.on(
+                    "response",
+                    lambda response: diagnostics["http_5xx"].append(
+                        f"{response.status} {response.url}"
+                    )
+                    if response.status >= 500
+                    else None,
+                )
+
             page = context.new_page()
+            track_page(page)
+            context.on(
+                "page",
+                lambda opened_page: track_page(opened_page) if opened_page != page else None,
+            )
 
             with start_app(database) as base:
                 page.goto(base)
@@ -190,6 +226,10 @@ def main() -> None:
                 assert page.locator("#results article.card").count() == 1
                 print("3. 再次重启后新书签仍可通过现有搜索找到。")
 
+            assert not diagnostics["console_errors"], diagnostics["console_errors"]
+            assert not diagnostics["page_errors"], diagnostics["page_errors"]
+            assert not diagnostics["http_5xx"], diagnostics["http_5xx"]
+            print("4. 浏览器无 console.error、pageerror 或 HTTP 5xx。")
             browser.close()
 
 

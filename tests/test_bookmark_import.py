@@ -87,15 +87,19 @@ def test_preview_marks_invalid_urls_and_import_skips_them(tmp_path: Path) -> Non
         {"title": "错误端口", "url": "http://example.com:bad/page"},
         {"title": "主机名含空格", "url": "https://example .com/page"},
         {"title": "含反斜杠的主机", "url": "https://example.com\\@other.example/page"},
+        {"title": "路径中含制表符", "url": "https://example.com/path\twith-tab"},
+        {"title": "路径中含换行", "url": "https://example.com/path\nwith-newline"},
     ]
 
     preview = preview_bookmarks(bookmarks)
-    assert (preview["count"], preview["valid_count"], preview["invalid_url_count"]) == (5, 1, 4)
-    assert [item["valid"] for item in preview["items"]] == [True, False, False, False, False]
+    assert (preview["count"], preview["valid_count"], preview["invalid_url_count"]) == (7, 1, 6)
+    assert [item["valid"] for item in preview["items"]] == [
+        True, False, False, False, False, False, False
+    ]
 
     store = MemoryStore(tmp_path / "valid-bookmarks.sqlite3")
     imported = import_bookmarks(store, bookmarks)
-    assert (imported["added"], imported["existing"], imported["skipped"]) == (1, 0, 4)
+    assert (imported["added"], imported["existing"], imported["skipped"]) == (1, 0, 6)
     results = store.search("可安全打开的书签", folder="工作/资料")
     assert len(results) == 1
     assert results[0]["source_url"] == "https://example.com/valid"

@@ -298,11 +298,15 @@ memory-hub import-bookmarks apply ./bookmarks.html
 
 仓库中的原创示例包含 5 个书签条目、中文目录、多层级文件夹和 3 个不同网址，可用于检查预览与重复处理。预览应显示 1 组重复网址、多出 2 条重复收藏。首次导入应显示新增 3 条、已存在 2 条；再次导入应显示新增 0 条、已存在 5 条：
 
+以下示例将数据库写入 `$TMPDIR`，不会改动默认个人数据库：
+
 ```sh
-memory-hub import-bookmarks preview examples/bookmark_import/bookmarks.html
-memory-hub import-bookmarks apply examples/bookmark_import/bookmarks.html
-memory-hub search "Python 3 官方文档" --folder "学习资料"
-memory-hub search "MDN 中文文档" --folder "学习资料/网页开发"
+: "${TMPDIR:?请先将 TMPDIR 设置为可写的临时目录}"
+bookmark_db="$TMPDIR/bookmark-demo.sqlite3"
+memory-hub --db "$bookmark_db" import-bookmarks preview examples/bookmark_import/bookmarks.html
+memory-hub --db "$bookmark_db" import-bookmarks apply examples/bookmark_import/bookmarks.html
+memory-hub --db "$bookmark_db" search "Python 3 官方文档" --folder "学习资料"
+memory-hub --db "$bookmark_db" search "MDN 中文文档" --folder "学习资料/网页开发"
 ```
 
 启动 `memory-hub serve` 后，按“导入书签 → 按标题搜索 → 按文件夹筛选 → 打开详情补写备注 → 打开原网页”检查完整流程。重复导入同一文件时，新增数量应为 0，原备注会保留。

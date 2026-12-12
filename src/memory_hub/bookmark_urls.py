@@ -5,7 +5,10 @@ from urllib.parse import urlsplit, urlunsplit
 
 def bookmark_url_key(url: str) -> str:
     """Normalize an HTTP(S) bookmark URL using the importer's deduplication rules."""
-    parsed = urlsplit(url.strip())
+    normalized_url = url.strip()
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in normalized_url):
+        raise ValueError("bookmark URL must use http or https")
+    parsed = urlsplit(normalized_url)
     scheme = parsed.scheme.casefold()
     if (
         scheme not in {"http", "https"}
