@@ -298,18 +298,22 @@ memory-hub import-bookmarks apply ./bookmarks.html
 
 仓库中的原创示例包含 5 个书签条目、中文目录、多层级文件夹和 3 个不同网址，可用于检查预览与重复处理。预览应显示 1 组重复网址、多出 2 条重复收藏。首次导入应显示新增 3 条、已存在 2 条；再次导入应显示新增 0 条、已存在 5 条：
 
+以下示例将数据库写入 `$TMPDIR`，不会改动默认个人数据库：
+
 ```sh
-memory-hub import-bookmarks preview examples/bookmark_import/bookmarks.html
-memory-hub import-bookmarks apply examples/bookmark_import/bookmarks.html
-memory-hub search "Python 3 官方文档" --folder "学习资料"
-memory-hub search "MDN 中文文档" --folder "学习资料/网页开发"
+: "${TMPDIR:?请先将 TMPDIR 设置为可写的临时目录}"
+bookmark_db="$TMPDIR/bookmark-demo.sqlite3"
+memory-hub --db "$bookmark_db" import-bookmarks preview examples/bookmark_import/bookmarks.html
+memory-hub --db "$bookmark_db" import-bookmarks apply examples/bookmark_import/bookmarks.html
+memory-hub --db "$bookmark_db" search "Python 3 官方文档" --folder "学习资料"
+memory-hub --db "$bookmark_db" search "MDN 中文文档" --folder "学习资料/网页开发"
 ```
 
 启动 `memory-hub serve` 后，按“导入书签 → 按标题搜索 → 按文件夹筛选 → 打开详情补写备注 → 打开原网页”检查完整流程。重复导入同一文件时，新增数量应为 0，原备注会保留。
 
 安装项目依赖后，运行 `uv run python scripts/smoke-bookmark-import.py` 可用临时数据库执行 CLI 和真实服务的 HTTP 接口检查。CLI 部分预览 5 条书签（3 个不同网址、1 组重复网址、多出 2 条重复收藏），首次导入新增 3 条、已有 2 条，再次导入新增 0 条、已有 5 条。HTTP 部分只选择“学习资料/网页开发”文件夹中的两条书签，新增 2 条；随后选择全部条目并跳过已有链接，新增 1 条、跳过 4 条。脚本还检查搜索、详情备注、原网址链接和服务重启后的数据持久化；它通过 HTTP 接口调用服务，不自动操作浏览器。
 
-要验证真实 Chromium 页面交互，可运行 [`examples/bookmark_import/README.md`](examples/bookmark_import/README.md) 中的可选浏览器冒烟流程：首次只导入网页开发目录中的 MDN 书签（新增 1 条），重启服务后再选择 MDN 与 Python 书签，跳过已有的 MDN 并新增 Python（新增 1 条、已有 1 条、跳过 1 条），最后再次重启并检查 Python 搜索结果及原网址打开流程。
+要验证真实 Chromium 页面交互，可运行 [`examples/bookmark_import/README.md`](examples/bookmark_import/README.md) 中的可选浏览器冒烟流程：从首页上传示例 HTML，预览并切换文件夹、条目选择后导入 5 条书签（新增 3 条、合并 2 条重复网址），核对中文标题、原始链接和多层文件夹路径；重启后再次导入时识别并跳过全部 5 条已有书签，确认没有生成重复记忆，最后再次重启检查搜索和原网址打开流程。
 
 ## 今日回顾、按日回顾与周回顾
 

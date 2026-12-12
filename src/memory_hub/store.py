@@ -558,40 +558,50 @@ class MemoryStore:
         return found
 
     @staticmethod
-    def _bookmark_url_key(url: str) -> str:
-        return bookmark_url_key(url)
+    def _bookmark_ids_by_url(connection: sqlite3.Connection) -> dict[str, int]:
+        known: dict[str, int] = {}
+        for row in connection.execute(
+            "SELECT id, source_url FROM notes WHERE record_type = 'bookmark'"
+        ):
+            try:
+                known[bookmark_url_key(str(row["source_url"]))] = int(row["id"])
+            except ValueError:
+                continue
+        return known
+
+    def bookmark_ids_by_url(self) -> dict[str, int]:
+        with self._connection() as connection:
+            return self._bookmark_ids_by_url(connection)
 
     def import_bookmarks(
         self,
         records: Iterable[dict[str, object]],
         tags: Iterable[str] | str | None = None,
+        *,
+        skip_existing: bool = False,
     ) -> dict[str, object]:
         """Import bookmark entries once per URL, preserving existing records and notes."""
         entries = list(records)
         bookmark_tags = _clean_tags(tags)
         added = 0
         existing = 0
+        skipped_existing = 0
+        ids: list[int] = []
         results: list[dict[str, object]] = []
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            rows = connection.execute(
-                "SELECT id, source_url FROM notes WHERE record_type = 'bookmark'"
-            ).fetchall()
-            known: dict[str, int] = {}
-            for row in rows:
-                if not row["source_url"]:
-                    continue
-                try:
-                    key = self._bookmark_url_key(str(row["source_url"]))
-                except ValueError:
-                    continue
-                known[key] = int(row["id"])
+            known = self._bookmark_ids_by_url(connection)
+            preexisting = set(known) if skip_existing else set()
             now = _timestamp()
             for entry in entries:
                 if not isinstance(entry, dict):
                     raise ValueError("bookmark entries must be objects")
                 url = str(entry.get("url") or "").strip()
-                key = self._bookmark_url_key(url)
+                key = bookmark_url_key(url)
+                if key in preexisting:
+                    ids.append(known[key])
+                    skipped_existing += 1
+                    continue
                 title = str(entry.get("title") or url).strip() or url
                 raw_folder_path = entry.get("folder_path")
                 if raw_folder_path is None:
@@ -606,6 +616,7 @@ class MemoryStore:
                 )
                 if key in known:
                     note_id = known[key]
+                    ids.append(note_id)
                     row = connection.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone()
                     folders, titles = self._bookmark_metadata(row, connection)
                     if folder_path and folder_path not in folders:
@@ -671,6 +682,7 @@ class MemoryStore:
                 )
                 note_id = int(cursor.lastrowid)
                 known[key] = note_id
+                ids.append(note_id)
                 if folder_path:
                     connection.execute(
                         "INSERT INTO bookmark_folders(note_id, folder_path) VALUES (?, ?)",
@@ -683,7 +695,13 @@ class MemoryStore:
                     "id": note_id, "title": title, "url": url,
                     "folder_path": folder_path, "status": "added",
                 })
-        return {"added": added, "existing": existing, "items": results}
+        return {
+            "added": added,
+            "existing": existing + skipped_existing,
+            "skipped_existing": skipped_existing,
+            "ids": list(dict.fromkeys(ids)),
+            "items": results,
+        }
 
     def search(
         self,

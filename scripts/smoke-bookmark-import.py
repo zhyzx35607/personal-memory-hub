@@ -117,7 +117,7 @@ def search(base: str, query: str = "", folder: str = "") -> list[dict[str, objec
 
 def main() -> None:
     html_text = BOOKMARKS.read_text(encoding="utf-8")
-    with tempfile.TemporaryDirectory(prefix="memory-hub-bookmarks-", dir=ROOT) as directory:
+    with tempfile.TemporaryDirectory(prefix="memory-hub-bookmarks-") as directory:
         cli_database = Path(directory) / "cli.db"
         preview = run_cli(cli_database, "import-bookmarks", "preview", str(BOOKMARKS))
         legacy_preview = run_cli(cli_database, "bookmark-import", str(BOOKMARKS), "--preview")
