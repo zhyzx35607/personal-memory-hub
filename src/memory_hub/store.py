@@ -839,6 +839,13 @@ class MemoryStore:
         if match:
             like_terms = [f"%{term.casefold()}%" for term in _search_terms(query)]
             if any("\u3400" <= character <= "\u9fff" for character in query):
+                note_text_match = " AND ".join(
+                    "(lower(coalesce(notes.title, '')) LIKE ? OR lower(notes.content) LIKE ?)"
+                    for _ in like_terms
+                )
+                related_clauses.append(f"({note_text_match})")
+                for like_term in like_terms:
+                    related_parameters.extend((like_term, like_term))
                 bookmark_title_match = " AND ".join(
                     "(lower(notes.title) LIKE ? OR lower(notes.content) LIKE ? "
                     "OR lower(notes.folder_path) LIKE ? OR lower(coalesce(notes.source_url, '')) LIKE ?)"
