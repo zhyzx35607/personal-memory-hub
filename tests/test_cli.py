@@ -75,6 +75,26 @@ def test_cli_add_search_edit_delete_persist_between_processes(tmp_path: Path) ->
     assert json.loads(run_cli(database, "search", "deploy", "--json").stdout) == []
 
 
+def test_cli_add_saves_an_explicit_record_time_for_historical_memories(tmp_path: Path) -> None:
+    database = tmp_path / "historical-memories.sqlite3"
+
+    added = run_cli(
+        database,
+        "add",
+        "那年今天的旅行记录",
+        "--tag",
+        "旅行",
+        "--created-at",
+        "2018-06-12T09:30:00+08:00",
+        "--json",
+    )
+
+    assert added.returncode == 0, added.stderr
+    record = json.loads(added.stdout)
+    assert record["created_at"] == "2018-06-12T09:30:00+08:00"
+    assert record["tags"] == ["旅行"]
+
+
 def test_cli_exports_selected_memories_to_markdown(tmp_path: Path) -> None:
     database = tmp_path / "markdown-bundle.sqlite3"
     destination = tmp_path / "archive" / "selected.md"

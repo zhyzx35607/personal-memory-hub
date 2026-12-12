@@ -26,6 +26,7 @@ from memory_hub.daily_review import (
 from memory_hub.inbox import InboxStore
 from memory_hub.markdown_bundle import render_bundle
 from memory_hub.memory_map.store import MemoryMapStore
+from memory_hub.on_this_day import on_this_day_review
 from memory_hub.people import PeopleStore
 from memory_hub.project_packs import ProjectPackStore
 from memory_hub.reading_queue import ReadingQueueStore
@@ -338,7 +339,7 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 </aside>
 <div class="app-main">
 <h1>个人记忆库</h1>
-<p><a href="/review" id="review-link">今日复习</a> · <a href="/today-review">今日回顾</a> · <a href="/daily-review">按日回顾</a> · <a href="/weekly-review">每周回顾</a> · <a href="/reading-queue">待读清单</a> · <a href="/duplicates">相似记忆审阅</a> · <a href="/timeline">时间线</a> · <a href="/weekly-digest">知识周报</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a> · <a href="/voice-capture">语音备忘</a> · <a href="/project-packs">项目资料包</a> · <a href="#bookmark-import">导入书签</a></p>
+<p><a href="/review" id="review-link">今日复习</a> · <a href="/today-review">今日回顾</a> · <a href="/on-this-day">往年今日</a> · <a href="/daily-review">按日回顾</a> · <a href="/weekly-review">每周回顾</a> · <a href="/reading-queue">待读清单</a> · <a href="/duplicates">相似记忆审阅</a> · <a href="/timeline">时间线</a> · <a href="/weekly-digest">知识周报</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a> · <a href="/voice-capture">语音备忘</a> · <a href="/project-packs">项目资料包</a> · <a href="#bookmark-import">导入书签</a></p>
 <p class="muted">搜索笔记与收件箱记录，并查看时间线和来源上下文。</p>
 <section class="pack-controls" aria-labelledby="quick-inbox-title">
   <h2 id="quick-inbox-title">快速收集 <span id="inbox-open-count" class="muted"></span></h2>
@@ -1349,12 +1350,14 @@ if (profileMatch) {
     .catch(error => { status.textContent = error.message; });
 } else if (recordMatch) {
   const requestedReturn = new URLSearchParams(location.search).get('return_to');
-  let timelineReturn = '';
+  let returnPath = '';
+  let returnLabel = '';
   if (requestedReturn) {
     try {
       const destination = new URL(requestedReturn, location.origin);
-      if (destination.origin === location.origin && destination.pathname === '/timeline') {
-        timelineReturn = destination.pathname + destination.search + destination.hash;
+      if (destination.origin === location.origin && ['/timeline', '/on-this-day'].includes(destination.pathname)) {
+        returnPath = destination.pathname + destination.search + destination.hash;
+        returnLabel = destination.pathname === '/timeline' ? '返回时间线' : '返回往年今日';
       }
     } catch { /* Ignore malformed return destinations. */ }
   }
@@ -1491,11 +1494,11 @@ if (profileMatch) {
       mapLink.textContent = '打开记忆关系图';
       mapActions.append(mapLink);
       article.insertBefore(mapActions, article.children[1] || null);
-      if (timelineReturn) {
+      if (returnPath) {
         const returnActions = document.createElement('p');
         const returnLink = document.createElement('a');
-        returnLink.href = timelineReturn;
-        returnLink.textContent = '返回时间线';
+        returnLink.href = returnPath;
+        returnLink.textContent = returnLabel;
         returnActions.append(returnLink);
         article.insertBefore(returnActions, article.firstChild);
       }
@@ -3554,6 +3557,180 @@ loadWeeklyReview();
 </html>'''
 
 
+_ON_THIS_DAY_PAGE = r'''<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>往年今日 · 个人记忆库</title>
+<style>
+body { font: 16px system-ui, sans-serif; color: #20252d; background: #f4f6f8; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
+section, article { background: white; border: 1px solid #dce1e6; border-radius: 9px; padding: 1rem; margin: 1rem 0; }
+.filters { display: flex; align-items: end; gap: .8rem; flex-wrap: wrap; }
+.filters label { display: grid; gap: .25rem; }
+input, select, button { font: inherit; padding: .55rem .7rem; border: 1px solid #b9c2cc; border-radius: 5px; }
+button { background: #145fc0; color: white; cursor: pointer; }
+.tag-filter { min-width: 220px; }
+.muted { color: #65717e; font-size: .9rem; }
+.year-group { border-left: 3px solid #dce1e6; padding-left: 1rem; margin: 1.4rem 0; }
+.memory-meta, .memory-tags { display: flex; gap: .45rem; align-items: center; flex-wrap: wrap; margin: .5rem 0; }
+.memory-tags button { padding: .2rem .55rem; background: #edf2f7; color: #334155; border: 0; border-radius: 1rem; font-size: .84rem; }
+.memory-tags button.selected { background: #145fc0; color: white; }
+.memory-text { white-space: pre-wrap; margin: .6rem 0; }
+audio { display: block; width: 100%; margin: .6rem 0; }
+a { color: #145fc0; }
+</style>
+<body>
+<p><a href="/">返回个人记忆库</a></p>
+<h1>往年今日</h1>
+<p class="muted">按记忆的记录日期重新发现过去的想法、照片说明和语音备忘。选择同一天，或查看前后相邻七天。</p>
+<section>
+  <form id="on-this-day-form" class="filters">
+    <label>回顾日期<input id="review-date" name="date" type="date" required></label>
+    <label>回顾范围<select id="review-mode" name="mode"><option value="day">往年同月同日</option><option value="week">相邻七天</option></select></label>
+    <label class="tag-filter">标签（多个标签用逗号分隔）<input id="review-tags" name="tag" placeholder="例如：旅行, 灵感"></label>
+    <button type="submit">查看回忆</button>
+  </form>
+</section>
+<p id="on-this-day-status" class="muted" aria-live="polite"></p>
+<main id="on-this-day-results"></main>
+<script>
+const form = document.querySelector('#on-this-day-form');
+const dateField = document.querySelector('#review-date');
+const modeField = document.querySelector('#review-mode');
+const tagsField = document.querySelector('#review-tags');
+const status = document.querySelector('#on-this-day-status');
+const results = document.querySelector('#on-this-day-results');
+const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+
+function localDate() {
+  const now = new Date();
+  return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
+}
+
+function selectedTags() {
+  return [...new Set(tagsField.value.split(/[，,]/).map(tag => tag.trim()).filter(Boolean))];
+}
+
+function parameters() {
+  const values = new URLSearchParams({ date: dateField.value, mode: modeField.value });
+  if (timezone) values.set('timezone', timezone);
+  for (const tag of selectedTags()) values.append('tag', tag);
+  return values;
+}
+
+function updateUrl(values) {
+  history.replaceState(null, '', '/on-this-day?' + values.toString());
+}
+
+function toggleTag(tag) {
+  const tags = selectedTags();
+  const existing = tags.findIndex(value => value.toLocaleLowerCase() === tag.toLocaleLowerCase());
+  if (existing >= 0) tags.splice(existing, 1);
+  else tags.push(tag);
+  tagsField.value = tags.join(', ');
+  loadReview();
+}
+
+function renderReview(review, values) {
+  results.replaceChildren();
+  if (!review.count) {
+    const empty = document.createElement('section');
+    const heading = document.createElement('h2');
+    heading.textContent = '这段时间还没有找到往年记忆';
+    const message = document.createElement('p');
+    message.className = 'muted';
+    message.textContent = '尝试切换到相邻七天，或清除部分标签筛选。';
+    empty.append(heading, message);
+    results.append(empty);
+    return;
+  }
+
+  for (const group of review.groups || []) {
+    const section = document.createElement('section');
+    section.className = 'year-group';
+    const heading = document.createElement('h2');
+    heading.textContent = `${group.year} 年`;
+    section.append(heading);
+    for (const item of group.items || []) {
+      const article = document.createElement('article');
+      const title = document.createElement('h3');
+      title.textContent = item.title || `记忆 #${item.id}`;
+      const metadata = document.createElement('div');
+      metadata.className = 'memory-meta muted';
+      metadata.textContent = `记录日期：${item.effective_date || ''} · 保存时间：${item.created_at || ''}`;
+      const content = document.createElement('p');
+      content.className = 'memory-text';
+      content.textContent = item.snippet || item.content || '';
+      const tags = document.createElement('div');
+      tags.className = 'memory-tags';
+      for (const tag of item.tags || []) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = `#${tag}`;
+        button.classList.toggle('selected', selectedTags().some(value => value.toLocaleLowerCase() === tag.toLocaleLowerCase()));
+        button.title = '点击添加或移除此标签筛选';
+        button.addEventListener('click', () => toggleTag(tag));
+        tags.append(button);
+      }
+      const detail = document.createElement('a');
+      const returnPath = '/on-this-day?' + values.toString();
+      detail.href = `/records/${encodeURIComponent(item.id)}?return_to=${encodeURIComponent(returnPath)}`;
+      detail.textContent = '打开原始记忆';
+      article.append(title, metadata, content, tags);
+
+      if (typeof item.source_url === 'string' && /^\/voice-audio\/[0-9a-f]{32}\.(?:aac|flac|m4a|mp3|ogg|wav|webm)$/.test(item.source_url)) {
+        const label = document.createElement('p');
+        label.className = 'muted';
+        label.textContent = '语音回放';
+        const audio = document.createElement('audio');
+        audio.controls = true;
+        audio.preload = 'metadata';
+        audio.src = item.source_url;
+        article.append(label, audio);
+      }
+      if (typeof item.source_url === 'string' && /^https?:\/\//i.test(item.source_url)) {
+        const source = document.createElement('a');
+        source.href = item.source_url;
+        source.target = '_blank';
+        source.rel = 'noopener noreferrer';
+        source.textContent = '打开原始来源';
+        article.append(source, document.createTextNode(' · '));
+      }
+      article.append(detail);
+      section.append(article);
+    }
+    results.append(section);
+  }
+}
+
+async function loadReview() {
+  if (!dateField.value) return;
+  const values = parameters();
+  updateUrl(values);
+  status.textContent = '正在查找往年记忆…';
+  results.replaceChildren();
+  try {
+    const response = await fetch('/api/on-this-day?' + values);
+    const review = await response.json();
+    if (!response.ok) throw Error(review.error || '无法加载往年记忆');
+    renderReview(review, values);
+    status.textContent = `找到 ${review.count} 条记忆 · ${review.mode === 'week' ? '相邻七天' : '同月同日'}`;
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
+const initial = new URLSearchParams(location.search);
+dateField.value = initial.get('date') || localDate();
+modeField.value = initial.get('mode') === 'week' ? 'week' : 'day';
+tagsField.value = [...new Set(initial.getAll('tag').flatMap(tag => tag.split(/[，,]/).map(value => value.trim()).filter(Boolean)))].join(', ');
+form.addEventListener('submit', event => { event.preventDefault(); loadReview(); });
+loadReview();
+</script>
+</body>
+</html>'''
+
+
 _TIMELINE_PAGE = r'''<!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
@@ -5108,6 +5285,9 @@ def create_handler(
             if parsed.path == "/weekly-review":
                 self._send(200, _WEEKLY_REVIEW_PAGE, "text/html; charset=utf-8")
                 return
+            if parsed.path == "/on-this-day":
+                self._send(200, _ON_THIS_DAY_PAGE, "text/html; charset=utf-8")
+                return
             if parsed.path == "/capture":
                 self._send(200, _CAPTURE_PAGE, "text/html; charset=utf-8")
                 return
@@ -5431,6 +5611,20 @@ def create_handler(
                 selected_week = values.get("week_start", [date.today().isoformat()])[0]
                 try:
                     self._json(200, weekly_review(store, selected_week))
+                except (ValueError, TypeError, sqlite3.Error) as error:
+                    self._json(400, {"error": str(error)})
+                return
+            if parsed.path == "/api/on-this-day":
+                values = parse_qs(parsed.query)
+                try:
+                    review = on_this_day_review(
+                        store,
+                        values.get("date", [None])[0],
+                        mode=values.get("mode", ["day"])[0],
+                        tags=values.get("tag", []),
+                        timezone_name=values.get("timezone", [None])[0],
+                    )
+                    self._json(200, review)
                 except (ValueError, TypeError, sqlite3.Error) as error:
                     self._json(400, {"error": str(error)})
                 return

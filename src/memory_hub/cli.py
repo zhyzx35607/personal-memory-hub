@@ -79,6 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--project", help="关联项目")
     add.add_argument("--inbox", action="store_true", help="保存为待整理事项")
     add.add_argument("--source-url", help="来源网址")
+    add.add_argument("--created-at", help="记忆记录时间（ISO-8601；省略时使用当前时间）")
     _add_common_options(add)
 
     capture = commands.add_parser("capture", help="快速记录想法到收件箱")
@@ -2052,6 +2053,7 @@ def main(argv: list[str] | None = None) -> int:
                 project=args.project,
                 record_type="inbox" if args.inbox else "note",
                 source_url=args.source_url,
+                created_at=args.created_at,
             )
             _print_result(result, args.json_output)
         elif args.command == "search":
