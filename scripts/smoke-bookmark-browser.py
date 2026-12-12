@@ -150,7 +150,6 @@ def verify_imported_metadata(page, base: str, imported: dict[str, object]) -> di
     assert len(records_by_url) == len(records) == 3
 
     python_record = records_by_url[PYTHON_URL]
-    python_id = int(python_record["id"])
     assert python_record["title"] == "Python 3 官方文档"
     assert python_record["source_url"] == PYTHON_URL
     assert set(python_record["bookmark_titles"]) == PYTHON_TITLES
