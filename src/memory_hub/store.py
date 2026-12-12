@@ -1001,6 +1001,7 @@ class MemoryStore:
         tags: Iterable[str] | None = None,
         after: str | date | None = None,
         before: str | date | None = None,
+        basis: str = "capture",
         person: str | None = None,
         project: str | None = None,
         folder: str | None = None,
@@ -1009,20 +1010,36 @@ class MemoryStore:
         """Group search cards by date and attach immediately adjacent records."""
         if not 0 <= neighbors <= 5:
             raise ValueError("neighbors must be between 0 and 5")
+        normalized_basis = basis.strip().casefold()
+        normalized_basis = {
+            "captured": "capture",
+            "occurred": "occurrence",
+        }.get(normalized_basis, normalized_basis)
+        if normalized_basis not in {"capture", "occurrence"}:
+            raise ValueError("日期依据必须是 capture（记录日期）或 occurrence（事件日期）")
         results = self.search(
             query, tag=tag, limit=limit, tags=tags, after=after, before=before,
-            person=person, project=project, folder=folder,
+            person=person, project=project, folder=folder, date_basis=normalized_basis,
         )
         for result in results:
             result["neighbors"] = self._neighbors(int(result["id"]), neighbors, query)
         grouped: dict[str, list[dict[str, object]]] = {}
         for result in results:
-            day = str(result["created_at"])[:10]
+            occurrence_date = result.get("occurrence_date")
+            day = (
+                str(occurrence_date)[:10]
+                if normalized_basis == "occurrence" and occurrence_date
+                else str(result["created_at"])[:10]
+            )
             grouped.setdefault(day, []).append(result)
         return {
             "query": query,
+            "basis": normalized_basis,
             "count": len(results),
-            "groups": [{"date": day, "results": items} for day, items in sorted(grouped.items(), reverse=True)],
+            "groups": [
+                {"date": day, "results": items}
+                for day, items in sorted(grouped.items())
+            ],
         }
 
     def timeline(

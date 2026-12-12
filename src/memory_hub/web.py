@@ -5659,8 +5659,14 @@ def create_handler(
                         "folder": values.get("folder", [None])[0],
                     }
                     if values.get("timeline") == ["1"]:
+                        options["basis"] = values.get(
+                            "basis", values.get("date_basis", ["capture"])
+                        )[0]
                         self._json(200, store.search_timeline(query, **options))
                     else:
+                        options["date_basis"] = values.get(
+                            "basis", values.get("date_basis", ["capture"])
+                        )[0]
                         self._json(200, {"query": query, "results": store.search(query, **options)})
                 except (ValueError, TypeError) as error:
                     self._json(400, {"error": str(error)})
