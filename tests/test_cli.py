@@ -75,6 +75,26 @@ def test_cli_add_search_edit_delete_persist_between_processes(tmp_path: Path) ->
     assert json.loads(run_cli(database, "search", "deploy", "--json").stdout) == []
 
 
+def test_cli_search_finds_chinese_substring_in_memory_content(tmp_path: Path) -> None:
+    database = tmp_path / "chinese-search.sqlite3"
+    content = "周五备份演练改用对象存储，并由陈静复核恢复结果"
+
+    added = run_cli(database, "add", content, "--json")
+    assert added.returncode == 0, added.stderr
+    record = json.loads(added.stdout)
+    assert record["id"] == 1
+
+    searched = run_cli(database, "search", "对象存储", "--json")
+    assert searched.returncode == 0, searched.stderr
+    matches = json.loads(searched.stdout)
+    assert [match["id"] for match in matches] == [record["id"]]
+    assert "对象存储" in matches[0]["snippet"]
+
+    shown = run_cli(database, "show", "1")
+    assert shown.returncode == 0, shown.stderr
+    assert content in shown.stdout
+
+
 def test_cli_add_saves_an_explicit_record_time_for_historical_memories(tmp_path: Path) -> None:
     database = tmp_path / "historical-memories.sqlite3"
 
