@@ -341,6 +341,12 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 <h1>个人记忆库</h1>
 <p><a href="/review" id="review-link">今日复习</a> · <a href="/today-review">今日回顾</a> · <a href="/on-this-day">往年今日</a> · <a href="/daily-review">按日回顾</a> · <a href="/weekly-review">每周回顾</a> · <a href="/reading-queue">待读清单</a> · <a href="/duplicates">相似记忆审阅</a> · <a href="/timeline">时间线</a> · <a href="/weekly-digest">知识周报</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a> · <a href="/voice-capture">语音备忘</a> · <a href="/project-packs">项目资料包</a> · <a href="#bookmark-import">导入书签</a></p>
 <p class="muted">搜索笔记与收件箱记录，并查看时间线和来源上下文。</p>
+<section class="pack-controls" aria-labelledby="on-this-day-home-title">
+  <h2 id="on-this-day-home-title">往年今日</h2>
+  <p id="on-this-day-home-status" class="muted" aria-live="polite">正在查找今天的往年记忆…</p>
+  <div id="on-this-day-home-results"></div>
+  <p><a id="on-this-day-home-more" href="/on-this-day">查看全部往年记忆与筛选</a></p>
+</section>
 <section class="pack-controls" aria-labelledby="quick-inbox-title">
   <h2 id="quick-inbox-title">快速收集 <span id="inbox-open-count" class="muted"></span></h2>
   <form id="quick-inbox-form">
@@ -2353,6 +2359,62 @@ fetch('/api/review-cards/today').then(response => {
   const link = document.querySelector('#review-link');
   if (link) link.textContent = `今日复习（${value.due_count}）`;
 }).catch(() => {});
+
+async function loadOnThisDayHome() {
+  const status = document.querySelector('#on-this-day-home-status');
+  const results = document.querySelector('#on-this-day-home-results');
+  const more = document.querySelector('#on-this-day-home-more');
+  const now = new Date();
+  const selectedDate = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  const parameters = new URLSearchParams({ date: selectedDate, mode: 'day' });
+  if (timezone) parameters.set('timezone', timezone);
+  more.href = '/on-this-day?' + parameters.toString();
+  try {
+    const response = await fetch('/api/on-this-day?' + parameters.toString());
+    const review = await response.json();
+    if (!response.ok) throw Error(review.error || '无法加载往年记忆');
+    const items = (review.groups || []).flatMap(group => group.items || []).slice(0, 3);
+    results.replaceChildren();
+    if (!items.length) {
+      status.textContent = '今天还没有找到往年记忆。';
+      return;
+    }
+    status.textContent = `按今天的日期找到 ${review.count} 条往年记忆，先展示 ${items.length} 条。`;
+    for (const item of items) {
+      const article = document.createElement('article');
+      const heading = document.createElement('h3');
+      heading.textContent = item.title || `记忆 #${item.id}`;
+      const date = document.createElement('p');
+      date.className = 'muted';
+      date.textContent = `记录日期：${item.effective_date || ''}`;
+      const content = document.createElement('p');
+      content.textContent = item.snippet || item.content || '';
+      article.append(heading, date, content);
+      if (item.tags && item.tags.length) {
+        const tags = document.createElement('p');
+        tags.className = 'muted';
+        tags.textContent = item.tags.map(tag => `#${tag}`).join(' ');
+        article.append(tags);
+      }
+      if (typeof item.source_url === 'string' && /^\/voice-audio\/[0-9a-f]{32}\.(?:aac|flac|m4a|mp3|ogg|wav|webm)$/.test(item.source_url)) {
+        const audio = document.createElement('audio');
+        audio.controls = true;
+        audio.preload = 'none';
+        audio.src = item.source_url;
+        article.append(audio);
+      }
+      const detail = document.createElement('a');
+      detail.href = `/records/${encodeURIComponent(item.id)}?return_to=${encodeURIComponent('/on-this-day?' + parameters.toString())}`;
+      detail.textContent = '打开原始记忆';
+      article.append(detail);
+      results.append(article);
+    }
+  } catch (error) {
+    status.textContent = error.message || '暂时无法加载往年记忆。';
+  }
+}
+loadOnThisDayHome();
 </script>
 </div>
 </div>
