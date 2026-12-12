@@ -274,6 +274,32 @@ saveForm.addEventListener('submit', async event => {
 </body>
 </html>'''
 
+_SEARCH_FILTERS_JS = r'''
+function splitTags(value) {
+  return [...new Set(value.split(/[,，]/).map(tag => tag.trim()).filter(Boolean))];
+}
+
+function filterParameters(form) {
+  const parameters = new URLSearchParams();
+  for (const [key, value] of new FormData(form)) {
+    if (key === 'tag') {
+      for (const tag of splitTags(value)) parameters.append('tag', tag);
+    } else if (value) {
+      parameters.set(key, value);
+    }
+  }
+  return parameters;
+}
+
+function restoreFilters(form, parameters) {
+  for (const field of form.elements) {
+    if (!field.name || !parameters.has(field.name)) continue;
+    field.value = field.name === 'tag' ? parameters.getAll('tag').join(', ') : parameters.get(field.name);
+  }
+}
+'''
+
+
 _PAGE = r'''<!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
@@ -395,9 +421,10 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 <form id="search">
   <label>短语或关键词<input name="q" autofocus></label>
   <label>书签文件夹<input name="folder" placeholder="例如：阅读/技术"></label>
-  <label>标签<input name="tag"></label>
+  <label>标签<input name="tag" placeholder="多个标签用逗号分隔"></label>
   <label>人物<input name="person"></label>
   <label>项目<input name="project"></label>
+  <label>日期依据<select name="basis"><option value="capture">记录日期</option><option value="occurrence">事件发生日期</option></select></label>
   <label>开始日期<input name="after" type="date"></label>
   <label>结束日期<input name="before" type="date"></label>
   <button>搜索时间线</button>
@@ -438,6 +465,7 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 <div id="status" class="muted"></div>
 <main id="results"></main>
 <script>
+''' + _SEARCH_FILTERS_JS + r'''
 const form = document.querySelector('#search');
 const results = document.querySelector('#results');
 const status = document.querySelector('#status');
@@ -800,16 +828,7 @@ function card(item, terms = [], isNeighbor = false) {
 
 async function search(event) {
   event?.preventDefault();
-  const parameters = new URLSearchParams();
-  for (const [key, value] of new FormData(form)) {
-    if (key === 'tag') {
-      for (const tag of String(value).split(',')) {
-        if (tag.trim()) parameters.append('tag', tag.trim());
-      }
-    } else if (value) {
-      parameters.set(key, value);
-    }
-  }
+  const parameters = filterParameters(form);
   parameters.set('timeline', '1');
   results.replaceChildren();
   status.textContent = '正在搜索…';
@@ -867,12 +886,7 @@ async function showBookmarkResults(rawIds) {
 
 form.addEventListener('submit', search);
 const initial = new URLSearchParams(location.search);
-for (const [key, value] of initial) {
-  const field = form.elements.namedItem(key);
-  if (field) field.value = value;
-}
-if (location.pathname === '/' && initial.has('bookmark_ids')) showBookmarkResults(initial.get('bookmark_ids'));
-else if (location.pathname === '/' && initial.toString()) search();
+restoreFilters(form, initial);
 
 const collectionList = document.querySelector('#smart-collection-list');
 const collectionActions = document.querySelector('.collection-actions');
@@ -889,7 +903,7 @@ function filtersFromForm() {
   const values = new FormData(form);
   return {
     q: String(values.get('q') || '').trim(),
-    tag: String(values.get('tag') || '').split(',').map(tag => tag.trim()).filter(Boolean),
+    tag: splitTags(values.get('tag') || ''),
     person: String(values.get('person') || '').trim(),
     project: String(values.get('project') || '').trim(),
     folder: String(values.get('folder') || '').trim(),
@@ -1030,7 +1044,6 @@ document.querySelector('#delete-collection').addEventListener('click', async () 
 
 form.addEventListener('input', refreshCollectionDraft);
 void loadCollectionList();
-void openCollectionFromPath();
 
 const bookmarkFile = document.querySelector('#bookmark-file');
 const bookmarkPreviewButton = document.querySelector('#bookmark-preview-button');
@@ -2149,8 +2162,14 @@ if (profileMatch) {
       results.append(back);
     })
     .catch(() => { status.textContent = '无法加载记录'; });
+} else if (location.pathname.startsWith('/collections/')) {
+  void openCollectionFromPath();
+} else if (initial.has('bookmark_ids')) {
+  showBookmarkResults(initial.get('bookmark_ids'));
 } else {
-  search();
+  search().then(() => {
+    if (location.hash === '#results') status.scrollIntoView();
+  });
 }
 
 const packSearch = document.querySelector('#pack-search');
@@ -3755,11 +3774,11 @@ pre { white-space: pre-wrap; font: inherit; margin-bottom: 0; }
 <body>
 <h1>记忆时间线</h1>
 <p><a href="/">搜索</a> · <a href="/people">联系人</a> · <a href="/inbox">收件箱</a></p>
-<p class="muted">按记录日期或事件发生日期浏览记忆。没有发生日期的记忆会显示在记录日期时间线中。</p>
+<p class="muted">没有事件发生日期的记忆按记录日期排列。点击年月标题或标签可查看对应的搜索结果。</p>
 <form id="timeline-filters">
   <label>关键词<input name="q" placeholder="搜索记忆"></label>
   <label>人物<input name="person" placeholder="输入人物姓名"></label>
-  <label>标签<input name="tag" placeholder="旅行"></label>
+  <label>标签<input name="tag" placeholder="多个标签用逗号分隔"></label>
   <label>日期依据<select name="basis"><option value="occurrence">事件发生日期</option><option value="capture">记录日期</option></select></label>
   <label>开始日期<input name="after" type="date"></label>
   <label>结束日期<input name="before" type="date"></label>
@@ -3774,6 +3793,7 @@ pre { white-space: pre-wrap; font: inherit; margin-bottom: 0; }
 <div id="timeline-status" class="muted" aria-live="polite"></div>
 <main id="timeline-results"></main>
 <script>
+''' + _SEARCH_FILTERS_JS + r'''
 const form = document.querySelector('#timeline-filters');
 const status = document.querySelector('#timeline-status');
 const results = document.querySelector('#timeline-results');
@@ -3781,20 +3801,40 @@ const monthField = document.querySelector('#timeline-month');
 const dayField = document.querySelector('#timeline-day');
 let latestTimelineRequest = 0;
 
-function timelineParameters() {
-  const parameters = new URLSearchParams(new FormData(form));
-  for (const [key, value] of [...parameters]) if (!value) parameters.delete(key);
+function updateTimelineUrl(filters) {
+  const parameters = new URLSearchParams(filters);
+  const after = filters.get('after') || '';
+  const before = filters.get('before') || '';
+  const month = after.slice(0, 7);
+  const fullMonth = after.endsWith('-01') && before === monthRange(month)[1];
+  dayField.value = after === before ? after : '';
+  monthField.value = dayField.value || fullMonth ? month : '';
   if (monthField.value) parameters.set('month', monthField.value);
   if (dayField.value) parameters.set('day', dayField.value);
-  return parameters;
+  history.replaceState(null, '', '/timeline?' + parameters);
 }
 
-function updateTimelineUrl(parameters = timelineParameters()) {
-  const query = parameters.toString();
-  history.replaceState(null, '', '/timeline' + (query ? '?' + query : ''));
+function monthRange(month) {
+  const last = new Date(`${month}-01T00:00:00Z`);
+  last.setUTCMonth(last.getUTCMonth() + 1, 0);
+  return [`${month}-01`, `${month}-${last.getUTCDate()}`];
 }
 
-function appendEntry(group, item, groupDate) {
+function searchLink(filters, label, { month, tag }) {
+  const parameters = new URLSearchParams(filters);
+  if (month) {
+    const [start, end] = monthRange(month);
+    if (!parameters.has('after') || parameters.get('after') < start) parameters.set('after', start);
+    if (!parameters.has('before') || parameters.get('before') > end) parameters.set('before', end);
+  }
+  if (tag && !parameters.getAll('tag').includes(tag)) parameters.append('tag', tag);
+  const link = document.createElement('a');
+  link.href = '/?' + parameters + '#results';
+  link.textContent = label;
+  return link;
+}
+
+function appendEntry(group, item, groupDate, filters) {
   const article = document.createElement('article');
   const heading = document.createElement('h3');
   heading.textContent = item.title || `记忆 #${item.id}`;
@@ -3811,9 +3851,8 @@ function appendEntry(group, item, groupDate) {
   const metadata = document.createElement('div');
   metadata.className = 'meta';
   for (const tag of item.tags || []) {
-    const pill = document.createElement('span');
+    const pill = searchLink(filters, `#${tag}`, { tag });
     pill.className = 'pill';
-    pill.textContent = `#${tag}`;
     metadata.append(pill);
   }
   for (const person of item.people || []) {
@@ -3841,8 +3880,8 @@ async function loadTimeline({ restoreScroll = false } = {}) {
   const restoredPosition = restoreScroll
     ? Number(new URLSearchParams(location.search).get('scroll')) || 0
     : 0;
-  const parameters = timelineParameters();
-  updateTimelineUrl();
+  const parameters = filterParameters(form);
+  updateTimelineUrl(parameters);
   results.replaceChildren();
   status.textContent = '正在加载时间线…';
   try {
@@ -3867,7 +3906,7 @@ async function loadTimeline({ restoreScroll = false } = {}) {
         monthSection = document.createElement('section');
         monthSection.className = 'month';
         const monthHeading = document.createElement('h2');
-        monthHeading.textContent = month;
+        monthHeading.append(searchLink(parameters, month, { month: group.date.slice(0, 7) }));
         monthSection.append(monthHeading);
         results.append(monthSection);
       }
@@ -3876,7 +3915,7 @@ async function loadTimeline({ restoreScroll = false } = {}) {
         weekday: 'long', month: 'long', day: 'numeric', year: 'numeric',
       });
       monthSection.append(dayHeading);
-      for (const item of group.results) appendEntry(monthSection, item, group.date);
+      for (const item of group.results) appendEntry(monthSection, item, group.date, parameters);
     }
     if (restoreScroll) window.scrollTo(0, restoredPosition);
   } catch (error) {
@@ -3890,11 +3929,8 @@ form.addEventListener('submit', event => {
 });
 
 document.querySelector('#jump-month').addEventListener('click', () => {
-  const [year, month] = monthField.value.split('-').map(Number);
-  if (!year || !month) return;
-  form.elements.after.value = `${monthField.value}-01`;
-  form.elements.before.value = `${monthField.value}-${String(new Date(year, month, 0).getDate()).padStart(2, '0')}`;
-  dayField.value = '';
+  if (!monthField.value) return;
+  [form.elements.after.value, form.elements.before.value] = monthRange(monthField.value);
   loadTimeline();
 });
 
@@ -3902,15 +3938,11 @@ document.querySelector('#jump-day').addEventListener('click', () => {
   if (!dayField.value) return;
   form.elements.after.value = dayField.value;
   form.elements.before.value = dayField.value;
-  monthField.value = dayField.value.slice(0, 7);
   loadTimeline();
 });
 
 const initialParameters = new URLSearchParams(location.search);
-for (const [key, value] of initialParameters) {
-  const field = form.elements.namedItem(key);
-  if (field) field.value = value;
-}
+restoreFilters(form, initialParameters);
 monthField.value = initialParameters.get('month') || '';
 dayField.value = initialParameters.get('day') || '';
 if (!initialParameters.has('after') && !initialParameters.has('before')) {
@@ -3918,9 +3950,7 @@ if (!initialParameters.has('after') && !initialParameters.has('before')) {
     form.elements.after.value = dayField.value;
     form.elements.before.value = dayField.value;
   } else if (/^\d{4}-\d{2}$/.test(monthField.value)) {
-    const [year, month] = monthField.value.split('-').map(Number);
-    form.elements.after.value = `${monthField.value}-01`;
-    form.elements.before.value = `${monthField.value}-${String(new Date(year, month, 0).getDate()).padStart(2, '0')}`;
+    [form.elements.after.value, form.elements.before.value] = monthRange(monthField.value);
   }
 }
 loadTimeline({ restoreScroll: initialParameters.has('scroll') });
@@ -5631,6 +5661,7 @@ def create_handler(
             if parsed.path in {"/api/search", "/api/timeline"}:
                 values = parse_qs(parsed.query)
                 query = values.get("q", values.get("query", values.get("text", [""])))[0]
+                basis = values.get("basis", values.get("date_basis", ["capture"]))[0]
                 try:
                     if parsed.path == "/api/timeline":
                         timeline = store.timeline(
@@ -5639,7 +5670,7 @@ def create_handler(
                             person=values.get("person", [None])[0],
                             after=values.get("after", values.get("from", [None]))[0],
                             before=values.get("before", values.get("to", [None]))[0],
-                            basis=values.get("basis", values.get("date_basis", ["capture"]))[0],
+                            basis=basis,
                         )
                         for group in timeline["groups"]:
                             for record in group["results"]:
@@ -5659,15 +5690,10 @@ def create_handler(
                         "folder": values.get("folder", [None])[0],
                     }
                     if values.get("timeline") == ["1"]:
-                        options["basis"] = values.get(
-                            "basis", values.get("date_basis", ["capture"])
-                        )[0]
-                        self._json(200, store.search_timeline(query, **options))
+                        self._json(200, store.search_timeline(query, basis=basis, **options))
                     else:
-                        options["date_basis"] = values.get(
-                            "basis", values.get("date_basis", ["capture"])
-                        )[0]
-                        self._json(200, {"query": query, "results": store.search(query, **options)})
+                        results = store.search(query, date_basis=basis, **options)
+                        self._json(200, {"query": query, "results": results})
                 except (ValueError, TypeError) as error:
                     self._json(400, {"error": str(error)})
                 return

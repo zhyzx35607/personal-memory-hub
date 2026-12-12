@@ -28,6 +28,20 @@ def _timestamp() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _date_basis(value: str) -> str:
+    basis = value.strip().casefold()
+    basis = {"captured": "capture", "occurred": "occurrence"}.get(basis, basis)
+    if basis not in {"capture", "occurrence"}:
+        raise ValueError("日期依据必须是 capture（记录日期）或 occurrence（事件日期）")
+    return basis
+
+
+def _timeline_date(record: dict[str, object], basis: str) -> tuple[str, str]:
+    if basis == "occurrence" and record.get("occurrence_date"):
+        return str(record["occurrence_date"]), "occurrence"
+    return str(record["created_at"])[:10], "capture"
+
+
 def _clean_tags(tags: Iterable[str] | str | None) -> list[str]:
     if tags is None:
         return []
@@ -702,9 +716,7 @@ class MemoryStore:
         """Find memory records with relevance ranking and optional metadata filters."""
         if not 1 <= limit <= 500:
             raise ValueError("每页数量必须在 1 到 500 之间")
-        normalized_date_basis = date_basis.strip().casefold()
-        if normalized_date_basis not in {"capture", "occurrence"}:
-            raise ValueError("日期依据必须是 capture（记录日期）或 occurrence（事件日期）")
+        normalized_date_basis = _date_basis(date_basis)
         selected_tags = _clean_tags(tags)
         if tag is not None:
             selected_tags.extend(name for name in _clean_tags(tag) if name not in selected_tags)
@@ -821,15 +833,13 @@ class MemoryStore:
         if match:
             like_terms = [f"%{term.casefold()}%" for term in _search_terms(query)]
             if any("\u3400" <= character <= "\u9fff" for character in query):
-                bookmark_title_match = " AND ".join(
+                text_match = " AND ".join(
                     "(lower(notes.title) LIKE ? OR lower(notes.content) LIKE ? "
-                    "OR lower(notes.folder_path) LIKE ? OR lower(coalesce(notes.source_url, '')) LIKE ?)"
+                    "OR (notes.record_type = 'bookmark' AND (lower(notes.folder_path) LIKE ? "
+                    "OR lower(coalesce(notes.source_url, '')) LIKE ?)))"
                     for _ in like_terms
                 )
-                related_clauses.append(
-                    "(notes.record_type = 'bookmark' AND "
-                    f"{bookmark_title_match})"
-                )
+                related_clauses.append(f"({text_match})")
                 for like_term in like_terms:
                     related_parameters.extend((like_term, like_term, like_term, like_term))
             if {"people", "person_memories"} <= tables:
@@ -1010,27 +1020,15 @@ class MemoryStore:
         """Group search cards by date and attach immediately adjacent records."""
         if not 0 <= neighbors <= 5:
             raise ValueError("neighbors must be between 0 and 5")
-        normalized_basis = basis.strip().casefold()
-        normalized_basis = {
-            "captured": "capture",
-            "occurred": "occurrence",
-        }.get(normalized_basis, normalized_basis)
-        if normalized_basis not in {"capture", "occurrence"}:
-            raise ValueError("日期依据必须是 capture（记录日期）或 occurrence（事件日期）")
+        normalized_basis = _date_basis(basis)
         results = self.search(
             query, tag=tag, limit=limit, tags=tags, after=after, before=before,
             person=person, project=project, folder=folder, date_basis=normalized_basis,
         )
-        for result in results:
-            result["neighbors"] = self._neighbors(int(result["id"]), neighbors, query)
         grouped: dict[str, list[dict[str, object]]] = {}
         for result in results:
-            occurrence_date = result.get("occurrence_date")
-            day = (
-                str(occurrence_date)[:10]
-                if normalized_basis == "occurrence" and occurrence_date
-                else str(result["created_at"])[:10]
-            )
+            result["neighbors"] = self._neighbors(int(result["id"]), neighbors, query)
+            day, _ = _timeline_date(result, normalized_basis)
             grouped.setdefault(day, []).append(result)
         return {
             "query": query,
@@ -1038,7 +1036,7 @@ class MemoryStore:
             "count": len(results),
             "groups": [
                 {"date": day, "results": items}
-                for day, items in sorted(grouped.items())
+                for day, items in sorted(grouped.items(), reverse=True)
             ],
         }
 
@@ -1059,13 +1057,7 @@ class MemoryStore:
         """
         if not 1 <= limit <= 500:
             raise ValueError("每页数量必须在 1 到 500 之间")
-        normalized_basis = basis.strip().casefold()
-        normalized_basis = {
-            "captured": "capture",
-            "occurred": "occurrence",
-        }.get(normalized_basis, normalized_basis)
-        if normalized_basis not in {"capture", "occurrence"}:
-            raise ValueError("日期依据必须是 capture（记录日期）或 occurrence（事件日期）")
+        normalized_basis = _date_basis(basis)
         results = self.search(
             query,
             tags=tags,
@@ -1077,20 +1069,11 @@ class MemoryStore:
         )
         filtered: list[dict[str, object]] = []
         for result in results:
-            capture_date = str(result["created_at"])[:10]
-            occurrence_date = result.get("occurrence_date")
-            has_occurrence_date = bool(occurrence_date)
-            effective_date = (
-                str(occurrence_date) if normalized_basis == "occurrence" and has_occurrence_date
-                else capture_date
-            )
+            effective_date, source = _timeline_date(result, normalized_basis)
             filtered.append({
                 **result,
                 "effective_date": effective_date,
-                "timeline_date_source": (
-                    "occurrence" if normalized_basis == "occurrence" and has_occurrence_date
-                    else "capture"
-                ),
+                "timeline_date_source": source,
             })
         filtered.sort(key=lambda item: (str(item["effective_date"]), int(item["id"])))
         grouped: dict[str, list[dict[str, object]]] = {}

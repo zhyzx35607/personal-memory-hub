@@ -88,68 +88,33 @@ def test_browser_api_and_source_record_navigation(tmp_path: Path) -> None:
         thread.join(timeout=2)
 
 
-def test_occurrence_search_timeline_matches_api_timeline_with_multiple_tags(
-    tmp_path: Path,
-) -> None:
+def test_timeline_and_search_share_occurrence_range_and_tags(tmp_path: Path) -> None:
     store = MemoryStore(tmp_path / "occurrence-search-api.sqlite3")
-    matching = store.add(
-        "A timeline bridge memory with both tags.",
-        tags=["shared", "travel"],
-        created_at="2019-12-31T10:00:00+00:00",
-    )
-    store.set_occurrence_date(matching["id"], "2024-02-29")
-    shared_only = store.add(
-        "A timeline bridge memory with only the shared tag.",
-        tags=["shared"],
-        created_at="2019-12-30T10:00:00+00:00",
-    )
-    store.set_occurrence_date(shared_only["id"], "2024-02-28")
-    travel_only = store.add(
-        "A timeline bridge memory with only the travel tag.",
-        tags=["travel"],
-        created_at="2019-12-29T10:00:00+00:00",
-    )
-    store.set_occurrence_date(travel_only["id"], "2024-02-27")
-    outside_range = store.add(
-        "A timeline bridge memory outside the occurrence range.",
-        tags=["shared", "travel"],
-        created_at="2019-12-28T10:00:00+00:00",
-    )
-    store.set_occurrence_date(outside_range["id"], "2024-03-01")
+    both = ["shared", "travel"]
+    records = {}
+    for day, tags in [
+        ("2024-02-27", ["shared"]), ("2024-02-28", ["travel"]),
+        ("2024-02-29", both), ("2024-03-01", both),
+    ]:
+        record = store.add(f"旅行复核记录 {day}", tags=tags, created_at="2019-12-31T10:00:00Z")
+        store.set_occurrence_date(record["id"], day)
+        records[day] = record["id"]
+    store.add("旅行计划", tags=both, created_at="2024-02-29T10:00:00Z")
 
     server = HTTPServer(("127.0.0.1", 0), create_handler(store))
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     base = f"http://127.0.0.1:{server.server_port}"
-    filters = [
-        ("q", "timeline bridge"),
-        ("basis", "occurrence"),
-        ("after", "2024-02-01"),
-        ("before", "2024-02-29"),
-        ("tag", "shared"),
-        ("tag", "travel"),
-    ]
+    filters = urlencode({
+        "basis": "occurrence", "after": "2024-02-01", "before": "2024-02-29", "tag": both, "q": "复核",
+    }, doseq=True)
     try:
-        with urlopen(base + "/api/timeline?" + urlencode(filters)) as response:
-            timeline = json.load(response)
-        with urlopen(
-            base + "/api/search?" + urlencode([*filters, ("timeline", "1")])
-        ) as response:
-            searched_timeline = json.load(response)
-
-        timeline_records = [
-            record for group in timeline["groups"] for record in group["results"]
-        ]
-        searched_records = [
-            record for group in searched_timeline["groups"] for record in group["results"]
-        ]
-        assert [record["id"] for record in timeline_records] == [matching["id"]]
-        assert [record["id"] for record in searched_records] == [matching["id"]]
-        assert timeline["groups"][0]["date"] == "2024-02-29"
-        assert searched_timeline["groups"][0]["date"] == "2024-02-29"
-        assert {shared_only["id"], travel_only["id"], outside_range["id"]}.isdisjoint(
-            {record["id"] for record in searched_records}
-        )
+        for endpoint in ("/api/timeline?", "/api/search?timeline=1&"):
+            with urlopen(base + endpoint + filters) as response:
+                groups = json.load(response)["groups"]
+            assert [(group["date"], item["id"]) for group in groups for item in group["results"]] == [
+                ("2024-02-29", records["2024-02-29"])
+            ]
     finally:
         server.shutdown()
         server.server_close()
