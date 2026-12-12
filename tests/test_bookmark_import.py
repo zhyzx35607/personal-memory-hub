@@ -157,6 +157,48 @@ def test_duplicate_preview_matches_import_normalization(tmp_path: Path) -> None:
     store.close()
 
 
+def test_import_bookmarks_can_skip_preexisting_links_without_merging_metadata(
+    tmp_path: Path,
+) -> None:
+    store = MemoryStore(tmp_path / "skip-existing-bookmarks.sqlite3")
+    existing, _ = store.add_bookmark(
+        "已有标题", "https://example.com/page#saved", "旧目录"
+    )
+    entries = [
+        {
+            "title": "新标题",
+            "url": "https://example.com/page#first",
+            "folder_path": "新目录/嵌套",
+        },
+        {
+            "title": "同批重复标题",
+            "url": "https://example.com/page#second",
+            "folder_path": "其他目录",
+        },
+        {
+            "title": "新书签",
+            "url": "https://example.net/new",
+            "folder_path": "新目录",
+        },
+    ]
+
+    skipped = store.import_bookmarks(entries, skip_existing=True)
+    assert (skipped["added"], skipped["existing"], skipped["skipped_existing"]) == (1, 2, 2)
+    assert len(skipped["ids"]) == 2
+    saved_existing = store.get(existing["id"])
+    assert saved_existing is not None
+    assert saved_existing["bookmark_titles"] == ["已有标题"]
+    assert saved_existing["folder_paths"] == ["旧目录"]
+
+    merged = store.import_bookmarks(entries)
+    assert (merged["added"], merged["existing"], merged["skipped_existing"]) == (0, 3, 0)
+    updated_existing = store.get(existing["id"])
+    assert updated_existing is not None
+    assert updated_existing["bookmark_titles"] == ["已有标题", "新标题", "同批重复标题"]
+    assert updated_existing["folder_paths"] == ["旧目录", "新目录/嵌套", "其他目录"]
+    store.close()
+
+
 def test_cli_help_headings_are_simplified_chinese() -> None:
     help_text = build_parser().format_help()
     assert "用法：" in help_text
