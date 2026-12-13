@@ -120,6 +120,8 @@ def test_browser_duplicate_review_merge_search_and_keep(tmp_path: Path) -> None:
             page = response.read().decode("utf-8")
         assert "相似记忆审阅" in page
         assert "完整原文" in page
+        assert 'id="duplicate-filter-form"' in page
+        assert "#duplicate-filters" not in page
         assert 'id="duplicate-search"' in page
         assert 'id="duplicate-tag"' in page
         with urlopen(base + "/api/duplicates") as response:

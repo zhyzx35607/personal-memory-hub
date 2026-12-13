@@ -4788,19 +4788,6 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 12re
 const status = document.querySelector('#status');
 const groups = document.querySelector('#groups');
 const mergeResult = document.querySelector('#merge-result');
-const filters = document.querySelector('#duplicate-filters');
-const initialFilters = new URLSearchParams(location.search);
-filters.elements.q.value = initialFilters.get('q') || '';
-filters.elements.tag.value = initialFilters.get('tag') || '';
-
-function duplicateApiUrl() {
-  const query = new URLSearchParams();
-  for (const key of ['q', 'tag']) {
-    const value = String(filters.elements[key].value || '').trim();
-    if (value) query.set(key, value);
-  }
-  return '/api/duplicates' + (query.size ? `?${query}` : '');
-}
 
 async function request(path, options) {
   const response = await fetch(path, options);
@@ -5499,6 +5486,10 @@ def create_handler(
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/favicon.ico":
+                self.send_response(204)
+                self.end_headers()
+                return
             if parsed.path == "/api/export":
                 try:
                     if len(parsed.query) > 32_768 or re.search(

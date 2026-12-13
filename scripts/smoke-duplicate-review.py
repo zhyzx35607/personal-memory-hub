@@ -1,4 +1,4 @@
-"""Run an end-to-end smoke check for browser duplicate review and merge."""
+"""Use Chromium to review similar memories through the real web interface."""
 
 from __future__ import annotations
 
@@ -12,8 +12,12 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError as error:
+    raise SystemExit("缺少 Playwright，请先运行：uv sync --locked --group dev") from error
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -115,12 +119,6 @@ def stop_app(process: subprocess.Popen[bytes]) -> None:
             stream.close()
 
 
-def get_page(base: str, path: str) -> str:
-    with urlopen(base + path, timeout=5) as response:
-        assert response.status == 200
-        return response.read().decode("utf-8")
-
-
 def matching_groups(groups: list[dict[str, object]], ids: set[int]) -> bool:
     return any(
         {int(record["id"]) for record in group["records"]} == ids
@@ -129,6 +127,7 @@ def matching_groups(groups: list[dict[str, object]], ids: set[int]) -> bool:
 
 
 def main() -> None:
+    success_lines: list[str] = []
     with TemporaryDirectory(prefix=".smoke-duplicate-review-", dir=ROOT) as directory:
         database = Path(directory) / "memory.db"
         first = run_cli(
@@ -170,66 +169,201 @@ def main() -> None:
         first_id, second_id = int(first["id"]), int(second["id"])
         other_ids = {int(other_first["id"]), int(other_second["id"])}
         primary_ids = {first_id, second_id}
+        success_lines.append(
+            f"临时 SQLite：创建 4 条相近记忆；合并组 #{first_id}/#{second_id}，"
+            f"分别保留组 #{other_first['id']}/#{other_second['id']}。"
+        )
 
         server, base = start_app(database)
+        diagnostics: dict[str, list[str]] = {
+            "console.error": [],
+            "pageerror": [],
+            "HTTP errors": [],
+            "requestfailed": [],
+        }
         try:
-            page = get_page(base, "/duplicates")
-            assert "相似记忆审阅" in page
-            assert "原文" in page and "确认合并" in page
+            with sync_playwright() as playwright:
+                launch_options: dict[str, object] = {"headless": True}
+                executable = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
+                if executable:
+                    launch_options["executable_path"] = executable
+                browser = playwright.chromium.launch(**launch_options)
+                try:
+                    page = browser.new_page(viewport={"width": 1280, "height": 900})
+                    page.set_default_timeout(10000)
+                    page.on(
+                        "console",
+                        lambda message: diagnostics["console.error"].append(
+                            f"{message.text} ({message.location.get('url', '')})"
+                        )
+                        if message.type == "error"
+                        else None,
+                    )
+                    page.on("pageerror", lambda error: diagnostics["pageerror"].append(str(error)))
+                    page.on(
+                        "requestfailed",
+                        lambda request: diagnostics["requestfailed"].append(
+                            f"{request.url}: {request.failure}"
+                        ),
+                    )
+                    page.on(
+                        "response",
+                        lambda response: diagnostics["HTTP errors"].append(
+                            f"{response.status} {response.url}"
+                        )
+                        if response.status >= 400
+                        else None,
+                    )
 
-            groups = request_json(base, "/api/duplicates")
-            assert matching_groups(groups, primary_ids), "未找到周五备份候选组"
-            assert matching_groups(groups, other_ids), "未找到周一发布候选组"
-            primary = next(
-                group for group in groups
-                if {int(record["id"]) for record in group["records"]} == primary_ids
-            )
-            assert primary["snippet_left"] and primary["snippet_right"], "候选组缺少相似原文片段"
-            assert {record["content"] for record in primary["records"]} == {
-                first["content"], second["content"],
-            }
+                    page.goto(base + "/duplicates", wait_until="networkidle")
+                    page.get_by_role("heading", name="相似记忆审阅").wait_for()
+                    page.locator("#status").get_by_text("找到 2 组相似记忆").wait_for()
+                    groups = page.locator("#groups > .group")
+                    assert groups.count() == 2, "网页中应显示两组相似候选"
+                    primary_group = groups.filter(has_text="Friday archive backup runbook")
+                    keep_group = groups.filter(has_text="Monday launch review")
+                    assert primary_group.count() == 1, "网页中未找到周五备份候选组"
+                    assert keep_group.count() == 1, "网页中未找到周一发布候选组"
 
-            by_query = request_json(
-                base, "/api/duplicates?" + urlencode({"q": "archive backup Friday"})
-            )
-            assert matching_groups(by_query, primary_ids)
-            assert not matching_groups(by_query, other_ids), "关键词筛选没有缩小候选范围"
-            by_tag = request_json(
-                base, "/api/duplicates?" + urlencode({"tag": "field-notes"})
-            )
-            assert matching_groups(by_tag, primary_ids)
-            assert not matching_groups(by_tag, other_ids), "标签筛选没有缩小候选范围"
+                    expected_records = (
+                        (primary_group, (first, second)),
+                        (keep_group, (other_first, other_second)),
+                    )
+                    for group, records in expected_records:
+                        displayed_contents = set(group.locator("pre.content").all_text_contents())
+                        expected_contents = {str(record["content"]) for record in records}
+                        assert displayed_contents == expected_contents, (
+                            "网页未显示候选记忆的完整原文",
+                            displayed_contents,
+                        )
+                        displayed_sources = "\n".join(group.locator(".source").all_text_contents())
+                        for record in records:
+                            assert str(record["source_url"]) in displayed_sources
+                        assert group.locator(".excerpt").count() == 2
+                    success_lines.append(
+                        "Chromium 打开 /duplicates：网页显示两组候选，逐条核对四份完整原文、"
+                        "相似片段和来源网址。"
+                    )
 
-            final_content = (
-                "Every Friday, rotate the archive backup and verify a restore from the saved copy. "
-                "Use the restore checklist when validating recovery."
-            )
-            merged = request_json(
-                base,
-                "/api/duplicates/merge",
-                "POST",
-                {"keep_id": first_id, "merge_ids": [second_id], "content": final_content},
-            )
-            assert merged["record"]["id"] == first_id
-            assert merged["record"]["content"] == final_content
+                    page.locator("#duplicate-search").fill("archive backup Friday")
+                    page.get_by_role("button", name="筛选候选").click()
+                    page.locator("#status").get_by_text("找到 1 组相似记忆").wait_for()
+                    assert page.locator("#groups > .group").count() == 1
+                    assert page.locator("#groups").get_by_text(
+                        "Friday archive backup runbook"
+                    ).count() == 1
+                    page.locator("#duplicate-search").fill("")
+                    page.locator("#duplicate-tag").fill("field-notes")
+                    page.get_by_role("button", name="筛选候选").click()
+                    page.locator("#status").get_by_text("找到 1 组相似记忆").wait_for()
+                    assert page.locator("#groups > .group").count() == 1
+                    assert page.locator("#groups").get_by_text(
+                        "Friday archive backup runbook"
+                    ).count() == 1
+                    page.locator("#duplicate-tag").fill("")
+                    page.get_by_role("button", name="筛选候选").click()
+                    page.locator("#status").get_by_text("找到 2 组相似记忆").wait_for()
+                    success_lines.append(
+                        "网页筛选：使用搜索框和标签框分别筛选后均只显示目标候选，再恢复全部两组。"
+                    )
 
-            detail = request_json(base, f"/api/records/{first_id}")
-            assert {"field-notes", "backup-checklist"} <= set(detail["tags"])
-            source_text = json.dumps(detail["merged_sources"], ensure_ascii=False)
-            assert "https://example.com/backup-runbook" in source_text
-            assert "https://example.com/restore-checklist" in source_text
-            assert first["content"] in source_text and second["content"] in source_text
+                    keep_group = page.locator("#groups > .group").filter(
+                        has_text="Monday launch review"
+                    )
+                    keep_group.get_by_role("button", name="分别保留这些条目").click()
+                    page.locator("#status").get_by_text("已标记为分别保留").wait_for()
+                    assert page.locator("#groups > .group").count() == 1
+                    assert page.locator("#groups").get_by_text(
+                        "Friday archive backup runbook"
+                    ).count() == 1
 
-            search = request_json(
-                base, "/api/search?" + urlencode({"q": "archive backup Friday"})
-            )
-            assert [int(record["id"]) for record in search["results"]] == [first_id]
-            remaining = request_json(base, "/api/duplicates")
-            assert not matching_groups(remaining, primary_ids)
+                    page.goto(base, wait_until="networkidle")
+                    search_form = page.locator("#search")
+                    search_form.locator('[name="q"]').fill(
+                        "launch checklist Monday project owner"
+                    )
+                    search_form.get_by_role("button", name="搜索时间线").click()
+                    page.locator("#status").get_by_text("2 条结果").wait_for()
+                    kept_links = page.locator("#results article.card a[href^='/records/']")
+                    kept_hrefs = set(
+                        kept_links.evaluate_all(
+                            "links => links.map(link => new URL(link.href).pathname)"
+                        )
+                    )
+                    expected_kept_hrefs = {f"/records/{record_id}" for record_id in other_ids}
+                    assert kept_hrefs == expected_kept_hrefs, (kept_hrefs, expected_kept_hrefs)
+                    for record in (other_first, other_second):
+                        detail = request_json(base, f"/api/records/{record['id']}")
+                        assert detail["content"] == record["content"]
+                    success_lines.append(
+                        "Chromium 点击“分别保留这些条目”：该组退出待审列表；经首页搜索表单复搜，"
+                        "两条原文均仍可检索且未改写。"
+                    )
+
+                    final_content = (
+                        "Every Friday, rotate the archive backup and verify a restore from the saved copy. "
+                        "Use the restore checklist when validating recovery."
+                    )
+                    page.goto(base + "/duplicates", wait_until="networkidle")
+                    page.locator("#status").get_by_text("找到 1 组相似记忆").wait_for()
+                    primary_group = page.locator("#groups > .group").filter(
+                        has_text="Friday archive backup runbook"
+                    )
+                    primary_group.locator("textarea").fill(final_content)
+                    primary_group.get_by_role("button", name="确认合并").click()
+                    page.locator("#status").get_by_text("已合并").wait_for()
+                    merged_result = page.locator("#groups > .merged-result")
+                    merged_result.get_by_text("合并完成").wait_for()
+                    assert final_content in merged_result.locator("pre.content").inner_text()
+                    result_text = merged_result.inner_text()
+                    assert "已保留 2 条原始来源信息" in result_text
+                    assert "Friday archive backup runbook" in result_text
+                    assert "Archive backup Friday checklist" in result_text
+                    assert "https://example.com/backup-runbook" in result_text
+                    assert "https://example.com/restore-checklist" in result_text
+                    success_lines.append(
+                        "Chromium 点击“确认合并”：网页展示最终正文和两条原始来源，包含两份原文标题及来源网址。"
+                    )
+
+                    detail = request_json(base, f"/api/records/{first_id}")
+                    assert detail["content"] == final_content
+                    assert {"field-notes", "backup-checklist"} <= set(detail["tags"])
+                    source_text = json.dumps(detail["merged_sources"], ensure_ascii=False)
+                    assert "https://example.com/backup-runbook" in source_text
+                    assert "https://example.com/restore-checklist" in source_text
+                    assert first["content"] in source_text and second["content"] in source_text
+                    assert {int(source["id"]) for source in detail["merged_sources"]} == primary_ids
+
+                    page.goto(base, wait_until="networkidle")
+                    search_form = page.locator("#search")
+                    search_form.locator('[name="q"]').fill("archive backup Friday")
+                    search_form.get_by_role("button", name="搜索时间线").click()
+                    page.locator("#status").get_by_text("1 条结果").wait_for()
+                    search_links = page.locator("#results article.card a[href^='/records/']")
+                    search_hrefs = set(
+                        search_links.evaluate_all(
+                            "links => links.map(link => new URL(link.href).pathname)"
+                        )
+                    )
+                    assert search_hrefs == {f"/records/{first_id}"}, search_hrefs
+                    remaining = request_json(base, "/api/duplicates")
+                    assert not matching_groups(remaining, primary_ids)
+                    assert not matching_groups(remaining, other_ids)
+                    success_lines.append(
+                        f"Chromium 经首页搜索表单重新检索：仅返回合并后的 #{first_id}；"
+                        "API 独立核对两份来源原文、来源网址及标签均保留。"
+                    )
+                    assert not any(diagnostics.values()), diagnostics
+                finally:
+                    browser.close()
         finally:
             stop_app(server)
 
-    print("相似记忆候选筛选、人工确认合并、来源保留及合并后搜索烟雾验证通过。")
+    print("相似记忆审阅真实网页端到端烟雾验证：")
+    for line in success_lines:
+        print(f"- {line}")
+    print("- 浏览器诊断：console.error=0，pageerror=0，HTTP errors=0。")
+    print("- 通过：Chromium 实际操作真实 memory-hub serve 网页，无 mock；临时 SQLite 已清理。")
 
 
 if __name__ == "__main__":
