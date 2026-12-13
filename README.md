@@ -16,6 +16,7 @@
 - 按周回看新增记忆、常用标签和关联人物，选择条目编写可编辑、可继续查看的周报；每条内容都能跳回原记忆。
 - 按日期范围汇总新收藏的网页和笔记，按类型与标签筛选，并导出保留原始链接的 Markdown 周报。
 - 从搜索结果选择多条记忆，逐条补充个人备注，并下载保留标题、标签和原始链接的 Markdown 知识包。
+- 可按单条或多条编号导出 Markdown，也可按关键词、标签和日期范围筛选后导出 Markdown 或 JSON；导出文件便于分享与检查，完整备份仍应保留 SQLite 数据库。
 - 从搜索结果或标签、人物筛选结果中选择多条记忆，生成带原始记忆链接的主题摘要；可编辑摘要并保存，之后搜索、再次打开和继续修改。
 - 将保存的网页和记忆加入待读清单，按状态整理并记录阅读进度和短评。
 - 按年月日浏览时间线，按关联人物或标签缩小范围，并从记忆详情返回原来的时间线位置；也可浏览人物页、项目简报和原始记忆详情。
@@ -158,6 +159,43 @@ memory-hub --db ./memory.sqlite3 export-markdown 12 18 --out 河岸步道.md
 省略 `--note` 时仍会保留记忆已有的标题、标签、正文、已有备注和原始链接。命令行填写的备注仅写入本次导出的文件，不会修改源记忆。
 
 安装项目依赖后，运行 `python3 scripts/smoke-markdown-bundle.py` 可使用本地演示库副本，通过 CLI 搜索、选择并导出两条记忆，检查生成的 Markdown 文件内容；原始演示库不会被修改。
+
+## 导出与备份
+
+命令行可按编号或筛选条件导出 Markdown、JSON。编号可从 `memory-hub search` 的结果中查找；`--out` 指定保存路径，必要的上级目录会自动创建。省略 `--format` 时默认为 Markdown：
+
+```sh
+memory-hub export --id 12 --out ./backup/记忆-12.md
+memory-hub export --id 12 18 --format markdown --out ./backup/河岸步道.md
+```
+
+也可以组合关键词、标签和日期范围筛选；`--tag` 可重复指定多个标签，日期范围的起止日期均包含在内，并按记忆的记录日期筛选。下面的例子将匹配结果保存为 JSON：
+
+```sh
+memory-hub export "河岸步道" --tag 旅行 --after 2026-06-01 --before 2026-06-30 --format json --out ./backup/六月旅行记忆.json
+```
+
+不按编号导出时最多返回 500 条记忆；若结果达到上限，请缩小筛选范围后分批保存。JSON 文件可用 Python 重新读取、格式化并验证语法：
+
+```sh
+python -m json.tool ./backup/六月旅行记忆.json > ./backup/六月旅行记忆-格式化.json
+```
+
+导出的 JSON 是记忆记录列表，包含编号、标题、正文、标签、来源和记录时间等字段；它只包含筛选出的记忆，不保存应用中的所有关联数据，不能替代完整数据库备份。Markdown 和 JSON 导出适合查看、分享或后续处理，不提供还原数据库的功能。
+
+要保留完整数据库，请先停止正在运行的应用，再将数据库复制到其他目录。默认数据库位于 `${XDG_DATA_HOME:-~/.local/share}/memory-hub/memory.db`；若使用了 `MEMORY_HUB_DB` 或 `--db PATH`，请将下面的 `db_path` 改为实际数据库路径。语音备忘还需保留数据库旁的 `voice-audio/` 目录（如果存在）：
+
+```sh
+db_path="${MEMORY_HUB_DB:-${XDG_DATA_HOME:-$HOME/.local/share}/memory-hub/memory.db}"
+data_dir="$(dirname "$db_path")"
+mkdir -p ./backup/memory-hub
+cp "$db_path" ./backup/memory-hub/
+if [ -d "$data_dir/voice-audio" ]; then
+  cp -a "$data_dir/voice-audio" ./backup/memory-hub/
+fi
+```
+
+备份文件应保存在数据库目录之外，并定期确认副本可打开。
 
 ## 整理主题摘要
 
