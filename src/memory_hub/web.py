@@ -5486,6 +5486,10 @@ def create_handler(
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/favicon.ico":
+                self.send_response(204)
+                self.end_headers()
+                return
             if parsed.path == "/api/export":
                 try:
                     if len(parsed.query) > 32_768 or re.search(
