@@ -86,6 +86,32 @@ memory-hub timeline --tag 旅行 --after 2026-06-01 --before 2026-06-30 --basis 
 memory-hub search "" --person "林澄" --tag 沟通 --after 2026-06-01 --before 2026-06-30 --timeline
 ```
 
+### 从空库找回某月的旅行记忆
+
+在新检出的源码目录中运行以下命令。示例用 `add` 新增两条记忆，再用 `edit --occurrence-date` 补上旅行日期。数据只写入临时库，按 `Ctrl+C` 停止服务后自动清理。
+
+```sh
+uv sync --locked --group dev
+. .venv/bin/activate
+(
+  set -e
+  demo_dir=$(mktemp -d)
+  trap 'rm -rf "$demo_dir"' EXIT
+  export MEMORY_HUB_DB="$demo_dir/memory.db"
+  memory-hub add "河岸步道，东侧入口集合" --tag 旅行
+  memory-hub edit 1 --occurrence-date 2026-06-12
+  memory-hub add "湖边露营，南门集合" --tag 旅行
+  memory-hub edit 2 --occurrence-date 2026-06-20
+  memory-hub serve
+)
+```
+
+1. 打开首页 `http://127.0.0.1:8000`，点击“时间线”。将“日期依据”设为“事件发生日期”，填写标签“旅行”和关键词“河岸步道”。
+2. 在“年份和月份”选择 `2026-06`，点击“跳转到月份”。页面会列出关键词、标签和六月的起止日期，并显示“1 条记忆”。
+3. 点击“打开记忆”查看原文，再点“返回时间线”，筛选条件和滚动位置会保留。
+4. 点击“导出当前筛选为 Markdown”或“导出当前筛选为 JSON”可直接下载这条记忆。
+5. 点击关键词旁的“×”，保留月份和标签，结果变为“2 条记忆”。点击“清除全部筛选”可回到完整时间线。
+
 ## 快速收集箱
 
 运行 `memory-hub serve` 打开首页，在“快速收集”框中写下一句话或粘贴 `https://` 链接，点击“保存到收集箱”即可先保存再继续工作。首页显示未整理数量和最近收集内容；“查看全部收集”或导航中的“收集箱”会打开 `/inbox`，可在其中编辑内容、设置标签、批量给选中条目追加标签、补充正式记忆标题并转为可搜索的记忆，或丢弃不需要的条目。直接粘贴的网址会作为来源链接保留。
@@ -529,6 +555,14 @@ uv run python scripts/smoke-bookmark-import.py
 
 ```sh
 uv run python scripts/smoke-reading-queue.py
+```
+
+时间线的月份、标签和关键词组合筛选冒烟检查依赖开发组中的 Python Playwright。复用已有的 Chromium：若不在默认缓存中，可将 `PLAYWRIGHT_BROWSERS_PATH` 设为已有的 Playwright 浏览器缓存目录，或将 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 设为 Chromium 可执行文件路径。
+
+```sh
+uv sync --locked --group dev
+. .venv/bin/activate
+python scripts/smoke_month_tag_navigation.py
 ```
 
 请勿把真实导出的聊天文件提交到仓库。

@@ -3931,6 +3931,11 @@ form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)
 label { font-size: .9rem; }
 input, select { display: block; width: 100%; box-sizing: border-box; padding: .55rem; border: 1px solid #b9c2cc; border-radius: 5px; margin-top: .2rem; font: inherit; }
 button { padding: .6rem; background: #145fc0; color: white; border: 0; border-radius: 5px; cursor: pointer; align-self: end; }
+.timeline-tools { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin: .8rem 0; }
+.timeline-tools a { display: inline-block; padding: .45rem .65rem; background: #145fc0; color: white; border-radius: 5px; text-decoration: none; }
+.timeline-filters { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; margin: .5rem 0 1rem; }
+.filter-chip { display: inline-flex; align-items: center; gap: .35rem; background: #edf2f7; padding: .2rem .4rem .2rem .6rem; border-radius: 1rem; font-size: .85rem; }
+.filter-chip button, .clear-filters { padding: .15rem .4rem; background: #526171; font-size: .8rem; }
 .muted { color: #65717e; font-size: .9rem; }
 .meta { display: flex; gap: .4rem; flex-wrap: wrap; }
 .pill { background: #edf2f7; padding: .2rem .5rem; border-radius: 1rem; font-size: .82rem; }
@@ -3958,14 +3963,23 @@ pre { white-space: pre-wrap; font: inherit; margin-bottom: 0; }
   <button id="jump-day" type="button">跳转到日期</button>
 </div>
 <div id="timeline-status" class="muted" aria-live="polite"></div>
+<div class="timeline-tools" aria-label="导出时间线">
+  <a id="timeline-export-markdown" href="/api/export?format=markdown">导出当前筛选为 Markdown</a>
+  <a id="timeline-export-json" href="/api/export?format=json">导出当前筛选为 JSON</a>
+</div>
+<div id="timeline-active-filters" class="timeline-filters" aria-label="当前筛选条件"></div>
 <main id="timeline-results"></main>
 <script>
 const form = document.querySelector('#timeline-filters');
 const status = document.querySelector('#timeline-status');
 const results = document.querySelector('#timeline-results');
+const activeFilters = document.querySelector('#timeline-active-filters');
+const markdownExport = document.querySelector('#timeline-export-markdown');
+const jsonExport = document.querySelector('#timeline-export-json');
 const monthField = document.querySelector('#timeline-month');
 const dayField = document.querySelector('#timeline-day');
 let latestTimelineRequest = 0;
+let submittedTimelineParameters = new URLSearchParams();
 
 function timelineParameters() {
   const parameters = new URLSearchParams(new FormData(form));
@@ -3978,6 +3992,86 @@ function timelineParameters() {
 function updateTimelineUrl(parameters = timelineParameters()) {
   const query = parameters.toString();
   history.replaceState(null, '', '/timeline' + (query ? '?' + query : ''));
+}
+
+function renderActiveFilters(parameters) {
+  activeFilters.replaceChildren();
+  const filters = [];
+  const query = parameters.get('q');
+  if (query) filters.push({ key: 'q', value: query, label: `关键词：${query}` });
+  const person = parameters.get('person');
+  if (person) filters.push({ key: 'person', value: person, label: `人物：${person}` });
+  for (const rawTag of parameters.getAll('tag')) {
+    for (const tag of rawTag.split(/[,，]/).map(value => value.trim()).filter(Boolean)) {
+      filters.push({ key: 'tag', value: tag, label: `标签：${tag}` });
+    }
+  }
+  const basis = parameters.get('basis');
+  if (basis && basis !== 'occurrence') filters.push({ key: 'basis', value: basis, label: `日期依据：${basis === 'occurrence' ? '事件发生日期' : '记录日期'}` });
+  for (const key of ['after', 'before']) {
+    const value = parameters.get(key);
+    if (value) filters.push({ key, value, label: `${key === 'after' ? '开始日期' : '结束日期'}：${value}` });
+  }
+
+  for (const filter of filters) {
+    const chip = document.createElement('span');
+    chip.className = 'filter-chip';
+    const label = document.createElement('span');
+    label.textContent = filter.label;
+    const clear = document.createElement('button');
+    clear.type = 'button';
+    clear.setAttribute('aria-label', `清除${filter.label}`);
+    clear.textContent = '×';
+    clear.addEventListener('click', () => clearTimelineFilter(filter));
+    chip.append(label, clear);
+    activeFilters.append(chip);
+  }
+
+  if (filters.length) {
+    const clearAll = document.createElement('button');
+    clearAll.type = 'button';
+    clearAll.className = 'clear-filters';
+    clearAll.textContent = '清除全部筛选';
+    clearAll.addEventListener('click', () => {
+      form.reset();
+      monthField.value = '';
+      dayField.value = '';
+      loadTimeline();
+    });
+    activeFilters.append(clearAll);
+  }
+}
+
+function clearTimelineFilter(filter) {
+  if (filter.key === 'tag') {
+    const remainingTags = submittedTimelineParameters.getAll('tag')
+      .flatMap(value => value.split(/[,，]/))
+      .map(value => value.trim())
+      .filter(value => value && value !== filter.value);
+    form.elements.tag.value = remainingTags.join(', ');
+  } else if (filter.key === 'basis') {
+    form.elements.basis.value = 'occurrence';
+  } else {
+    form.elements[filter.key].value = '';
+  }
+  if (filter.key === 'after' || filter.key === 'before') {
+    monthField.value = '';
+    dayField.value = '';
+  }
+  loadTimeline();
+}
+
+function updateTimelineExports(parameters) {
+  const exportParameters = new URLSearchParams();
+  for (const key of ['q', 'tag', 'person', 'after', 'before', 'basis']) {
+    for (const value of parameters.getAll(key)) {
+      if (value) exportParameters.append(key, value);
+    }
+  }
+  exportParameters.set('format', 'markdown');
+  markdownExport.href = '/api/export?' + exportParameters.toString();
+  exportParameters.set('format', 'json');
+  jsonExport.href = '/api/export?' + exportParameters.toString();
 }
 
 function appendEntry(group, item, groupDate) {
@@ -4028,7 +4122,9 @@ async function loadTimeline({ restoreScroll = false } = {}) {
     ? Number(new URLSearchParams(location.search).get('scroll')) || 0
     : 0;
   const parameters = timelineParameters();
+  submittedTimelineParameters = new URLSearchParams(parameters);
   updateTimelineUrl();
+  updateTimelineExports(submittedTimelineParameters);
   results.replaceChildren();
   status.textContent = '正在加载时间线…';
   try {
@@ -4036,8 +4132,9 @@ async function loadTimeline({ restoreScroll = false } = {}) {
     const timeline = await response.json();
     if (requestId !== latestTimelineRequest) return;
     if (!response.ok) throw Error(timeline.error || '无法加载时间线');
+    renderActiveFilters(submittedTimelineParameters);
     if (!timeline.groups.length) {
-      status.textContent = '没有找到符合这些筛选条件的记忆。';
+      status.textContent = '0 条记忆 · 没有找到符合这些筛选条件的记忆。';
       if (restoreScroll) window.scrollTo(0, restoredPosition);
       return;
     }
@@ -5416,7 +5513,7 @@ def create_handler(
                     )
                     allowed = {
                         "q", "query", "tag", "after", "before", "id", "ids",
-                        "format", "person", "project", "folder",
+                        "format", "person", "project", "folder", "basis", "date_basis",
                     }
                     unknown = set(values) - allowed
                     if unknown:
@@ -5439,6 +5536,10 @@ def create_handler(
                         raise ValueError("导出格式必须是 markdown 或 json")
                     if output_format == "md":
                         output_format = "markdown"
+
+                    date_basis = (scalar(("basis", "date_basis"), "capture") or "").strip().casefold()
+                    if date_basis not in {"capture", "occurrence"}:
+                        raise ValueError("日期依据必须是 capture 或 occurrence")
 
                     tags: list[str] = []
                     for raw_tag in values.get("tag", []):
@@ -5506,6 +5607,7 @@ def create_handler(
                         "project": project,
                         "folder": folder,
                         "limit": 500,
+                        "date_basis": date_basis,
                     }
                     has_filters = bool(
                         query or tags or after or before or person or project or folder
@@ -5963,9 +6065,15 @@ def create_handler(
                 query = values.get("q", values.get("query", values.get("text", [""])))[0]
                 try:
                     if parsed.path == "/api/timeline":
+                        timeline_tags = []
+                        for raw_tag in values.get("tag", []):
+                            for part in re.split(r"[,，]", raw_tag):
+                                tag = part.strip()
+                                if tag and tag not in timeline_tags:
+                                    timeline_tags.append(tag)
                         timeline = store.timeline(
                             query,
-                            tags=values.get("tag", []),
+                            tags=timeline_tags,
                             person=values.get("person", [None])[0],
                             after=values.get("after", values.get("from", [None]))[0],
                             before=values.get("before", values.get("to", [None]))[0],

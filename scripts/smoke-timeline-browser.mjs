@@ -380,7 +380,9 @@ async function runBrowser(chromePath, targetData) {
       if (url.pathname !== '/timeline') throw new Error('详情页返回链接没有指向时间线');
       const destination = url.searchParams;
       if (destination.get('person') !== ${JSON.stringify(person)} || destination.get('tag') !== ${JSON.stringify(tag)} ||
-          destination.get('month') !== ${JSON.stringify(targetMonth)} || destination.get('day') !== ${JSON.stringify(targetDate)}) {
+          destination.get('month') !== ${JSON.stringify(targetMonth)} || destination.get('day') !== ${JSON.stringify(targetDate)} ||
+          destination.get('after') !== ${JSON.stringify(targetDate)} || destination.get('before') !== ${JSON.stringify(targetDate)} ||
+          destination.get('basis') !== 'occurrence') {
         throw new Error('详情页返回链接没有保留筛选和日期');
       }
       if (destination.get('q') === ${JSON.stringify(unsubmittedQuery)}) throw new Error('详情页返回链接带入了未提交的筛选');
@@ -397,12 +399,16 @@ async function runBrowser(chromePath, targetData) {
         person: form.elements.namedItem('person')?.value || '',
         tag: form.elements.namedItem('tag')?.value || '',
         query: form.elements.namedItem('q')?.value || '',
+        basis: form.elements.namedItem('basis')?.value || '',
+        after: form.elements.namedItem('after')?.value || '',
+        before: form.elements.namedItem('before')?.value || '',
         month: document.querySelector('#timeline-month')?.value || '',
         day: document.querySelector('#timeline-day')?.value || '',
         scrollY: window.scrollY,
       };
     })()`);
-    if (restored.person !== selectedPerson || restored.tag !== tag || restored.query !== '' || restored.month !== targetMonth || restored.day !== targetDate) {
+    if (restored.person !== selectedPerson || restored.tag !== tag || restored.query !== '' || restored.basis !== 'occurrence' ||
+        restored.after !== targetDate || restored.before !== targetDate || restored.month !== targetMonth || restored.day !== targetDate) {
       fail(`返回后筛选或日期没有恢复：${JSON.stringify(restored)}`);
     }
     await waitUntil(cdp, `Math.abs(window.scrollY - ${Number(position)}) <= 4`, '恢复时间线滚动位置', 8000);
