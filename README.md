@@ -31,29 +31,48 @@
 
 新卡会在创建当天进入今日队列。复习卡采用固定间隔：选择“记住了”后，下次复习间隔依次为 1、3、7、14、30 天，此后每隔 30 天复习。选择“再看一次”会重置进度，并安排在次日再次出现。暂停的卡片不会进入到期队列。
 
-## 安装与一键运行
+## 快速开始
 
-需要 Python 3.10 或更高版本。使用 `uv` 安装命令行工具：
+全新环境需要 Git 和 `uv`。项目支持 Python 3.10 及更高版本；`uv` 会为项目选择兼容的 Python。
+
+Linux 或 macOS 可这样安装 `uv`：
+
+```sh
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Windows PowerShell 可这样安装：
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+安装后打开终端，在下面的命令中依次克隆项目、安装锁定依赖，并用独立的示例数据库完成首次保存、检索、导出和冒烟检查：
+
+```sh
+git clone https://github.com/zhyzx35607/personal-memory-hub.git
+cd personal-memory-hub
+uv sync --locked --group dev
+uv run memory-hub --help
+uv run memory-hub --db ./quickstart.sqlite3 add "发布后检查备份任务是否完成" --title "备份检查" --tag 快速开始
+uv run memory-hub --db ./quickstart.sqlite3 search "备份任务" --tag 快速开始
+uv run memory-hub --db ./quickstart.sqlite3 export --tag 快速开始 --out ./quickstart-export.md
+uv run python scripts/smoke_memory_recovery.py
+uv run python scripts/smoke-memory-export.py
+```
+
+记忆恢复冒烟脚本会启动真实 Web 服务，用临时数据库验证中文记忆的保存、搜索、详情和筛选后 JSON 导出；Markdown 冒烟脚本则验证现有 Markdown 导出。两者都不会改动示例数据库。以上示例数据保存在项目目录下的 `quickstart.sqlite3`，导出文件为 `quickstart-export.md`。启动浏览器页面并使用同一示例库：
+
+```sh
+uv run memory-hub serve --db ./quickstart.sqlite3
+```
+
+然后打开 `http://127.0.0.1:8000`。也可以将命令行安装为全局工具：
 
 ```sh
 uv tool install git+https://github.com/zhyzx35607/personal-memory-hub.git
 memory-hub --help
 ```
-
-在源码目录中安装开发依赖并运行交互示例：
-
-```sh
-uv sync --locked --group dev
-uv run memory-hub demo
-```
-
-示例会使用临时 SQLite 数据库，不会更改个人数据库。也可以直接启动浏览器页面：
-
-```sh
-memory-hub serve
-```
-
-默认地址为 `http://127.0.0.1:8000`。
 
 ## 基本使用
 
@@ -83,7 +102,7 @@ memory-hub timeline --tag 旅行 --after 2026-06-01 --before 2026-06-30 --basis 
 网页时间线支持人物筛选；命令行如需同时按人物筛选，可使用 `search --timeline`：
 
 ```sh
-memory-hub search "" --person "林澄" --tag 沟通 --after 2026-06-01 --before 2026-06-30 --timeline
+memory-hub search "" --person "联系人甲" --tag 沟通 --after 2026-06-01 --before 2026-06-30 --timeline
 ```
 
 ### 从空库找回某月的旅行记忆
@@ -261,16 +280,16 @@ memory-hub links remove <记忆编号> <关联记忆编号>
 例如，先保存几条围绕同一主题的记忆，并为它们使用相同标签、关联共同人物，再通过“知识脉络”建立需要明确串联的记忆关系：
 
 ```sh
-memory-hub add "林澄介绍了河岸步道的开放时间" --tag 河岸步道 --person 林澄
-memory-hub add "河岸步道周末的公交班次较少" --tag 河岸步道 --person 林澄
-memory-hub add "志愿者建议从东侧入口集合" --tag 河岸步道 --person 林澄
-memory-hub add "雨天时河岸步道部分路段会封闭" --tag 河岸步道 --person 林澄
-memory-hub add "整理河岸步道的周末出行清单" --tag 河岸步道 --person 林澄
+memory-hub add "联系人甲介绍了河岸步道的开放时间" --tag 河岸步道 --person 联系人甲
+memory-hub add "河岸步道周末的公交班次较少" --tag 河岸步道 --person 联系人甲
+memory-hub add "志愿者建议从东侧入口集合" --tag 河岸步道 --person 联系人甲
+memory-hub add "雨天时河岸步道部分路段会封闭" --tag 河岸步道 --person 联系人甲
+memory-hub add "整理河岸步道的周末出行清单" --tag 河岸步道 --person 联系人甲
 memory-hub search "河岸步道"
 memory-hub serve
 ```
 
-在网页搜索结果中打开其中一条记忆，进入关系图后可先展开“林澄”或“河岸步道”，再从出现的关联记忆继续探索。若希望两条记忆之间出现明确的记忆关联，可在详情页“知识脉络”区域手动关联，或使用 `memory-hub links add <记忆编号> <关联记忆编号>`；关系图分别标出已保存的明确关联和本地计算的相关记忆推荐，详情页仍是查看和编辑记忆正文的入口。
+在网页搜索结果中打开其中一条记忆，进入关系图后可先展开“联系人甲”或“河岸步道”，再从出现的关联记忆继续探索。若希望两条记忆之间出现明确的记忆关联，可在详情页“知识脉络”区域手动关联，或使用 `memory-hub links add <记忆编号> <关联记忆编号>`；关系图分别标出已保存的明确关联和本地计算的相关记忆推荐，详情页仍是查看和编辑记忆正文的入口。
 
 ## 审阅相似记忆
 
@@ -447,18 +466,18 @@ memory-hub reading update <记忆编号> --status 已读 --progress 100
 
 ## 给记忆关联人物并查看相关记录
 
-运行 `memory-hub serve` 并打开任一记忆详情。在“相关人物”区域输入“张三”“客户 A”等姓名，然后点击“关联人物”；如果人物已存在，可从输入提示中快速选择。无需预先建立联系人资料。要把多条记忆归到同一人物名下，逐条打开详情并关联同一个姓名：
+运行 `memory-hub serve` 并打开任一记忆详情。在“相关人物”区域输入“联系人甲”或“联系人乙”等称呼，然后点击“关联人物”；如果人物已存在，可从输入提示中快速选择。无需预先建立联系人资料。要把多条记忆归到同一人物名下，逐条打开详情并关联同一个姓名：
 
 ```sh
-memory-hub add "张三确认了交付时间，周五前答复" --tag 会面
-memory-hub add "与张三讨论续约和下一季度合作" --tag 合作
+memory-hub add "联系人甲确认了交付时间，周五前答复" --tag 会面
+memory-hub add "与联系人甲讨论后续合作安排" --tag 合作
 memory-hub serve
 ```
 
-在浏览器中打开刚创建的两条记忆详情，分别关联“张三”。详情页可移除不再需要的人物关联。搜索结果会显示人物标签，点击标签即可打开人物页。人物页按时间汇总关联记忆，点击“打开记忆”可回到对应详情。也可以在命令行按人物筛选：
+在浏览器中打开刚创建的两条记忆详情，分别关联“联系人甲”。详情页可移除不再需要的人物关联。搜索结果会显示人物标签，点击标签即可打开人物页。人物页按时间汇总关联记忆，点击“打开记忆”可回到对应详情。也可以在命令行按人物筛选：
 
 ```sh
-memory-hub search "合作" --person "张三"
+memory-hub search "合作" --person "联系人甲"
 ```
 
 人物关联只保存人物与已有记忆之间的关系，不复制或改写原文。若还需要联系人备注、会谈记录和待聊话题，可继续使用下方介绍的联系人功能。
@@ -472,8 +491,8 @@ memory-hub search "合作" --person "张三"
 也可用命令行创建联系人、别名并按已有记忆编号关联：
 
 ```sh
-memory-hub add "和林澄讨论了展览场地的开放时间" --tag 沟通
-memory-hub people add "林澄" --alias 小澄
+memory-hub add "和联系人甲讨论了场地的开放时间" --tag 沟通
+memory-hub people add "联系人甲" --alias 常用称呼
 memory-hub people link <联系人编号> <记忆编号>
 memory-hub people show <联系人编号>
 ```
