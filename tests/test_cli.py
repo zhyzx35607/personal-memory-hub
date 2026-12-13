@@ -75,6 +75,51 @@ def test_cli_add_search_edit_delete_persist_between_processes(tmp_path: Path) ->
     assert json.loads(run_cli(database, "search", "deploy", "--json").stdout) == []
 
 
+def test_cli_portable_backup_preview_and_restore(tmp_path: Path) -> None:
+    source_database = tmp_path / "source.sqlite3"
+    target_database = tmp_path / "target.sqlite3"
+    backup_file = tmp_path / "backup.json"
+
+    source = MemoryStore(source_database)
+    source.add("Source record that will conflict", title="Source conflict")
+    source.add("Source record that is new", title="New record", tags=["portable"])
+    source.close()
+
+    target = MemoryStore(target_database)
+    target.add("Different record occupying source ID", title="Target record")
+    target.close()
+
+    exported = run_cli(source_database, "backup", "export", "--out", str(backup_file))
+    assert exported.returncode == 0, exported.stderr
+    assert backup_file.exists()
+
+    previewed = run_cli(target_database, "backup", "preview", str(backup_file))
+    assert previewed.returncode == 0, previewed.stderr
+    assert "新增 1 条" in previewed.stdout
+    assert "重复 0 条" in previewed.stdout
+    assert "冲突 1 条" in previewed.stdout
+    assert "Source conflict" in previewed.stdout
+
+    restored = run_cli(
+        target_database,
+        "backup",
+        "restore",
+        str(backup_file),
+        "--conflicts",
+        "keep-both",
+    )
+    assert restored.returncode == 0, restored.stderr
+    assert "备份恢复完成" in restored.stdout
+
+    target = MemoryStore(target_database)
+    assert target.get(1)["title"] == "Target record"
+    assert {target.get(2)["title"], target.get(3)["title"]} == {
+        "New record",
+        "Source conflict",
+    }
+    target.close()
+
+
 def test_cli_search_finds_chinese_substring_in_memory_content(tmp_path: Path) -> None:
     database = tmp_path / "chinese-search.sqlite3"
     content = "周五备份演练改用对象存储，并由陈静复核恢复结果"
