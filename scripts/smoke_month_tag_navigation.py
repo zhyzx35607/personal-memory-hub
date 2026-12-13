@@ -25,8 +25,6 @@ except ImportError as error:
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from memory_hub.store import MemoryStore
-
 FILTERS = {"q": "河岸步道", "tag": "旅行", "basis": "capture"}
 SAMPLES = (
     ("2025-06-15", "旅行", "去年夏天", "第一次走完河岸步道。"),
@@ -41,12 +39,19 @@ SAMPLES = (
 
 
 def seed(database: Path) -> dict[str, dict[str, object]]:
+    from memory_hub.reading_queue.store import ReadingQueueStore
+    from memory_hub.store import MemoryStore
+
     store = MemoryStore(database)
     try:
-        return {
+        records = {
             day: store.add(content, title=title, tags=[tag], created_at=f"{day}T10:00:00+00:00")
             for day, tag, title, content in SAMPLES
         }
+        queue = ReadingQueueStore(memory_store=store)
+        for record in records.values():
+            queue.add(record["id"])
+        return records
     finally:
         store.close()
 
@@ -195,7 +200,7 @@ def exercise(page: Page, base: str, database: Path, screenshots: Path) -> None:
 def main() -> None:
     screenshots = Path(tempfile.mkdtemp(prefix="month-tag-screenshots-"))
     print("截图保留目录：", screenshots, flush=True)
-    errors: dict[str, list[str]] = {"console.error": [], "pageerror": [], "HTTP 5xx": []}
+    errors: dict[str, list[str]] = {"console.error": [], "pageerror": [], "HTTP errors": []}
     with tempfile.TemporaryDirectory(prefix="month-tag-db-") as directory, sync_playwright() as pw:
         database = Path(directory) / "memories.sqlite3"
         executable = os.environ.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
@@ -209,15 +214,18 @@ def main() -> None:
         try:
             page = browser.new_page(viewport={"width": 1280, "height": 600})
             page.set_default_timeout(10000)
+            page.route("**/favicon.ico", lambda route: route.fulfill(status=204))
             page.on(
                 "console",
-                lambda msg: errors["console.error"].append(msg.text) if msg.type == "error" else None,
+                lambda msg: errors["console.error"].append(
+                    f"{msg.text} ({msg.location})"
+                ) if msg.type == "error" else None,
             )
             page.on("pageerror", lambda error: errors["pageerror"].append(str(error)))
             page.on(
                 "response",
-                lambda response: errors["HTTP 5xx"].append(f"{response.status} {response.url}")
-                if response.status >= 500 else None,
+                lambda response: errors["HTTP errors"].append(f"{response.status} {response.url}")
+                if response.status >= 400 else None,
             )
             with serve(database) as base:
                 exercise(page, base, database, screenshots)
