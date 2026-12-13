@@ -188,6 +188,10 @@ memory-hub --db ./memory.sqlite3 export-markdown 12 18 --out 河岸步道.md
 
 ## 导出与备份
 
+普通导出适合分享或后续处理；可移植备份则包含全部记忆记录，可预览并恢复到另一 SQLite 数据库。普通 Markdown、JSON 导出只包含选中的记录，不提供还原数据库的功能。
+
+### 普通导出
+
 命令行可按编号或筛选条件导出 Markdown、JSON。编号可从 `memory-hub search` 的结果中查找；`--out` 指定保存路径，必要的上级目录会自动创建。省略 `--format` 时默认为 Markdown：
 
 ```sh
@@ -207,21 +211,37 @@ memory-hub export "河岸步道" --tag 旅行 --after 2026-06-01 --before 2026-0
 python -m json.tool ./backup/六月旅行记忆.json > ./backup/六月旅行记忆-格式化.json
 ```
 
-导出的 JSON 是记忆记录列表，包含编号、标题、正文、标签、来源和记录时间等字段；它只包含筛选出的记忆，不保存应用中的所有关联数据，不能替代完整数据库备份。Markdown 和 JSON 导出适合查看、分享或后续处理，不提供还原数据库的功能。
+导出的 JSON 是记忆记录列表，包含编号、标题、正文、标签、来源和记录时间等字段；它只包含筛选出的记忆，不保存应用中的全部关联数据。
 
-要保留完整数据库，请先停止正在运行的应用，再将数据库复制到其他目录。默认数据库位于 `${XDG_DATA_HOME:-~/.local/share}/memory-hub/memory.db`；若使用了 `MEMORY_HUB_DB` 或 `--db PATH`，请将下面的 `db_path` 改为实际数据库路径。语音备忘还需保留数据库旁的 `voice-audio/` 目录（如果存在）：
+### 可移植完整备份与恢复
+
+使用 `backup export` 将源数据库中的全部记忆记录导出为可移植备份文件。下面的完整示例会建立两份临时演练数据库，先制造一条同来源冲突，再预览、保留冲突双方，并重复导入验证重复项可安全跳过：
 
 ```sh
-db_path="${MEMORY_HUB_DB:-${XDG_DATA_HOME:-$HOME/.local/share}/memory-hub/memory.db}"
-data_dir="$(dirname "$db_path")"
-mkdir -p ./backup/memory-hub
-cp "$db_path" ./backup/memory-hub/
-if [ -d "$data_dir/voice-audio" ]; then
-  cp -a "$data_dir/voice-audio" ./backup/memory-hub/
-fi
+mkdir -p ./backup-demo
+memory-hub --db ./backup-demo/source.sqlite3 add '雨天步行时带一把折叠伞' --title '出门提醒' --tag 生活 --tag 出行 --source-url https://example.com/rain --created-at 2026-06-13T09:30:00+08:00
+memory-hub --db ./backup-demo/source.sqlite3 backup export --out ./backup-demo/memory-backup.json
+
+# 目标库已有相同来源但正文不同的记录；先预览冲突，再选择同时保留两条。
+memory-hub --db ./backup-demo/target.sqlite3 add '目标设备已有的雨天提醒' --title '本地版本' --source-url https://example.com/rain
+memory-hub --db ./backup-demo/target.sqlite3 backup preview ./backup-demo/memory-backup.json
+memory-hub --db ./backup-demo/target.sqlite3 backup restore ./backup-demo/memory-backup.json --conflicts keep-both
+
+# 再次预览会显示重复项；明确选择跳过后，原有记录不会被覆盖。
+memory-hub --db ./backup-demo/target.sqlite3 backup preview ./backup-demo/memory-backup.json
+memory-hub --db ./backup-demo/target.sqlite3 backup restore ./backup-demo/memory-backup.json --duplicates skip
 ```
 
-备份文件应保存在数据库目录之外，并定期确认副本可打开。
+备份保留记忆记录的编号、标题、正文、标签、来源、类型和时间等信息，可作为 JSON 文件携带到其他设备。它不是 SQLite 数据库文件的逐字节副本；如果数据库旁有 `voice-audio/` 语音附件目录，请另行复制。
+
+迁移真实数据库时，将示例中的源库路径替换为实际的 SQLite 路径。默认源库路径为 `${XDG_DATA_HOME:-$HOME/.local/share}/memory-hub/memory.db`；若使用 `MEMORY_HUB_DB` 或其他 `--db` 路径，请以实际路径为准。将备份文件复制到目标设备后，先预览，再恢复到另一 SQLite 数据库：
+
+```sh
+memory-hub --db ./restored-memory.db backup preview ./memory-backup.json
+memory-hub --db ./restored-memory.db backup restore ./memory-backup.json
+```
+
+预览会列出新增、重复和冲突记录，并显示标题、来源、标签、正文摘要及分类原因。目标库中已有重复记录时，需明确选择如何处理；`--duplicates skip` 表示跳过重复记录，`--duplicates keep-both` 表示保留副本。记录存在冲突时，需明确决定冲突处理方式；`--conflicts skip` 表示跳过备份记录，`--conflicts keep-both` 表示保留两条记录，不会改写目标库原记录。只有检测到对应的重复项或冲突项时，才需要提供相应选项；不存在这类记录时可省略对应选项。
 
 ## 整理主题摘要
 

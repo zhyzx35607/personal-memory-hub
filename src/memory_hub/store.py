@@ -177,8 +177,9 @@ class MemoryStore:
                               folder_path
                        FROM notes"""
                 )
+            connection.execute("DROP INDEX IF EXISTS notes_bookmark_url_unique")
             connection.execute(
-                "CREATE UNIQUE INDEX IF NOT EXISTS notes_bookmark_url_unique "
+                "CREATE INDEX IF NOT EXISTS notes_bookmark_url_lookup "
                 "ON notes(source_url) WHERE record_type = 'bookmark' AND source_url IS NOT NULL"
             )
             connection.executescript(

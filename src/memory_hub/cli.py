@@ -165,6 +165,26 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("--out", type=Path, help="导出文件路径；省略时输出到标准输出")
     export.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite 数据库路径")
 
+    backup = commands.add_parser("backup", help="导出、预览或恢复便携备份")
+    backup_actions = backup.add_subparsers(dest="backup_action", required=True)
+    backup_export = backup_actions.add_parser("export", help="导出便携备份到 JSON 文件")
+    backup_export.add_argument("--out", type=Path, required=True, help="备份文件保存路径")
+    _add_common_options(backup_export)
+    backup_preview = backup_actions.add_parser("preview", help="预览备份将新增、重复或冲突的记忆")
+    backup_preview.add_argument("path", type=Path, help="便携备份文件路径")
+    _add_common_options(backup_preview)
+    backup_restore = backup_actions.add_parser("restore", help="预览并恢复便携备份")
+    backup_restore.add_argument("path", type=Path, help="便携备份文件路径")
+    backup_restore.add_argument(
+        "--duplicates", choices=("skip", "keep-both"),
+        help="重复项处理方式：跳过或同时保留",
+    )
+    backup_restore.add_argument(
+        "--conflicts", choices=("skip", "keep-both"),
+        help="冲突项处理方式：跳过或同时保留",
+    )
+    _add_common_options(backup_restore)
+
     duplicates = commands.add_parser("duplicates", help="并排审阅相似记忆，选择合并或保留")
     duplicate_actions = duplicates.add_subparsers(dest="duplicates_action")
     duplicate_list = duplicate_actions.add_parser("list", help="列出相似记忆组及原文来源")
@@ -530,6 +550,120 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _print_json(value: object) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2))
+
+
+def _print_backup_preview(preview: object) -> None:
+    if not isinstance(preview, dict):
+        print(f"备份预览：{preview}")
+        return
+
+    categories = (
+        ("new", "新增"),
+        ("duplicate", "重复"),
+        ("conflict", "冲突"),
+    )
+    counts = preview.get("counts", {})
+    records = preview.get("records", [])
+    if not isinstance(counts, dict):
+        counts = {}
+    if not isinstance(records, list):
+        records = []
+    print(
+        "备份预览："
+        + "，".join(
+            f"{label} {counts.get(key, 0)} 条"
+            for key, label in (("new", "新增"), ("duplicates", "重复"), ("conflicts", "冲突"))
+        )
+    )
+    for key, label in categories:
+        items = [
+            item for item in records
+            if isinstance(item, dict) and item.get("classification") == key
+        ]
+        if not items:
+            continue
+        print(f"{label}项目：")
+        for position, item in enumerate(items, start=1):
+            record = item.get("record", {})
+            if not isinstance(record, dict):
+                record = {}
+            index = item.get("index", position - 1)
+            title = record.get("title") or "（无标题）"
+            source = (
+                record.get("source_url")
+                or record.get("source_file")
+                or record.get("source_conversation_id")
+                or "（无来源）"
+            )
+            content = " ".join(str(record.get("content") or "").split())
+            if len(content) > 160:
+                content = content[:157] + "..."
+            tags = "、".join(record.get("tags", [])) or "（无标签）"
+            reason = item.get("reason", "（未提供原因）")
+            print(
+                f"- 索引 {index}：{title}；来源：{source}；标签：{tags}；"
+                f"正文：{content}；原因：{reason}"
+            )
+
+
+def _run_backup(args: argparse.Namespace, db_path: str | Path) -> int:
+    try:
+        from memory_hub.portable_backup import (
+            export_backup,
+            preview_backup,
+            read_backup,
+            restore_backup,
+        )
+    except ImportError as error:
+        print(f"错误：便携备份功能无法加载：{error}", file=sys.stderr)
+        return 2
+
+    store = MemoryStore(db_path)
+    try:
+        if args.backup_action == "export":
+            payload = export_backup(store)
+            destination = args.out.expanduser()
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(payload, bytes):
+                backup_text = payload.decode("utf-8")
+            elif isinstance(payload, str):
+                backup_text = payload
+            else:
+                backup_text = json.dumps(payload, ensure_ascii=False, indent=2)
+            destination.write_text(backup_text, encoding="utf-8")
+            if args.json_output:
+                _print_json({"path": str(destination), "exported": True})
+            else:
+                print(f"便携备份已导出到：{destination}")
+            return 0
+
+        payload = read_backup(args.path)
+        preview = preview_backup(store, payload)
+        if args.backup_action == "preview":
+            if args.json_output:
+                _print_json(preview)
+            else:
+                _print_backup_preview(preview)
+            return 0
+
+        if not args.json_output:
+            _print_backup_preview(preview)
+        result = restore_backup(
+            store,
+            payload,
+            duplicates=args.duplicates,
+            conflicts=args.conflicts,
+        )
+        if args.json_output:
+            _print_json({"preview": preview, "restore": result})
+        else:
+            print("备份恢复完成。")
+        return 0
+    except (OSError, sqlite3.Error, TypeError, ValueError) as error:
+        print(f"错误：便携备份操作失败：{error}", file=sys.stderr)
+        return 2
+    finally:
+        store.close()
 
 
 def _format_reading_item(item: dict[str, object]) -> str:
@@ -2037,6 +2171,8 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, sqlite3.Error, ValueError) as error:
             print(f"错误：{error}", file=sys.stderr)
             return 2
+    if args.command == "backup":
+        return _run_backup(args, db_path)
 
     store = MemoryStore(db_path)
     try:
