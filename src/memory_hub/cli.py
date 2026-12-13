@@ -58,6 +58,32 @@ def _parse_memory_note(value: str) -> tuple[int, str]:
     return int(memory_id), note
 
 
+def _parse_positive_id(value: str) -> int:
+    try:
+        memory_id = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("记忆编号必须是正整数") from error
+    if memory_id < 1:
+        raise argparse.ArgumentTypeError("记忆编号必须是正整数")
+    return memory_id
+
+
+def _parse_export_date(value: str) -> str:
+    try:
+        parsed = datetime.strptime(value, "%Y-%m-%d").date()
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("日期必须采用 YYYY-MM-DD 格式") from error
+    if parsed.isoformat() != value:
+        raise argparse.ArgumentTypeError("日期必须采用 YYYY-MM-DD 格式")
+    return value
+
+
+def _parse_export_format(value: str) -> str:
+    if value not in {"markdown", "json"}:
+        raise argparse.ArgumentTypeError("格式必须是 markdown 或 json")
+    return value
+
+
 def _add_common_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite 数据库路径")
     parser.add_argument("--json", dest="json_output", action="store_true", default=argparse.SUPPRESS,
@@ -117,6 +143,27 @@ def build_parser() -> argparse.ArgumentParser:
                         help="按日期分组结果并显示相邻事件")
     search.add_argument("--limit", type=int, default=20, help="最多返回数量（默认：20）")
     _add_common_options(search)
+
+    export = commands.add_parser(
+        "export", help="按关键词、标签、日期或编号导出记忆",
+        description="筛选记忆并导出为 Markdown 或 JSON；省略 --out 时输出到标准输出。",
+    )
+    export.add_argument("query", nargs="?", default=None, help="可选关键词")
+    export.add_argument("--query", dest="query_option", help="可选关键词（与位置参数二选一）")
+    export.add_argument(
+        "--id", dest="ids", type=_parse_positive_id, action="append", nargs="+",
+        metavar="ID", help="按记忆编号筛选，可提供一个或多个编号；可重复指定",
+    )
+    export.add_argument("--tag", "-t", action="append", default=[], help="按标签筛选，可重复指定")
+    export.add_argument("--after", type=_parse_export_date,
+                        help="包含此日期及之后的记忆（YYYY-MM-DD）")
+    export.add_argument("--before", type=_parse_export_date,
+                        help="包含此日期及之前的记忆（YYYY-MM-DD）")
+    export.add_argument("--format", type=_parse_export_format, choices=("markdown", "json"),
+                        default="markdown",
+                        help="导出格式（默认：markdown）")
+    export.add_argument("--out", type=Path, help="导出文件路径；省略时输出到标准输出")
+    export.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite 数据库路径")
 
     duplicates = commands.add_parser("duplicates", help="并排审阅相似记忆，选择合并或保留")
     duplicate_actions = duplicates.add_subparsers(dest="duplicates_action")
@@ -1855,6 +1902,9 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = build_parser()
     args = parser.parse_args(arguments)
+    if (args.command == "export" and args.query is not None
+            and args.query_option is not None):
+        parser.error("关键词只能使用位置参数或 --query 指定一次")
     if args.command == "demo":
         _run_demo()
         return 0
@@ -1990,6 +2040,28 @@ def main(argv: list[str] | None = None) -> int:
 
     store = MemoryStore(db_path)
     try:
+        if args.command == "export":
+            from memory_hub.export import export_memories, render_json, render_markdown
+
+            query = args.query if args.query is not None else args.query_option or ""
+            ids = tuple(memory_id for group in (args.ids or []) for memory_id in group)
+            records = export_memories(
+                store,
+                query=query,
+                tags=args.tag,
+                after=args.after,
+                before=args.before,
+                ids=ids or None,
+            )
+            rendered = render_json(records) if args.format == "json" else render_markdown(records)
+            if args.out:
+                destination = args.out.expanduser()
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_text(rendered, encoding="utf-8")
+                print(f"已导出 {len(records)} 条记忆到：{destination}")
+            else:
+                print(rendered, end="" if rendered.endswith("\n") else "\n")
+            return 0
         if args.command == "export-markdown":
             from memory_hub.markdown_bundle import render_bundle
 
@@ -2120,7 +2192,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except (OSError, sqlite3.Error, ValueError) as error:
         prefix = "错误：" if args.command in {
-            "export-markdown", "import-bookmarks", "weekly-digest"
+            "export", "export-markdown", "import-bookmarks", "weekly-digest"
         } else "error: "
         print(f"{prefix}{error}", file=sys.stderr)
         return 2

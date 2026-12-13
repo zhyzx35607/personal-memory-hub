@@ -23,6 +23,15 @@ from memory_hub.daily_review import (
     update_today_review,
     weekly_review,
 )
+from memory_hub.export import (
+    export_memories,
+)
+from memory_hub.export import (
+    render_json as render_export_json,
+)
+from memory_hub.export import (
+    render_markdown as render_export_markdown,
+)
 from memory_hub.inbox import InboxStore
 from memory_hub.markdown_bundle import render_bundle
 from memory_hub.memory_map.store import MemoryMapStore
@@ -312,6 +321,8 @@ button { padding: .6rem; background: #145fc0; color: white; border: 0; border-ra
 .muted { color: #65717e; font-size: .9rem; }
 .bundle-choice { display: flex; align-items: start; gap: .45rem; margin: .65rem 0; }
 .bundle-choice input { width: auto; margin: .2rem 0; }
+.export-choice { display: flex; align-items: start; gap: .45rem; margin: .65rem 0; }
+.export-choice input { width: auto; margin: .2rem 0; }
 .bookmark-choice { display: flex; align-items: start; gap: .45rem; margin: .4rem 0; }
 .bookmark-choice input { width: auto; margin: .2rem 0; }
 .bookmark-folder { margin: .35rem 0; }
@@ -409,6 +420,18 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
   <label>结束日期<input name="before" type="date"></label>
   <button>搜索时间线</button>
 </form>
+<section class="pack-controls" aria-labelledby="memory-export-title">
+  <h2 id="memory-export-title">导出记忆</h2>
+  <p class="muted">可导出当前关键词、标签和日期筛选结果（最多 500 条），或导出已选择的单条/多条记忆。</p>
+  <div class="pack-actions">
+    <button id="export-filter-markdown" type="button">导出当前筛选为 Markdown</button>
+    <button id="export-filter-json" class="secondary" type="button">导出当前筛选为 JSON</button>
+    <button id="export-selected-markdown" type="button" disabled>导出已选为 Markdown（0）</button>
+    <button id="export-selected-json" class="secondary" type="button" disabled>导出已选为 JSON（0）</button>
+    <button id="export-clear-selection" class="secondary" type="button" disabled>清空已选</button>
+  </div>
+  <p id="export-status" class="muted" aria-live="polite"></p>
+</section>
 <section class="collection-actions" aria-label="保存搜索条件">
   <label>集合名称<input id="collection-name" placeholder="例如：正在阅读的机器学习资料"></label>
   <button id="save-collection" type="button">保存为智能集合</button>
@@ -456,6 +479,12 @@ const topicDigestTitle = document.querySelector('#topic-digest-title');
 const topicDigestCreateButton = document.querySelector('#topic-digest-create-button');
 const topicDigestCreateStatus = document.querySelector('#topic-digest-create-status');
 const selectedMemories = new Map();
+const exportStatus = document.querySelector('#export-status');
+const exportFilterMarkdown = document.querySelector('#export-filter-markdown');
+const exportFilterJson = document.querySelector('#export-filter-json');
+const exportSelectedMarkdown = document.querySelector('#export-selected-markdown');
+const exportSelectedJson = document.querySelector('#export-selected-json');
+const exportClearSelection = document.querySelector('#export-clear-selection');
 const quickInboxForm = document.querySelector('#quick-inbox-form');
 const quickInboxContent = document.querySelector('#quick-inbox-content');
 const quickInboxStatus = document.querySelector('#quick-inbox-status');
@@ -507,6 +536,11 @@ function renderBundleSelection() {
   bundleSelected.replaceChildren();
   bundleDownload.disabled = selectedMemories.size === 0;
   topicDigestCreateButton.disabled = selectedMemories.size === 0;
+  exportSelectedMarkdown.disabled = selectedMemories.size === 0;
+  exportSelectedJson.disabled = selectedMemories.size === 0;
+  exportClearSelection.disabled = selectedMemories.size === 0;
+  exportSelectedMarkdown.textContent = `导出已选为 Markdown（${selectedMemories.size}）`;
+  exportSelectedJson.textContent = `导出已选为 JSON（${selectedMemories.size}）`;
   if (!selectedMemories.size) {
     const empty = document.createElement('p');
     empty.className = 'muted';
@@ -540,6 +574,83 @@ function renderBundleSelection() {
     bundleSelected.append(entry);
   }
 }
+
+async function downloadMemoryExport(parameters, description, button) {
+  button.disabled = true;
+  exportStatus.textContent = `正在${description}…`;
+  try {
+    const response = await fetch('/api/export?' + parameters);
+    if (!response.ok) {
+      const error = await response.json();
+      throw Error(error.error || '无法导出记忆');
+    }
+    const blob = await response.blob();
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const encodedFilename = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+    const plainFilename = disposition.match(/filename="?([^";]+)"?/i)?.[1];
+    const filename = encodedFilename
+      ? decodeURIComponent(encodedFilename)
+      : (plainFilename || 'memory-export');
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    exportStatus.textContent = `已${description}。`;
+  } catch (error) {
+    exportStatus.textContent = error.message;
+  } finally {
+    renderBundleSelection();
+  }
+}
+
+function currentExportParameters(format) {
+  const parameters = new URLSearchParams();
+  const formData = new FormData(form);
+  const query = String(formData.get('q') || '').trim();
+  if (query) parameters.set('q', query);
+  for (const tag of String(formData.get('tag') || '').split(/[，,]/)) {
+    if (tag.trim()) parameters.append('tag', tag.trim());
+  }
+  for (const name of ['after', 'before', 'person', 'project', 'folder']) {
+    const value = String(formData.get(name) || '').trim();
+    if (value) parameters.set(name, value);
+  }
+  parameters.set('format', format);
+  return parameters;
+}
+
+exportFilterMarkdown.addEventListener('click', () => {
+  void downloadMemoryExport(
+    currentExportParameters('markdown'), '导出当前筛选结果为 Markdown', exportFilterMarkdown,
+  );
+});
+
+exportFilterJson.addEventListener('click', () => {
+  void downloadMemoryExport(
+    currentExportParameters('json'), '导出当前筛选结果为 JSON', exportFilterJson,
+  );
+});
+
+exportSelectedMarkdown.addEventListener('click', () => {
+  const parameters = new URLSearchParams({ format: 'markdown' });
+  for (const id of selectedMemories.keys()) parameters.append('id', String(id));
+  void downloadMemoryExport(parameters, '导出已选记忆为 Markdown', exportSelectedMarkdown);
+});
+
+exportSelectedJson.addEventListener('click', () => {
+  const parameters = new URLSearchParams({ format: 'json' });
+  for (const id of selectedMemories.keys()) parameters.append('id', String(id));
+  void downloadMemoryExport(parameters, '导出已选记忆为 JSON', exportSelectedJson);
+});
+
+exportClearSelection.addEventListener('click', () => {
+  selectedMemories.clear();
+  document.querySelectorAll('[data-bundle-id]').forEach(checkbox => { checkbox.checked = false; });
+  renderBundleSelection();
+  exportStatus.textContent = '已清空所选记忆。';
+});
 
 topicDigestCreateButton.addEventListener('click', async () => {
   if (!selectedMemories.size) return;
@@ -5291,6 +5402,150 @@ def create_handler(
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/api/export":
+                try:
+                    if len(parsed.query) > 32_768 or re.search(
+                        r"%(?![0-9A-Fa-f]{2})", parsed.query
+                    ):
+                        raise ValueError("导出参数格式无效")
+                    values = parse_qs(
+                        parsed.query,
+                        keep_blank_values=True,
+                        strict_parsing=True,
+                        max_num_fields=1_024,
+                    )
+                    allowed = {
+                        "q", "query", "tag", "after", "before", "id", "ids",
+                        "format", "person", "project", "folder",
+                    }
+                    unknown = set(values) - allowed
+                    if unknown:
+                        raise ValueError("包含不支持的导出参数")
+
+                    def scalar(names: tuple[str, ...], default: str | None = None) -> str | None:
+                        supplied = [name for name in names if name in values]
+                        if len(supplied) > 1:
+                            raise ValueError("导出参数不能同时使用多个别名")
+                        if not supplied:
+                            return default
+                        items = values[supplied[0]]
+                        if len(items) != 1:
+                            raise ValueError(f"{supplied[0]} 参数只能指定一次")
+                        return items[0]
+
+                    query = scalar(("q", "query"), "") or ""
+                    output_format = (scalar(("format",), "markdown") or "").casefold()
+                    if output_format not in {"markdown", "md", "json"}:
+                        raise ValueError("导出格式必须是 markdown 或 json")
+                    if output_format == "md":
+                        output_format = "markdown"
+
+                    tags: list[str] = []
+                    for raw_tag in values.get("tag", []):
+                        for part in re.split(r"[,，]", raw_tag):
+                            tag = part.strip()
+                            if not tag:
+                                raise ValueError("标签不能为空")
+                            if tag not in tags:
+                                tags.append(tag)
+                    if len(tags) > 100:
+                        raise ValueError("导出标签不能超过 100 个")
+
+                    def optional_text(name: str) -> str | None:
+                        value = scalar((name,))
+                        if value is None:
+                            return None
+                        value = value.strip()
+                        if not value:
+                            raise ValueError(f"{name} 参数不能为空")
+                        return value
+
+                    def optional_date(name: str) -> str | None:
+                        value = scalar((name,))
+                        if value is None:
+                            return None
+                        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) is None:
+                            raise ValueError(f"{name} 日期必须使用 YYYY-MM-DD 格式")
+                        try:
+                            return date.fromisoformat(value).isoformat()
+                        except ValueError as error:
+                            raise ValueError(f"{name} 日期无效") from error
+
+                    after = optional_date("after")
+                    before = optional_date("before")
+                    if after and before and after > before:
+                        raise ValueError("开始日期不能晚于结束日期")
+                    person = optional_text("person")
+                    project = optional_text("project")
+                    folder = optional_text("folder")
+
+                    requested_ids: list[int] | None = None
+                    if "id" in values or "ids" in values:
+                        requested_ids = []
+                        for name in ("id", "ids"):
+                            for raw_value in values.get(name, []):
+                                for part in raw_value.split(","):
+                                    value = part.strip()
+                                    if not re.fullmatch(r"[0-9]{1,19}", value):
+                                        raise ValueError("记忆编号必须是正整数")
+                                    memory_id = int(value)
+                                    if not 1 <= memory_id <= 9_223_372_036_854_775_807:
+                                        raise ValueError("记忆编号超出有效范围")
+                                    if memory_id not in requested_ids:
+                                        requested_ids.append(memory_id)
+                        if not requested_ids:
+                            raise ValueError("至少需要一个记忆编号")
+                        if len(requested_ids) > 500:
+                            raise ValueError("一次最多导出 500 条记忆")
+
+                    search_options = {
+                        "tags": tags,
+                        "after": after,
+                        "before": before,
+                        "person": person,
+                        "project": project,
+                        "folder": folder,
+                        "limit": 500,
+                    }
+                    has_filters = bool(
+                        query or tags or after or before or person or project or folder
+                    )
+                    if requested_ids is None:
+                        matches = store.search(query, **search_options)
+                        memory_ids = [int(record["id"]) for record in matches]
+                    elif has_filters:
+                        matches = store.search(query, **search_options)
+                        matching_ids = {int(record["id"]) for record in matches}
+                        memory_ids = [
+                            memory_id for memory_id in requested_ids
+                            if memory_id in matching_ids
+                        ]
+                    else:
+                        memory_ids = requested_ids
+
+                    records = export_memories(store, ids=memory_ids)
+                    if output_format == "json":
+                        output = render_export_json(records)
+                        content_type = "application/json; charset=utf-8"
+                        filename = "memory-export.json"
+                    else:
+                        output = render_export_markdown(records)
+                        content_type = "text/markdown; charset=utf-8"
+                        filename = "memory-export.md"
+                    body = output.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header(
+                        "Content-Disposition",
+                        f'attachment; filename="{filename}"; filename*=UTF-8\'\'{filename}',
+                    )
+                    self.end_headers()
+                    self.wfile.write(body)
+                except (ValueError, TypeError, sqlite3.Error) as error:
+                    self._json(400, {"error": str(error) or "导出参数无效"})
+                return
             if parsed.path == "/topic-digests":
                 values = parse_qs(parsed.query)
                 query = values.get("q", [""])[0]
