@@ -274,20 +274,52 @@ memory-hub serve
 
 ## 审阅相似记忆
 
-相似记忆审阅会根据标题和正文列出内容相近的候选组，只展示候选，不会自动修改记录。可以从网页导航中的“相似记忆审阅”打开，也可以从记忆搜索、详情和标签页面进入；在审阅页可用关键词或标签缩小候选范围。每组会并排显示原文、标签、日期和来源，方便核对是否确为重复内容。
+相似记忆审阅只检查普通笔记，根据标题和正文相似度列出待人工核对的候选组；候选不代表一定重复，也不会自动修改或删除记录。可以从网页导航中的“相似记忆审阅”打开，也可以从记忆搜索、详情和标签页面进入。网页审阅页支持按关键词或标签缩小候选范围；每组会并排显示原文、标签、日期和来源，方便核对。
 
-确认合并前，选择要保留编号的记录，并编辑最终正文。点击“确认合并”后，所选主记录会保留，合并条目的标签、人物与来源信息也会一并保留；原始内容和来源可在合并结果中查看。合并完成后可从页面链接搜索更新后的记忆。若内容相近但用途不同，点击“分别保留这些条目”即可结束该组审阅而不改动记忆。
+确认合并前，选择要保留的主记录并编辑最终正文。点击“确认合并”后，主记录的编号保留，被并入记录的标签、人物和来源信息会一并保留；合并前的原文与来源也可在合并结果中查看。合并完成后可从页面链接搜索更新后的记忆。若内容相近但用途不同，点击“分别保留这些条目”会记录审阅决定并将该组从待审列表中移除；记忆不会被删除或改写。
 
-命令行也可以列出候选组、分别保留或合并记录。第一个编号是合并后保留的主记录，后续编号是要并入的记录；合并正文必须由你明确提供：
+命令行可列出候选组、标记分别保留或合并记录。空数据库中尚无候选；可先用临时数据库添加两条相近记忆来试用，结束后删除临时数据：
 
 ```sh
-memory-hub duplicates list --threshold 0.48
-memory-hub duplicates keep <记忆编号> <记忆编号>
-memory-hub duplicates merge <主记忆编号> <要合并的记忆编号...> --content "根据原文整理后的最终正文"
-memory-hub search "合并正文中的关键词"
+duplicate_dir="$(mktemp -d)"
+duplicate_db="$duplicate_dir/memory.db"
+trap 'rm -rf "$duplicate_dir"' EXIT
+
+memory-hub --db "$duplicate_db" add "Each Friday, rotate the archive backup and verify a restore from the saved copy." --title "Friday archive backup runbook"
+memory-hub --db "$duplicate_db" add "On Friday, rotate the archive backup and verify restoring the saved copy." --title "Archive backup Friday checklist"
+memory-hub --db "$duplicate_db" duplicates list --threshold 0.48
 ```
 
-`--threshold` 可调整候选相似度门槛，默认值为 `0.48`。合并后主记忆可照常搜索；使用 `--json` 可查看完整合并结果及原始来源信息。
+先查看候选并用 `show` 核对完整记录，再决定操作。`keep` 会标记该组已审阅但不改动记录；`merge` 的第一个编号是合并后保留的主记录，后续编号是要并入的记录，合并正文必须由你明确提供。将下面的示例编号替换为候选中实际的记忆编号；临时示例库中两条记录的编号为 `1` 和 `2`：
+
+```sh
+memory-hub --db "$duplicate_db" show 1
+memory-hub --db "$duplicate_db" show 2
+```
+
+确认它们应分别保留时，标记这组已审阅：
+
+```sh
+memory-hub --db "$duplicate_db" duplicates keep 1 2
+```
+
+确认它们应合并时，明确选择主记录并提供最终正文：
+
+```sh
+memory-hub --db "$duplicate_db" duplicates merge 1 2 --content "根据原文整理后的最终正文"
+memory-hub --db "$duplicate_db" search "合并正文中的关键词"
+```
+
+`--threshold` 可调整候选相似度门槛，默认值为 `0.48`。CLI 列表支持相似度门槛，不提供网页审阅页的关键词和标签筛选。合并后主记忆可照常搜索；使用 `--json` 可查看合并结果及原始来源信息。
+
+在源码目录安装开发依赖后，可运行网页服务与 HTTP 接口烟雾验证：
+
+```sh
+uv sync --locked --group dev
+uv run python scripts/smoke-duplicate-review.py
+```
+
+脚本使用临时 SQLite 数据库和本地网页服务，检查审阅页面、候选筛选、合并接口、原文与来源保留及合并后搜索；它不模拟浏览器中的点击操作。运行结束会清理临时数据，不会修改个人数据库。
 
 ## 创建与复习卡片
 
