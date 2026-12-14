@@ -33,27 +33,24 @@
 
 ## 安装与一键运行
 
-需要 Python 3.10 或更高版本。使用 `uv` 安装命令行工具：
+需要 Python 3.10 或更高版本。安装为独立命令行工具后，可在任意目录使用：
 
 ```sh
 uv tool install git+https://github.com/zhyzx35607/personal-memory-hub.git
 memory-hub --help
+memory-hub demo
+memory-hub serve
 ```
 
-在源码目录中安装开发依赖并运行交互示例：
+`demo` 使用临时 SQLite 数据库，不会更改个人数据库。`serve` 启动本地浏览器页面和 JSON API，默认地址为 `http://127.0.0.1:8000`。
+
+若要从源码运行，在项目目录中安装依赖并使用 `uv run`：
 
 ```sh
 uv sync --locked --group dev
 uv run memory-hub demo
+uv run memory-hub serve
 ```
-
-示例会使用临时 SQLite 数据库，不会更改个人数据库。也可以直接启动浏览器页面：
-
-```sh
-memory-hub serve
-```
-
-默认地址为 `http://127.0.0.1:8000`。
 
 ## 基本使用
 
@@ -528,7 +525,22 @@ MCP 客户端可通过标准输入启动：
 memory-hub mcp
 ```
 
-它提供记忆搜索与读取、收件箱、人物、项目和上下文包工具。需要切换数据库时，可设置 `MEMORY_HUB_DB`。
+它提供记忆搜索与读取、收件箱、人物、项目和上下文包工具。普通记忆可用 `search` 查找、`get` 读取；MCP 不提供编辑普通记忆正文的工具。需要切换数据库时，可设置 `MEMORY_HUB_DB`。
+
+### 更正并验证已有记忆
+
+MCP 客户端可先调用 `search` 找到候选记忆，再调用 `get` 核对完整内容和编号。确认应更正后，用命令行编辑同一条记录；编辑后再次调用 MCP `get` 验证。下面的命令演示 CLI 端的搜索、核对、更正和复查：
+
+```sh
+memory-hub search "暂存环境发布窗口"
+memory-hub show 12
+memory-hub edit 12 "暂存环境发布窗口改为周二 11 点"
+memory-hub show 12
+memory-hub search "周二 11 点"
+memory-hub search "周二 10 点"
+```
+
+将示例中的 `12` 替换为实际记忆编号；最后一条搜索用于确认该记录不再匹配旧表述。浏览器 API 支持 `GET /api/search` 和 `GET /api/records/<编号>` 查询当前内容，也支持通过 `POST /api/records/<编号>` 更正普通笔记和收件箱条目的标题、正文与标签。CLI、MCP 服务和网页服务需指向同一个数据库（使用 `MEMORY_HUB_DB` 或 CLI 的 `--db` 选择），才能看到同一份更正结果。
 
 ## 开发与验证
 

@@ -7,6 +7,7 @@ import sqlite3
 from http.server import HTTPServer
 from pathlib import Path
 from threading import Thread
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -82,6 +83,96 @@ def test_browser_api_and_source_record_navigation(tmp_path: Path) -> None:
             assert json.load(response)["content"] == "Launch decision for the demo."
         with urlopen(base + f"/records/{record['id']}") as response:
             assert "来源记录" in response.read().decode("utf-8")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_browser_memory_correction_edits_notes_and_inbox_only(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path / "memory-correction.sqlite3")
+    note = store.add(
+        "The moonstone observatory keeps calibration notes in drawer amber.",
+        title="Observatory notes",
+        tags=["astronomy", "old"],
+    )
+    inbox = store.add("A draft decision is waiting for review.", record_type="inbox")
+    bookmark, _ = store.add_bookmark("Runbook", "https://example.com/runbook")
+    conversation = store.add(
+        "Imported conversation content.",
+        record_type="conversation",
+        source_conversation_id="conversation-1",
+    )
+    server = HTTPServer(("127.0.0.1", 0), create_handler(store))
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    headers = {"Content-Type": "application/json"}
+
+    def post(path: str, payload: dict[str, object]) -> tuple[int, dict[str, object]]:
+        request = Request(
+            base + path,
+            data=json.dumps(payload).encode(),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urlopen(request) as response:
+                return response.status, json.load(response)
+        except HTTPError as error:
+            return error.code, json.load(error)
+
+    try:
+        with urlopen(base + "/") as response:
+            search_page = response.read().decode("utf-8")
+        with urlopen(base + f"/records/{note['id']}") as response:
+            detail_page = response.read().decode("utf-8")
+        assert "更正记忆" in search_page
+        assert "#edit-memory" in search_page
+        assert "id = 'edit-memory'" in detail_page
+        assert "title: titleInput.value" in detail_page
+
+        status_code, updated = post(
+            f"/api/records/{note['id']}",
+            {
+                "title": "Observatory calibration",
+                "content": "The moonstone observatory keeps calibration notes in drawer cobalt.",
+                "tags": ["astronomy", "verified"],
+            },
+        )
+        assert status_code == 200
+        assert updated["title"] == "Observatory calibration"
+        assert updated["content"].endswith("drawer cobalt.")
+        assert set(updated["tags"]) == {"astronomy", "verified"}
+        assert store.get(note["id"])["content"] == updated["content"]
+
+        status_code, updated_inbox = post(
+            f"/api/records/{inbox['id']}", {"content": "The draft decision is approved."}
+        )
+        assert status_code == 200
+        assert updated_inbox["content"] == "The draft decision is approved."
+
+        for record in (bookmark, conversation):
+            status_code, error = post(
+                f"/api/records/{record['id']}", {"content": "Not editable here."}
+            )
+            assert status_code == 400
+            assert "Only note and inbox" in error["error"]
+
+        status_code, error = post(f"/api/records/{note['id']}", {"tags": "not-a-list"})
+        assert status_code == 400
+        assert "tags" in error["error"]
+        status_code, error = post(f"/api/records/{note['id']}", {"unknown": "value"})
+        assert status_code == 400
+        assert "unsupported record fields" in error["error"]
+        status_code, error = post("/api/records/999999", {"content": "Missing record."})
+        assert status_code == 404
+
+        status_code, updated_bookmark = post(
+            f"/api/records/{bookmark['id']}/bookmark-note", {"note": "Personal reminder."}
+        )
+        assert status_code == 200
+        assert updated_bookmark["bookmark_note"] == "Personal reminder."
     finally:
         server.shutdown()
         server.server_close()

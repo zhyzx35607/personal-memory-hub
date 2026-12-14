@@ -889,6 +889,12 @@ function card(item, terms = [], isNeighbor = false) {
   knowledgeLink.href = `/records/${item.id}#knowledge-links`;
   knowledgeLink.textContent = ' · 查看知识脉络';
   actions.append(knowledgeLink);
+  if (['note', 'inbox'].includes(item.record_type) && !isConversation(item)) {
+    const correctionLink = document.createElement('a');
+    correctionLink.href = `/records/${item.id}#edit-memory`;
+    correctionLink.textContent = ' · 更正记忆';
+    actions.append(correctionLink);
+  }
   if (item.record_type === 'note') {
     const duplicateLink = document.createElement('a');
     const query = item.title || String(item.snippet || '').trim().split(/\s+/).slice(0, 8).join(' ');
@@ -1575,6 +1581,45 @@ if (profileMatch) {
           const content = document.createElement('pre');
           content.textContent = record.content;
           article.append(heading, metadata, content);
+          if (['note', 'inbox'].includes(record.record_type) && !isConversation(record)) {
+            const editForm = document.createElement('form');
+            editForm.id = 'edit-memory';
+            editForm.innerHTML = '<h3>更正记忆</h3>' +
+              '<label>标题<input name="title"></label>' +
+              '<label>正文<textarea name="content" required></textarea></label>' +
+              '<label>标签<input name="tags" placeholder="用逗号分隔"></label>' +
+              '<button type="submit">保存更正</button>';
+            const titleInput = editForm.querySelector('[name="title"]');
+            const contentInput = editForm.querySelector('[name="content"]');
+            const tagsInput = editForm.querySelector('[name="tags"]');
+            titleInput.value = record.title || '';
+            contentInput.value = record.content || '';
+            tagsInput.value = (record.tags || []).join(', ');
+            editForm.addEventListener('submit', async event => {
+              event.preventDefault();
+              try {
+                const response = await fetch(`/api/records/${record.id}`, {
+                  method: 'POST', headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    title: titleInput.value,
+                    content: contentInput.value,
+                    tags: tagsInput.value.split(',').map(tag => tag.trim()).filter(Boolean),
+                  }),
+                });
+                const updated = await response.json();
+                if (!response.ok) throw Error(updated.error || '无法更正记忆');
+                record.title = updated.title;
+                record.content = updated.content;
+                record.tags = updated.tags;
+                heading.textContent = updated.title || `记忆 #${updated.id}`;
+                content.textContent = updated.content;
+                titleInput.value = updated.title || '';
+                tagsInput.value = (updated.tags || []).join(', ');
+                status.textContent = '记忆更正已保存。';
+              } catch (error) { status.textContent = error.message; }
+            });
+            article.append(editForm);
+          }
           if (typeof record.source_url === 'string' && /^\/voice-audio\/[0-9a-f]{32}\.(?:aac|flac|m4a|mp3|ogg|wav|webm)$/.test(record.source_url)) {
             const audio = document.createElement('audio');
             audio.controls = true;
@@ -1644,6 +1689,9 @@ if (profileMatch) {
         article.append(duplicateReview);
       }
       results.append(article);
+      if (location.hash === '#edit-memory') {
+        requestAnimationFrame(() => document.getElementById('edit-memory')?.scrollIntoView());
+      }
       {
         const peopleSection = document.createElement('section');
         const peopleHeading = document.createElement('h3');
@@ -6768,6 +6816,48 @@ def create_handler(
                 return
             if parsed.path.startswith("/api/records/"):
                 parts = parsed.path.strip("/").split("/")
+                if len(parts) == 3 and parts[1] == "records":
+                    try:
+                        payload = self._body_json()
+                        allowed_fields = {"content", "title", "tags"}
+                        unsupported_fields = set(payload) - allowed_fields
+                        if unsupported_fields:
+                            raise ValueError(
+                                "unsupported record fields: " + ", ".join(sorted(unsupported_fields))
+                            )
+                        if not payload:
+                            raise ValueError("provide at least one field to update")
+                        if "content" in payload and not isinstance(payload["content"], str):
+                            raise ValueError("content must be text")
+                        if "title" in payload and not isinstance(payload["title"], str):
+                            raise ValueError("title must be text")
+                        if "tags" in payload and (
+                            not isinstance(payload["tags"], list)
+                            or not all(isinstance(tag, str) for tag in payload["tags"])
+                        ):
+                            raise ValueError("tags must be a list of strings")
+                        record_id = unquote(parts[2])
+                        record = store.get(record_id)
+                        if record is None:
+                            self._json(404, {"error": "Record not found"})
+                        elif record.get("record_type") not in {"note", "inbox"} or record.get(
+                            "source_conversation_id"
+                        ):
+                            self._json(400, {"error": "Only note and inbox records can be edited"})
+                        else:
+                            updated = store.edit(
+                                record_id,
+                                content=payload.get("content"),
+                                title=payload.get("title"),
+                                tags=payload.get("tags"),
+                            )
+                            self._json(
+                                200 if updated is not None else 404,
+                                updated if updated is not None else {"error": "Record not found"},
+                            )
+                    except (ValueError, TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                        self._json(400, {"error": str(error) or "invalid request"})
+                    return
                 if len(parts) == 4 and parts[1] == "records" and parts[3] == "knowledge-links":
                     try:
                         payload = self._body_json()

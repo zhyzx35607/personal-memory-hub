@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
+import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
@@ -83,6 +85,75 @@ def test_mcp_remember_search_forget_with_real_stdio_client(tmp_path: Path) -> No
                     )
                 )
                 assert all(note["id"] != note_id for note in remaining)
+
+    asyncio.run(exercise_tools())
+    assert db_path.is_file()
+
+
+def test_mcp_memory_correction_workflow_with_cli_edit(tmp_path: Path) -> None:
+    db_path = tmp_path / "mcp-correction.sqlite3"
+    env = os.environ.copy()
+    env["MEMORY_HUB_DB"] = str(db_path)
+    env["PYTHONPATH"] = os.pathsep.join(
+        part for part in (str(ROOT / "src"), env.get("PYTHONPATH", "")) if part
+    )
+    params = StdioServerParameters(
+        command="uv",
+        args=["run", "--project", str(ROOT), "memory-hub", "mcp"],
+        env=env,
+    )
+
+    async def exercise_tools() -> None:
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                original_content = "The staging deploy window is Tuesday at 10 AM"
+                saved = _tool_json(
+                    await session.call_tool(
+                        "remember", {"content": original_content, "tags": ["smoke"]}
+                    )
+                )
+                note_id = saved["id"]
+
+                matches = _tool_json(
+                    await session.call_tool("search", {"query": "Tuesday", "tag": "smoke"})
+                )
+                assert any(note["id"] == note_id for note in matches)
+                original = _tool_json(await session.call_tool("get", {"note_id": note_id}))
+                assert original["content"] == original_content
+
+                corrected_content = "The staging deploy window is Wednesday at 11 AM"
+                edited = subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "memory_hub",
+                        "--db",
+                        str(db_path),
+                        "edit",
+                        str(note_id),
+                        corrected_content,
+                        "--json",
+                    ],
+                    cwd=ROOT,
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                assert edited.returncode == 0, edited.stderr
+                assert json.loads(edited.stdout)["content"] == corrected_content
+
+                updated = _tool_json(await session.call_tool("get", {"note_id": note_id}))
+                assert updated["content"] == corrected_content
+                new_matches = _tool_json(
+                    await session.call_tool("search", {"query": "Wednesday", "tag": "smoke"})
+                )
+                assert any(note["id"] == note_id for note in new_matches)
+                old_matches = _tool_json(
+                    await session.call_tool("search", {"query": "Tuesday", "tag": "smoke"})
+                )
+                assert all(note["id"] != note_id for note in old_matches)
 
     asyncio.run(exercise_tools())
     assert db_path.is_file()
