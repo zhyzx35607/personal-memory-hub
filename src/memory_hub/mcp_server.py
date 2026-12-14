@@ -9,6 +9,8 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 
 from memory_hub.context_packs import ContextPackStore
+from memory_hub.export import export_memories as select_memories
+from memory_hub.export import render_json, render_markdown
 from memory_hub.inbox import InboxStore
 from memory_hub.people import PeopleStore
 from memory_hub.profiles import ProfileStore
@@ -114,6 +116,34 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
             limit=limit,
         )
         return _json([_result_card(record) for record in records])
+
+    @server.tool()
+    def export_memories(
+        query: str = "",
+        tags: list[str] | None = None,
+        person: str | None = None,
+        project: str | None = None,
+        folder: str | None = None,
+        after: str | None = None,
+        before: str | None = None,
+        ids: list[int] | None = None,
+        format: str = "markdown",
+    ) -> str:
+        """Export matching memories as Markdown or JSON using search filters."""
+        if format not in {"markdown", "json"}:
+            raise ValueError("format must be markdown or json")
+        records = select_memories(
+            store,
+            query=query,
+            tags=tags or [],
+            person=person,
+            project=project,
+            folder=folder,
+            after=after,
+            before=before,
+            ids=ids,
+        )
+        return render_json(records) if format == "json" else render_markdown(records)
 
     @server.tool()
     def timeline(

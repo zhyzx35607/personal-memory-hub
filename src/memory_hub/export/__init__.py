@@ -39,60 +39,12 @@ def _normalize_record(record: Mapping[str, object]) -> dict[str, object]:
         "content": str(content or ""),
         "tags": _as_tags(record.get("tags")),
         "source": source,
+        "source_url": record.get("source_url"),
+        "source_file": record.get("source_file"),
+        "source_conversation_id": record.get("source_conversation_id"),
+        "source_conversation_branch": record.get("source_conversation_branch"),
         "created_at": record.get("created_at"),
     }
-
-
-def _date_text(value: str | date | None) -> str | None:
-    if value is None:
-        return None
-    try:
-        parsed = value if isinstance(value, date) else date.fromisoformat(value)
-    except (TypeError, ValueError) as error:
-        raise ValueError("Date format must be YYYY-MM-DD") from error
-    return parsed.isoformat()
-
-
-def _matches_record(
-    record: Mapping[str, object],
-    *,
-    query: str,
-    tags: list[str],
-    after: str | None,
-    before: str | None,
-) -> bool:
-    record_tags = {tag.casefold() for tag in _as_tags(record.get("tags"))}
-    if any(tag.casefold() not in record_tags for tag in tags):
-        return False
-
-    created_at = str(record.get("created_at") or "")[:10]
-    if after and created_at < after:
-        return False
-    if before and created_at > before:
-        return False
-
-    terms = re.findall(r"[^\W_]+", query.casefold(), flags=re.UNICODE)
-    if not terms:
-        return True
-    searchable = " ".join(
-        str(record.get(field) or "")
-        for field in (
-            "title",
-            "content",
-            "body",
-            "tags",
-            "source",
-            "source_url",
-            "source_file",
-            "source_conversation_id",
-            "record_type",
-            "people",
-            "project",
-            "projects",
-            "linked_context",
-        )
-    ).casefold()
-    return all(term in searchable for term in terms)
 
 
 def export_memories(
@@ -102,17 +54,18 @@ def export_memories(
     tags: Iterable[str] = (),
     after: str | date | None = None,
     before: str | date | None = None,
+    person: str | None = None,
+    project: str | None = None,
+    folder: str | None = None,
     ids: Iterable[int | str] | None = None,
 ) -> list[dict[str, object]]:
-    """Return normalized memories matching keyword, tag, date, and ID filters.
+    """Return normalized memories matching keyword, metadata, date, and ID filters.
 
     Dates are inclusive and compared against each memory's ``created_at`` date.
     When IDs are supplied, their order is retained; otherwise store search order
     is retained.
     """
     selected_tags = [str(tag).strip() for tag in tags if str(tag).strip()]
-    after_text = _date_text(after)
-    before_text = _date_text(before)
     search_text = str(query or "")
 
     if ids is None:
@@ -121,6 +74,9 @@ def export_memories(
             tags=selected_tags or None,
             after=after,
             before=before,
+            person=person,
+            project=project,
+            folder=folder,
             limit=500,
         )
         return [_normalize_record(record) for record in records]
@@ -136,18 +92,26 @@ def export_memories(
             seen_ids.add(normalized_id)
             requested_ids.append(normalized_id)
 
-    exported: list[dict[str, object]] = []
-    for memory_id in requested_ids:
-        record = store.get(memory_id)
-        if record is not None and _matches_record(
-            record,
-            query=search_text,
-            tags=selected_tags,
-            after=after_text,
-            before=before_text,
-        ):
-            exported.append(_normalize_record(record))
-    return exported
+    records_by_id: dict[int, Mapping[str, object]] = {}
+    for offset in range(0, len(requested_ids), 500):
+        batch = requested_ids[offset:offset + 500]
+        records = store.search(
+            search_text,
+            tags=selected_tags or None,
+            after=after,
+            before=before,
+            person=person,
+            project=project,
+            folder=folder,
+            ids=batch,
+            limit=500,
+        )
+        records_by_id.update((int(record["id"]), record) for record in records)
+    return [
+        _normalize_record(records_by_id[memory_id])
+        for memory_id in requested_ids
+        if memory_id in records_by_id
+    ]
 
 
 def _single_line(value: object) -> str:
@@ -177,9 +141,20 @@ def render_markdown(records: Iterable[Mapping[str, object]]) -> str:
             escaped_tags = ", ".join(_escape_markdown(tag) for tag in tags)
             sections.append(f"- **Tags:** {escaped_tags}")
 
-        source = record.get("source")
-        if source not in (None, ""):
-            sections.append(f"- **Source:** {_escape_markdown(source)}")
+        source_fields = (
+            ("source_url", "Source URL"),
+            ("source_file", "Source file"),
+            ("source_conversation_id", "Source conversation"),
+            ("source_conversation_branch", "Conversation branch"),
+        )
+        rendered_sources = False
+        for field, label in source_fields:
+            source = record.get(field)
+            if source not in (None, ""):
+                sections.append(f"- **{label}:** {_escape_markdown(source)}")
+                rendered_sources = True
+        if not rendered_sources and record.get("source") not in (None, ""):
+            sections.append(f"- **Source:** {_escape_markdown(record['source'])}")
 
         content = record.get("content")
         if content is None:
