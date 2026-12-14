@@ -267,9 +267,16 @@ def build_parser() -> argparse.ArgumentParser:
     delete.add_argument("id", help="记忆编号")
     _add_common_options(delete)
 
-    markdown_import = commands.add_parser("import-markdown", aliases=["import"], help="导入 Markdown 文件")
-    markdown_import.add_argument("path", help="Markdown 文件或目录")
-    markdown_import.add_argument("--tag", "-t", action="append", default=[], help="为每条导入记忆添加标签")
+    markdown_import = commands.add_parser(
+        "import-markdown",
+        aliases=["import"],
+        help="预览或导入 Markdown 记忆",
+        description="先预览可识别的记忆；只有指定 --yes 时才写入数据库。",
+    )
+    markdown_import.add_argument("path", metavar="PATH", help="Markdown 导出文件、记忆文件或目录")
+    markdown_import.add_argument("--tag", "-t", action="append", default=[],
+                                 help="为每条导入记忆添加标签，可重复指定")
+    markdown_import.add_argument("--yes", action="store_true", help="确认导入并写入数据库")
     _add_common_options(markdown_import)
 
     bookmark_import = commands.add_parser(
@@ -690,6 +697,86 @@ def _run_bookmark_preview(file: str, json_output: bool) -> int:
         title = str(item.get("title") or item.get("url") or "（无标题）")
         print(f"  [{folder_label or '未分类'}] {title}")
         print(f"    {item['url']}")
+    return 0
+
+
+def _run_markdown_import(args: argparse.Namespace, store: MemoryStore) -> int:
+    from memory_hub.markdown_import import import_memories, parse_markdown
+
+    try:
+        source = Path(args.path).expanduser()
+        if source.is_dir():
+            markdown_files = sorted(
+                item for item in source.rglob("*")
+                if item.is_file() and item.suffix.lower() == ".md"
+            )
+        elif source.is_file() and source.suffix.lower() == ".md":
+            markdown_files = [source]
+        else:
+            raise ValueError("请提供 Markdown 文件或包含 Markdown 文件的目录")
+        if not markdown_files:
+            raise ValueError("目录中没有找到 Markdown 文件")
+
+        records: list[dict[str, object]] = []
+        for markdown_file in markdown_files:
+            markdown = markdown_file.read_text(encoding="utf-8-sig")
+            try:
+                records.extend(parse_markdown(markdown))
+            except ValueError:
+                frontmatter, content = store._split_frontmatter(markdown)
+                title = (
+                    frontmatter.get("title")
+                    or store._markdown_title(content)
+                    or markdown_file.stem
+                )
+                records.append({
+                    "title": str(title),
+                    "content": content or str(title),
+                    "tags": frontmatter.get("tags", []),
+                })
+        if args.tag:
+            records = [
+                {
+                    **record,
+                    "tags": list(dict.fromkeys([
+                        *(record.get("tags") or []),
+                        *args.tag,
+                    ])),
+                }
+                for record in records
+            ]
+
+        imported = import_memories(store, records) if args.yes else None
+    except (OSError, sqlite3.Error, ValueError, TypeError) as error:
+        print(f"错误：{error}", file=sys.stderr)
+        return 2
+
+    if args.json_output:
+        _print_json({
+            "preview": records,
+            "preview_count": len(records),
+            "imported": args.yes,
+            "imported_count": imported["count"] if imported else 0,
+            "ids": imported["ids"] if imported else [],
+        })
+        return 0
+
+    print(f"识别到 {len(records)} 条记忆：")
+    for index, record in enumerate(records, start=1):
+        title = str(record.get("title") or "（无标题）")
+        content = " ".join(str(record.get("content") or "").split())
+        if len(content) > 240:
+            content = content[:237] + "…"
+        tags = record.get("tags") or []
+        print(f"\n{index}. {title}")
+        print(f"标签：{'、'.join(str(tag) for tag in tags) if tags else '无'}")
+        print(f"正文：{content or '（无正文）'}")
+
+    if imported:
+        ids = "、".join(f"#{memory_id}" for memory_id in imported["ids"])
+        print(f"\n已导入 {imported['count']} 条记忆（编号：{ids}）。")
+    else:
+        print("\n预览模式：未写入数据库；如需导入请使用 --yes。")
     return 0
 
 
@@ -2181,8 +2268,7 @@ def main(argv: list[str] | None = None) -> int:
             if not args.json_output:
                 print(f"Deleted note #{args.id}.")
         elif args.command in ("import-markdown", "import"):
-            result = store.import_markdown(args.path, tags=args.tag)
-            _print_result(result, args.json_output)
+            return _run_markdown_import(args, store)
         elif args.command == "import-chat":
             return _run_chat_apply(args, store, args.json_output)
         elif args.command == "import-chatgpt":
@@ -2192,7 +2278,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except (OSError, sqlite3.Error, ValueError) as error:
         prefix = "错误：" if args.command in {
-            "export", "export-markdown", "import-bookmarks", "weekly-digest"
+            "export", "export-markdown", "import-markdown", "import", "import-bookmarks",
+            "weekly-digest"
         } else "error: "
         print(f"{prefix}{error}", file=sys.stderr)
         return 2

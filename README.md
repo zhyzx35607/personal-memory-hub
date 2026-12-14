@@ -184,6 +184,27 @@ memory-hub --db ./memory.sqlite3 export-markdown 12 18 --out 河岸步道.md
 
 省略 `--note` 时仍会保留记忆已有的标题、标签、正文、已有备注和原始链接。命令行填写的备注仅写入本次导出的文件，不会修改源记忆。
 
+### 将 Markdown 知识包重新导入
+
+导出的 Markdown 文件也可以按 Markdown 导入规则作为新的记忆重新导入。默认先查看预览，不写入数据库；确认内容后加上 `--yes` 才执行导入。下面的命令可以直接复制后，将 `12`、`18` 换成自己的记忆编号：
+
+```sh
+memory-hub search "河岸步道"
+memory-hub export-markdown 12 18 --out 河岸步道.md
+memory-hub import-markdown 河岸步道.md
+memory-hub import-markdown 河岸步道.md --yes
+memory-hub search "河岸步道"
+```
+
+如果要操作其他本地记忆库，请在每条命令中指定同一个 `--db` 路径；预览确认后，再用相同路径查询导入结果：
+
+```sh
+memory-hub --db ./memory.sqlite3 export-markdown 12 18 --out 河岸步道.md
+memory-hub --db ./memory.sqlite3 import-markdown 河岸步道.md
+memory-hub --db ./memory.sqlite3 import-markdown 河岸步道.md --yes
+memory-hub --db ./memory.sqlite3 search "河岸步道"
+```
+
 安装项目依赖后，运行 `python3 scripts/smoke-markdown-bundle.py` 可使用本地演示库副本，通过 CLI 搜索、选择并导出两条记忆，检查生成的 Markdown 文件内容；原始演示库不会被修改。
 
 ## 导出与备份
@@ -207,7 +228,7 @@ memory-hub export "河岸步道" --tag 旅行 --after 2026-06-01 --before 2026-0
 python -m json.tool ./backup/六月旅行记忆.json > ./backup/六月旅行记忆-格式化.json
 ```
 
-导出的 JSON 是记忆记录列表，包含编号、标题、正文、标签、来源和记录时间等字段；它只包含筛选出的记忆，不保存应用中的所有关联数据，不能替代完整数据库备份。Markdown 和 JSON 导出适合查看、分享或后续处理，不提供还原数据库的功能。
+导出的 JSON 是记忆记录列表，包含编号、标题、正文、标签、来源和记录时间等字段；它只包含筛选出的记忆，不保存应用中的所有关联数据。导出的 Markdown 可通过 `memory-hub import-markdown` 按导入规则作为新的记忆重新导入，但这不是对原 SQLite 数据库的逐项恢复；Markdown 和 JSON 都不能替代完整数据库备份。
 
 要保留完整数据库，请先停止正在运行的应用，再将数据库复制到其他目录。默认数据库位于 `${XDG_DATA_HOME:-~/.local/share}/memory-hub/memory.db`；若使用了 `MEMORY_HUB_DB` 或 `--db PATH`，请将下面的 `db_path` 改为实际数据库路径。语音备忘还需保留数据库旁的 `voice-audio/` 目录（如果存在）：
 
@@ -494,6 +515,7 @@ Markdown 文件或目录也可以导入，每个文件成为一条记忆。YAML 
 
 ```sh
 memory-hub import-markdown ./notes/
+memory-hub import-markdown ./notes/ --yes
 memory-hub project create "网站发布"
 memory-hub project link "网站发布" <记录编号> --kind decision
 memory-hub project brief "网站发布" --format markdown --out launch.md

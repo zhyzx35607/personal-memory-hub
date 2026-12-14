@@ -10,6 +10,7 @@ from mcp.server.fastmcp import FastMCP
 
 from memory_hub.context_packs import ContextPackStore
 from memory_hub.inbox import InboxStore
+from memory_hub.markdown_import import import_memories, parse_markdown
 from memory_hub.people import PeopleStore
 from memory_hub.profiles import ProfileStore
 from memory_hub.projects import ProjectStore
@@ -92,6 +93,15 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
                 source_url=source_url,
             )
         )
+
+    @server.tool()
+    def import_markdown(markdown: str, confirm: bool = False) -> str:
+        """预览 Markdown 记忆；仅在 confirm=true 时写入。"""
+        records = parse_markdown(markdown)
+        if not confirm:
+            return _json({"confirmed": False, "count": len(records), "entries": records})
+        imported = import_memories(store, records)
+        return _json({"confirmed": True, **imported})
 
     @server.tool()
     def search(
