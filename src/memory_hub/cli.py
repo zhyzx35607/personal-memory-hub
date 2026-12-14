@@ -145,7 +145,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_options(search)
 
     export = commands.add_parser(
-        "export", help="按关键词、标签、日期或编号导出记忆",
+        "export", help="按关键词、标签、人物、项目、文件夹、日期或编号导出记忆",
         description="筛选记忆并导出为 Markdown 或 JSON；省略 --out 时输出到标准输出。",
     )
     export.add_argument("query", nargs="?", default=None, help="可选关键词")
@@ -155,6 +155,9 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="ID", help="按记忆编号筛选，可提供一个或多个编号；可重复指定",
     )
     export.add_argument("--tag", "-t", action="append", default=[], help="按标签筛选，可重复指定")
+    export.add_argument("--person", help="按关联人物筛选")
+    export.add_argument("--project", help="按关联项目筛选")
+    export.add_argument("--folder", help="按书签文件夹筛选；完整路径会包含子目录")
     export.add_argument("--after", type=_parse_export_date,
                         help="包含此日期及之后的记忆（YYYY-MM-DD）")
     export.add_argument("--before", type=_parse_export_date,
@@ -2051,6 +2054,9 @@ def main(argv: list[str] | None = None) -> int:
                 tags=args.tag,
                 after=args.after,
                 before=args.before,
+                person=args.person,
+                project=args.project,
+                folder=args.folder,
                 ids=ids or None,
             )
             rendered = render_json(records) if args.format == "json" else render_markdown(records)

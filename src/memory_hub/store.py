@@ -716,6 +716,7 @@ class MemoryStore:
         project: str | None = None,
         folder: str | None = None,
         date_basis: str = "capture",
+        ids: Iterable[int] | None = None,
     ) -> list[dict[str, object]]:
         """Find memory records with relevance ranking and optional metadata filters."""
         if not 1 <= limit <= 500:
@@ -740,6 +741,13 @@ class MemoryStore:
 
         filters: list[str] = []
         filter_parameters: list[object] = []
+        if ids is not None:
+            selected_ids = list(dict.fromkeys(int(memory_id) for memory_id in ids))
+            if not selected_ids:
+                return []
+            placeholders = ", ".join("?" for _ in selected_ids)
+            filters.append(f"notes.id IN ({placeholders})")
+            filter_parameters.extend(selected_ids)
         date_expression = (
             "CASE WHEN NULLIF(notes.occurrence_date, '') IS NOT NULL "
             "THEN notes.occurrence_date "
