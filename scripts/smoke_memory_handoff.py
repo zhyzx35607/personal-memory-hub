@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -50,37 +51,52 @@ def _free_port() -> int:
         return int(listener.getsockname()[1])
 
 
-def _json_line(path: Path, value: object) -> None:
+def _json_line(
+    path: Path,
+    value: object,
+    *,
+    temporary_paths: tuple[Path, ...] = (),
+) -> None:
     with path.open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n")
+        stream.write(
+            json.dumps(
+                _sanitize(value, temporary_paths),
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+            + "\n"
+        )
 
 
-def _sanitize(value: object) -> object:
+def _sanitize(value: object, temporary_paths: tuple[Path, ...] = ()) -> object:
+    if isinstance(value, str):
+        for temporary_path in sorted(
+            temporary_paths,
+            key=lambda item: len(str(item)),
+            reverse=True,
+        ):
+            value = value.replace(str(temporary_path), "<TEMP_PATH>")
+        return value
     if isinstance(value, dict):
-        return {str(item_key): _sanitize(item_value) for item_key, item_value in value.items()}
+        return {
+            str(item_key): _sanitize(item_value, temporary_paths)
+            for item_key, item_value in value.items()
+        }
     if isinstance(value, list):
-        return [_sanitize(item) for item in value]
+        return [_sanitize(item, temporary_paths) for item in value]
     return value
 
 
 def _record_command(
     path: Path,
-    command: list[str] | str,
+    command: list[str],
     returncode: int,
     *,
     expected_termination: bool = False,
     temporary_paths: tuple[Path, ...] = (),
 ) -> None:
-    if isinstance(command, str):
-        rendered: list[str] | str = command
-    else:
-        rendered = ["<PYTHON>" if index == 0 else part for index, part in enumerate(command)]
-        for index, part in enumerate(rendered):
-            if part == "<PYTHON>":
-                continue
-            for temporary_path in sorted(temporary_paths, key=lambda item: len(str(item)), reverse=True):
-                part = part.replace(str(temporary_path), "<TEMP_PATH>")
-            rendered[index] = part
+    rendered = ["<PYTHON>" if index == 0 else part for index, part in enumerate(command)]
+    rendered = _sanitize(rendered, temporary_paths)
     _json_line(
         path,
         {
@@ -88,6 +104,7 @@ def _record_command(
             "exit_code": returncode,
             "expected_termination": expected_termination,
         },
+        temporary_paths=temporary_paths,
     )
 
 
@@ -100,6 +117,7 @@ def _request_http(
     method: str = "POST",
     payload: object | None = None,
     expected_status: int = 200,
+    temporary_paths: tuple[Path, ...] = (),
 ) -> tuple[int, object]:
     encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
     request = Request(base_url + route, data=encoded, method=method)
@@ -125,9 +143,10 @@ def _request_http(
         {
             "entrypoint": "http",
             "operation": name,
-            "request": {"method": method, "path": route, "body": _sanitize(payload)},
-            "response": {"status": status, "body": _sanitize(response_body)},
+            "request": {"method": method, "path": route, "body": payload},
+            "response": {"status": status, "body": response_body},
         },
+        temporary_paths=temporary_paths,
     )
     if status != expected_status:
         raise RuntimeError(f"HTTP {name} returned {status}, expected {expected_status}")
@@ -240,6 +259,24 @@ command = [sys.executable, '-m', 'memory_hub', '--db', db_path, 'mcp']
 child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.DEVNULL, bufsize=0)
 
+def record_command(command, exit_code):
+    rendered = ['<PYTHON>' if index == 0 else part for index, part in enumerate(command)]
+    redactions = [
+        (db_path, '<TEMP_DB>'),
+        (log_path, '<EVIDENCE_DIRECTORY>/commands.jsonl'),
+        (os.path.dirname(os.path.abspath(__file__)), '<TEMP_PATH>'),
+        (os.path.dirname(os.path.abspath(log_path)), '<TEMP_PATH>'),
+    ]
+    for index, part in enumerate(rendered):
+        if part == '<PYTHON>':
+            continue
+        for path, replacement in sorted(redactions, key=lambda item: len(item[0]), reverse=True):
+            part = part.replace(path, replacement)
+        rendered[index] = part
+    with open(log_path, 'a', encoding='utf-8') as stream:
+        stream.write(json.dumps({'command': rendered, 'exit_code': exit_code,
+                                 'expected_termination': False}) + '\\n')
+
 def forward(source, destination, close_destination=False):
     try:
         while True:
@@ -272,10 +309,8 @@ finally:
         child.stdout.close()
     except OSError:
         pass
-    with open(log_path, 'a', encoding='utf-8') as stream:
-        stream.write(json.dumps({'command': ['<PYTHON>', '-m', 'memory_hub', '--db', '<TEMP_DB>', 'mcp'],
-                                 'exit_code': child.returncode,
-                                 'expected_termination': False}) + '\\n')
+    record_command(command, child.returncode)
+    record_command([sys.executable, *sys.argv], child.returncode)
 sys.exit(child.returncode)
 """,
         encoding="utf-8",
@@ -286,7 +321,7 @@ def _verify_in_fresh_process(
     database: Path,
     snapshots: list[dict[str, object]],
     environment: dict[str, str],
-) -> subprocess.CompletedProcess[str]:
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     verifier = """import json, sys
 from memory_hub.store import MemoryStore
 store = MemoryStore(sys.argv[1])
@@ -300,7 +335,7 @@ finally:
     store.close()
 """
     command = [sys.executable, "-c", verifier, str(database)]
-    return subprocess.run(
+    result = subprocess.run(
         command,
         cwd=ROOT,
         env=environment,
@@ -309,12 +344,14 @@ finally:
         capture_output=True,
         check=False,
     )
+    return result, command
 
 
 async def _exercise_mcp(
     params: StdioServerParameters,
     evidence_path: Path,
     all_records: list[dict[str, object]],
+    temporary_paths: tuple[Path, ...],
 ) -> tuple[str, str, list[int], list[dict[str, object]]]:
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:
@@ -332,8 +369,9 @@ async def _exercise_mcp(
                     "entrypoint": "mcp_stdio",
                     "operation": "search",
                     "request": {"query": search_query, "limit": 20},
-                    "response": _sanitize(search_results),
+                    "response": search_results,
                 },
+                temporary_paths=temporary_paths,
             )
             selected_ids, selected_records, notes = _selection_from_search(
                 search_results, all_records
@@ -352,9 +390,10 @@ async def _exercise_mcp(
                 {
                     "entrypoint": "mcp_stdio",
                     "operation": "handoff_preview",
-                    "request": _sanitize(arguments),
-                    "response": _sanitize(preview),
+                    "request": arguments,
+                    "response": preview,
                 },
+                temporary_paths=temporary_paths,
             )
 
             export_result = await session.call_tool("handoff_export", arguments)
@@ -364,26 +403,24 @@ async def _exercise_mcp(
                 {
                     "entrypoint": "mcp_stdio",
                     "operation": "handoff_export",
-                    "request": _sanitize(arguments),
-                    "response": _sanitize(export_markdown),
+                    "request": arguments,
+                    "response": export_markdown,
                 },
+                temporary_paths=temporary_paths,
             )
     return str(preview["markdown"]), export_markdown, selected_ids, selected_records
 
 
-def main() -> int:
-    evidence_path = Path(
-        tempfile.mkdtemp(prefix="memory-handoff-smoke-evidence-", dir=tempfile.gettempdir())
-    )
-    command_log = evidence_path / "commands.jsonl"
-    checks: dict[str, object] = {
-        "evidence_directory": "<EVIDENCE_DIRECTORY>",
-        "fictional_data": True,
-        "checks": {},
-    }
-
+def _run_smoke(
+    evidence_path: Path,
+    command_log: Path,
+    checks: dict[str, object],
+    temporary_paths: list[Path],
+) -> None:
     with tempfile.TemporaryDirectory(prefix="memory-handoff-smoke-") as temporary:
         runtime_path = Path(temporary)
+        temporary_paths.append(runtime_path)
+        path_redactions = tuple(temporary_paths)
         database = runtime_path / "memory-handoff.sqlite3"
         environment = os.environ.copy()
         existing_pythonpath = environment.get("PYTHONPATH", "")
@@ -431,6 +468,7 @@ def main() -> int:
                     "/api/inbox",
                     payload=capture_payload,
                     expected_status=201,
+                    temporary_paths=path_redactions,
                 )
                 if not isinstance(capture, dict) or capture.get("status") != "open":
                     raise AssertionError("HTTP capture did not create an open inbox item")
@@ -443,6 +481,7 @@ def main() -> int:
                     "promote_inbox_item",
                     f"/api/inbox/{inbox_id}/promote",
                     payload={"title": fixture["title"]},
+                    temporary_paths=path_redactions,
                 )
                 if not isinstance(promoted, dict):
                     raise AssertionError("HTTP promotion did not return a memory record")
@@ -460,6 +499,7 @@ def main() -> int:
                 "search_memories_for_handoff",
                 search_route,
                 method="GET",
+                temporary_paths=path_redactions,
             )
             if not isinstance(search_response, dict):
                 raise AssertionError("HTTP search did not return JSON")
@@ -473,6 +513,7 @@ def main() -> int:
                 "handoff_preview",
                 "/api/markdown-bundle/preview",
                 payload=payload,
+                temporary_paths=path_redactions,
             )
             if not isinstance(preview_response, dict):
                 raise AssertionError("HTTP preview did not return JSON")
@@ -485,6 +526,7 @@ def main() -> int:
                 "handoff_export",
                 "/api/markdown-bundle",
                 payload=payload,
+                temporary_paths=path_redactions,
             )
             if not isinstance(http_export, str):
                 raise AssertionError("HTTP export did not return Markdown")
@@ -516,7 +558,7 @@ def main() -> int:
                 env=environment,
             )
             mcp_preview, mcp_export, mcp_selected_ids, mcp_selected_records = asyncio.run(
-                _exercise_mcp(mcp_params, evidence_path, all_records)
+                _exercise_mcp(mcp_params, evidence_path, all_records, path_redactions)
             )
             if mcp_selected_ids != selected_ids:
                 raise AssertionError("HTTP and MCP search selected different memory IDs")
@@ -543,12 +585,14 @@ def main() -> int:
                 }
             )
 
-            verifier = _verify_in_fresh_process(database, all_records, environment)
+            verifier, verifier_command = _verify_in_fresh_process(
+                database, all_records, environment
+            )
             _record_command(
                 command_log,
-                [sys.executable, "-c", "<fresh-process database integrity check>", "<TEMP_DB>"],
+                verifier_command,
                 verifier.returncode,
-                temporary_paths=(runtime_path,),
+                temporary_paths=path_redactions,
             )
             if verifier.returncode != 0:
                 raise AssertionError(
@@ -577,20 +621,70 @@ def main() -> int:
                 http_command,
                 int(server_code),
                 expected_termination=(server_code in (-15, 143)),
-                temporary_paths=(runtime_path,),
+                temporary_paths=path_redactions,
             )
 
-    _record_command(
-        command_log,
-        "uv sync && uv run python scripts/smoke_memory_handoff.py",
-        0,
+
+def main() -> int:
+    evidence_path = Path(
+        tempfile.mkdtemp(prefix="memory-handoff-smoke-evidence-", dir=tempfile.gettempdir())
     )
-    (evidence_path / "summary.json").write_text(
-        json.dumps(_sanitize(checks), ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    print(f"Memory handoff smoke passed. Evidence: {evidence_path}")
-    return 0
+    command_log = evidence_path / "commands.jsonl"
+    checks: dict[str, object] = {
+        "evidence_directory": "<EVIDENCE_DIRECTORY>",
+        "fictional_data": True,
+        "checks": {},
+    }
+    temporary_paths = [evidence_path]
+    exit_code = 0
+    pending_exception: BaseException | None = None
+
+    try:
+        _run_smoke(evidence_path, command_log, checks, temporary_paths)
+    except BaseException as error:
+        pending_exception = error
+        if isinstance(error, KeyboardInterrupt):
+            exit_code = 130
+        elif isinstance(error, SystemExit):
+            if isinstance(error.code, int):
+                exit_code = error.code
+            else:
+                exit_code = 1 if error.code is not None else 0
+        else:
+            exit_code = 1
+        checks["result"] = "failed"
+        checks["error"] = {
+            "type": type(error).__name__,
+            "message": str(error),
+        }
+        if isinstance(error, Exception):
+            traceback.print_exc()
+    finally:
+        path_redactions = tuple(temporary_paths)
+        _record_command(
+            command_log,
+            [sys.executable, *sys.argv],
+            exit_code,
+            temporary_paths=path_redactions,
+        )
+        (evidence_path / "summary.json").write_text(
+            json.dumps(
+                _sanitize(checks, path_redactions),
+                ensure_ascii=False,
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+    if pending_exception is not None and not isinstance(pending_exception, Exception):
+        raise pending_exception
+    if exit_code == 0:
+        print(f"Memory handoff smoke passed. Evidence: {evidence_path}")
+    else:
+        print(f"Memory handoff smoke failed. Evidence: {evidence_path}", file=sys.stderr)
+    return exit_code
 
 
 if __name__ == "__main__":

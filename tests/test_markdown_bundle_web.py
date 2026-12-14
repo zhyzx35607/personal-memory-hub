@@ -117,3 +117,37 @@ def test_selected_memories_preview_and_download_same_markdown_bundle(tmp_path) -
         server.server_close()
         thread.join(timeout=2)
         store.close()
+
+
+def test_handoff_http_api_uses_default_title_when_omitted(tmp_path) -> None:
+    store = MemoryStore(tmp_path / "memories.sqlite3")
+    memory = store.add("用于验证默认交接标题的内容。", title="交接记录")
+    server = HTTPServer(("127.0.0.1", 0), create_handler(store))
+    thread = Thread(target=lambda: server.serve_forever(poll_interval=0.1), daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    payload = json.dumps({"ids": [memory["id"]]}).encode("utf-8")
+    try:
+        preview_request = Request(
+            base + "/api/markdown-bundle/preview",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        with urlopen(preview_request) as response:
+            preview = json.load(response)
+
+        download_request = Request(
+            base + "/api/markdown-bundle",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        with urlopen(download_request) as response:
+            downloaded_markdown = response.read().decode("utf-8")
+
+        assert preview["markdown"].startswith("# 个人记忆交接文档\n")
+        assert downloaded_markdown == preview["markdown"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+        store.close()

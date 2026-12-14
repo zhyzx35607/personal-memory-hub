@@ -6375,7 +6375,7 @@ def create_handler(
                 try:
                     payload = self._body_json()
                     ids = payload.get("ids")
-                    title = payload.get("title", "个人记忆知识包")
+                    title = payload.get("title", "个人记忆交接文档")
                     if not isinstance(title, str):
                         raise ValueError("知识包标题必须是文本")
                     raw_notes = payload.get("notes", {})
