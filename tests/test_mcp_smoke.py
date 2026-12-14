@@ -13,6 +13,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from memory_hub.context_packs import ContextPackStore
+from memory_hub.store import MemoryStore
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -122,6 +123,78 @@ def test_mcp_returns_the_saved_context_pack_markdown(tmp_path: Path) -> None:
                     "context_pack", {"pack_id_or_name": "MCP Context"}
                 )
                 assert rendered.content[0].text == saved["markdown"]
+
+    asyncio.run(exercise_tools())
+
+
+def test_mcp_previews_and_exports_explicit_memory_handoff(tmp_path: Path) -> None:
+    db_path = tmp_path / "handoff.sqlite3"
+    store = MemoryStore(db_path)
+    selected = store.add(
+        "交接时请先确认中文测试清单。",
+        title="交接测试清单",
+        source_url="https://example.com/交接清单",
+    )
+    unselected = store.add(
+        "这条记忆不应出现在交接文档中。",
+        title="未选择的记忆",
+        source_url="https://example.com/private-note",
+    )
+    store.close()
+
+    env = os.environ.copy()
+    env["MEMORY_HUB_DB"] = str(db_path)
+    params = StdioServerParameters(
+        command="uv",
+        args=["run", "--project", str(ROOT), "memory-hub", "mcp"],
+        env=env,
+    )
+
+    async def exercise_tools() -> None:
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                args = {
+                    "ids": [selected["id"]],
+                    "notes": {str(selected["id"]): "请在会上复核。"},
+                }
+                preview = _tool_json(
+                    await session.call_tool("handoff_preview", args)
+                )
+                assert preview["ids"] == [selected["id"]]
+                preview_markdown = preview["markdown"]
+                assert preview_markdown.startswith("# 个人记忆交接文档\n")
+                assert "交接时请先确认中文测试清单。" in preview_markdown
+                assert "原始链接：https://example.com/交接清单" in preview_markdown
+                assert "请在会上复核。" in preview_markdown
+                assert "未选择的记忆" not in preview_markdown
+                assert unselected["content"] not in preview_markdown
+                assert "private-note" not in preview_markdown
+
+                exported = await session.call_tool("handoff_export", args)
+                assert exported.content[0].type == "text"
+                export_markdown = exported.content[0].text
+                assert export_markdown == preview_markdown
+                assert "原始链接：https://example.com/交接清单" in export_markdown
+                assert unselected["content"] not in export_markdown
+
+                invalid_notes = await session.call_tool(
+                    "handoff_preview",
+                    {
+                        "ids": [selected["id"]],
+                        "notes": {str(unselected["id"]): "不应接受"},
+                    },
+                )
+                assert invalid_notes.isError
+
+                noncanonical_note_id = await session.call_tool(
+                    "handoff_preview",
+                    {
+                        "ids": [selected["id"]],
+                        "notes": {f"0{selected['id']}": "不应接受"},
+                    },
+                )
+                assert noncanonical_note_id.isError
 
     asyncio.run(exercise_tools())
 

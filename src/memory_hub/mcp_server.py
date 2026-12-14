@@ -10,6 +10,7 @@ from mcp.server.fastmcp import FastMCP
 
 from memory_hub.context_packs import ContextPackStore
 from memory_hub.inbox import InboxStore
+from memory_hub.markdown_bundle import render_bundle, resolve_selected_memories
 from memory_hub.people import PeopleStore
 from memory_hub.profiles import ProfileStore
 from memory_hub.projects import ProjectStore
@@ -71,6 +72,24 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
     people = PeopleStore(path)
     profiles = ProfileStore(path)
     server = FastMCP("memory-hub")
+
+    def _handoff_markdown(
+        ids: list[int], title: str, notes: dict[str, str] | None
+    ) -> str:
+        memories = resolve_selected_memories(ids, store.get)
+        selected_ids = set(ids)
+        normalized_notes: dict[int, str] = {}
+        for raw_id, note in (notes or {}).items():
+            try:
+                note_id = int(raw_id)
+            except (TypeError, ValueError) as error:
+                raise ValueError("备注只能对应已选择的记忆编号") from error
+            if str(note_id) != raw_id or note_id not in selected_ids:
+                raise ValueError("备注只能对应已选择的记忆编号")
+            if note_id in normalized_notes:
+                raise ValueError("备注中不能重复填写同一记忆编号")
+            normalized_notes[note_id] = note
+        return render_bundle(memories, notes=normalized_notes, title=title)
 
     @server.tool()
     def remember(
@@ -340,6 +359,25 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
         if pack is None:
             return _json({"error": f"Context pack {pack_id_or_name!r} was not found"})
         return context_packs.render(pack_id_or_name)
+
+    @server.tool()
+    def handoff_preview(
+        ids: list[int],
+        title: str = "个人记忆交接文档",
+        notes: dict[str, str] | None = None,
+    ) -> str:
+        """预览仅包含明确选择记忆的 Markdown 交接文档。"""
+        markdown = _handoff_markdown(ids, title, notes)
+        return _json({"ids": ids, "markdown": markdown})
+
+    @server.tool()
+    def handoff_export(
+        ids: list[int],
+        title: str = "个人记忆交接文档",
+        notes: dict[str, str] | None = None,
+    ) -> str:
+        """导出仅包含明确选择记忆的 Markdown 交接文档。"""
+        return _handoff_markdown(ids, title, notes)
 
     return server
 

@@ -16,6 +16,7 @@
 - 按周回看新增记忆、常用标签和关联人物，选择条目编写可编辑、可继续查看的周报；每条内容都能跳回原记忆。
 - 按日期范围汇总新收藏的网页和笔记，按类型与标签筛选，并导出保留原始链接的 Markdown 周报。
 - 从搜索结果选择多条记忆，逐条补充个人备注，并下载保留标题、标签和原始链接的 Markdown 知识包。
+- 从搜索结果明确选择要交接的记忆，先预览所选记录及 Markdown，再下载交接文档；不会自动补写事实、修改记忆库或发送内容。
 - 可按单条或多条编号导出 Markdown，也可按关键词、标签和日期范围筛选后导出 Markdown 或 JSON；导出文件便于分享与检查，完整备份仍应保留 SQLite 数据库。
 - 从搜索结果或标签、人物筛选结果中选择多条记忆，生成带原始记忆链接的主题摘要；可编辑摘要并保存，之后搜索、再次打开和继续修改。
 - 将保存的网页和记忆加入待读清单，按状态整理并记录阅读进度和短评。
@@ -204,6 +205,34 @@ memory-hub --db ./memory.sqlite3 export-markdown 12 18 --out 河岸步道.md
 省略 `--note` 时仍会保留记忆已有的标题、标签、正文、已有备注和原始链接。命令行填写的备注仅写入本次导出的文件，不会修改源记忆。
 
 安装项目依赖后，运行 `python3 scripts/smoke-markdown-bundle.py` 可使用本地演示库副本，通过 CLI 搜索、选择并导出两条记忆，检查生成的 Markdown 文件内容；原始演示库不会被修改。
+
+## 导出 Markdown 交接文档
+
+运行 `memory-hub serve` 并打开搜索页，像平常一样搜索记忆，再明确勾选要交接的记录。点击“预览 Markdown”后，先核对预览中列出的记忆编号和内容；确认后保持选择不变，再点击“下载 Markdown”。文档保留所选记录中已有的标题、标签、内容、记录时间和来源信息；没有来源信息的记录会标为“来源：未记录”。
+
+也可通过本地 HTTP API 预览和下载。先从搜索结果中确认编号，再将下面的虚构编号替换为所选记录编号。`ids` 必须是非空、不重复的正整数列表；`title` 可省略。预览返回 JSON，其中包含所选 `ids` 和 Markdown 字符串；下载返回 `text/markdown` 文件：
+
+```sh
+payload='{"ids":[101,102],"title":"示例交接"}'
+curl -sS http://127.0.0.1:8000/api/markdown-bundle/preview \
+  -H 'Content-Type: application/json' -d "$payload"
+curl -sS http://127.0.0.1:8000/api/markdown-bundle \
+  -H 'Content-Type: application/json' -d "$payload" -o 示例交接.md
+```
+
+使用 MCP 时，先调用 `search` 并核对返回的编号，再把明确选中的编号传给 `handoff_preview`；检查预览后，用相同的编号调用 `handoff_export`：
+
+```text
+search(query="示例交接清单")
+handoff_preview(ids=[101, 102], title="示例交接")
+handoff_export(ids=[101, 102], title="示例交接")
+```
+
+预览和导出只读取明确选择的现有记忆，不会由模型生成或补充事实，也不会修改记忆库或自动发送文档。生成的 Markdown 可在检查后由你自行保存或分享。安装项目依赖后，可运行以下冒烟脚本验证本地预览和导出流程；临时产物写入 `$TMPDIR`：
+
+```sh
+uv sync && uv run python scripts/smoke_memory_handoff.py
+```
 
 ## 导出与备份
 
