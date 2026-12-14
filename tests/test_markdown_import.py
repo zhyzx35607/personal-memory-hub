@@ -74,6 +74,59 @@ def test_parse_markdown_unescapes_metadata_and_keeps_body_headings() -> None:
     ]
 
 
+def test_parse_markdown_handles_bom_crlf_and_multiple_records() -> None:
+    markdown = (
+        "\ufeff# Memory Export\r\n"
+        "\r\n"
+        "## First \\# note\r\n"
+        "\r\n"
+        "- **ID:** exported\\-1\r\n"
+        "- **Created:** 2024\\-02\\-03T04:05:06+00:00\r\n"
+        "- **Tags:** weekend, trail\\*notes\r\n"
+        "- **Source:** https://example.com/trail\\-one\r\n"
+        "\r\n"
+        "### Content\r\n"
+        "\r\n"
+        "The first body keeps migrationtokenquartz.\r\n"
+        "\r\n"
+        "## Route details\r\n"
+        "Several paths cross the ridge.\r\n"
+        "\r\n"
+        "## Second note\r\n"
+        "\r\n"
+        "- **ID:** exported\\-2\r\n"
+        "- **Tags:** archive\r\n"
+        "\r\n"
+        "### Content\r\n"
+        "\r\n"
+        "The second body remains separate."
+    )
+
+    records = parse_markdown(markdown)
+
+    assert records == [
+        {
+            "id": "exported-1",
+            "title": "First # note",
+            "created_at": "2024-02-03T04:05:06+00:00",
+            "tags": ["weekend", "trail*notes"],
+            "source": "https://example.com/trail-one",
+            "content": (
+                "The first body keeps migrationtokenquartz.\r\n"
+                "\r\n"
+                "## Route details\r\n"
+                "Several paths cross the ridge."
+            ),
+        },
+        {
+            "id": "exported-2",
+            "title": "Second note",
+            "content": "The second body remains separate.",
+            "tags": ["archive"],
+        },
+    ]
+
+
 def test_import_memories_preserves_content_metadata_sources_and_searchability(
     tmp_path: Path,
 ) -> None:
@@ -201,6 +254,15 @@ def test_bundle_body_metadata_like_lines_do_not_replace_record_metadata() -> Non
         "",
         "# Other document\n\n## Heading\n\nText\n",
         "# Memory Export\n\n## Missing identifier\n\n### Content\n\nBody\n",
+        (
+            "# Memory Export\n\n"
+            "## First record\n\n"
+            "- **ID:** first\n\n"
+            "### Content\n\nFirst body\n\n"
+            "## Later record missing identifier\n\n"
+            "- **Created:** 2024\\-02\\-03T04:05:06+00:00\n\n"
+            "### Content\n\nSecond body\n"
+        ),
     ],
 )
 def test_parse_markdown_rejects_empty_or_malformed_exports(markdown: str) -> None:
@@ -249,6 +311,33 @@ def test_cli_preview_does_not_write_until_yes_and_imported_body_is_searchable(
     assert saved[0]["content"] == body
     assert saved[0]["tags"] == ["walks"]
     assert saved[0]["created_at"] == "2024-02-03T04:05:06+00:00"
+
+
+@pytest.mark.parametrize("prefix", ["", "\n\n"])
+def test_cli_rejects_malformed_export_without_importing_it_as_legacy_markdown(
+    tmp_path: Path, prefix: str
+) -> None:
+    database = tmp_path / "malformed-export.sqlite3"
+    markdown_path = tmp_path / "malformed-export.md"
+    markdown_path.write_text(
+        prefix
+        + "# Memory Export\n\n"
+        "## Missing identifier\n\n"
+        "### Content\n\n"
+        "Malformed content mentions malformedimportquartz.\n",
+        encoding="utf-8",
+    )
+
+    imported = run_cli(
+        database,
+        "import-markdown",
+        str(markdown_path),
+        "--yes",
+        "--json",
+    )
+
+    assert imported.returncode != 0
+    assert MemoryStore(database).search("malformedimportquartz") == []
 
 
 def test_cli_legacy_markdown_directory_import_keeps_preview_and_frontmatter(

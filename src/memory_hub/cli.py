@@ -723,6 +723,16 @@ def _run_markdown_import(args: argparse.Namespace, store: MemoryStore) -> int:
             try:
                 records.extend(parse_markdown(markdown))
             except ValueError:
+                first_nonempty_line = next(
+                    (
+                        line.lstrip("\ufeff").strip()
+                        for line in markdown.splitlines()
+                        if line.strip()
+                    ),
+                    "",
+                )
+                if first_nonempty_line == "# Memory Export":
+                    raise
                 frontmatter, content = store._split_frontmatter(markdown)
                 title = (
                     frontmatter.get("title")

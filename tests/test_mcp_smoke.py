@@ -88,6 +88,66 @@ def test_mcp_remember_search_forget_with_real_stdio_client(tmp_path: Path) -> No
     assert db_path.is_file()
 
 
+def test_mcp_previews_and_imports_markdown_after_confirmation(tmp_path: Path) -> None:
+    db_path = tmp_path / "mcp-markdown-import.sqlite3"
+    env = os.environ.copy()
+    env["MEMORY_HUB_DB"] = str(db_path)
+    params = StdioServerParameters(
+        command="uv",
+        args=["run", "--project", str(ROOT), "memory-hub", "mcp"],
+        env=env,
+    )
+    markdown = (
+        "# Memory Export\n\n"
+        "## MCP import note\n\n"
+        "- **ID:** exported-mcp-1\n"
+        "- **Created:** 2024\\-02\\-03T04:05:06+00:00\n"
+        "- **Tags:** mcp, imported\n\n"
+        "### Content\n\n"
+        "The MCP import stores mcpmarkdownquartz for later search.\n"
+    )
+
+    async def exercise_tools() -> None:
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                preview = _tool_json(
+                    await session.call_tool("import_markdown", {"markdown": markdown})
+                )
+                assert preview["confirmed"] is False
+                assert preview["count"] == 1
+                assert preview["entries"][0]["title"] == "MCP import note"
+                assert preview["entries"][0]["content"].startswith(
+                    "The MCP import stores mcpmarkdownquartz"
+                )
+                assert _tool_json(
+                    await session.call_tool(
+                        "search", {"query": "mcpmarkdownquartz"}
+                    )
+                ) == []
+
+                imported = _tool_json(
+                    await session.call_tool(
+                        "import_markdown", {"markdown": markdown, "confirm": True}
+                    )
+                )
+                assert imported["confirmed"] is True
+                assert imported["count"] == 1
+                assert len(imported["ids"]) == 1
+
+                matches = _tool_json(
+                    await session.call_tool(
+                        "search", {"query": "mcpmarkdownquartz", "tag": "mcp"}
+                    )
+                )
+                assert len(matches) == 1
+                assert matches[0]["id"] == imported["ids"][0]
+                assert matches[0]["title"] == "MCP import note"
+
+    asyncio.run(exercise_tools())
+    assert db_path.is_file()
+
+
 def test_mcp_returns_the_saved_context_pack_markdown(tmp_path: Path) -> None:
     db_path = tmp_path / "context-pack.sqlite3"
     packs = ContextPackStore(db_path)

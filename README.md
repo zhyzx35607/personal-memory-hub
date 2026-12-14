@@ -186,26 +186,27 @@ memory-hub --db ./memory.sqlite3 export-markdown 12 18 --out 河岸步道.md
 
 ### 将 Markdown 知识包重新导入
 
-导出的 Markdown 文件也可以按 Markdown 导入规则作为新的记忆重新导入。默认先查看预览，不写入数据库；确认内容后加上 `--yes` 才执行导入。下面的命令可以直接复制后，将 `12`、`18` 换成自己的记忆编号：
+导出的 Markdown 文件也可以按 Markdown 导入规则作为新的记忆重新导入。默认先查看预览，不写入记忆；确认内容后加上 `--yes` 才执行导入。下面的完整示例会在临时目录中创建源数据库和导入目标数据库，可直接复制运行；结束后临时文件会自动清理：
 
 ```sh
-memory-hub search "河岸步道"
-memory-hub export-markdown 12 18 --out 河岸步道.md
-memory-hub import-markdown 河岸步道.md
-memory-hub import-markdown 河岸步道.md --yes
-memory-hub search "河岸步道"
+set -eu
+demo_dir=$(mktemp -d)
+trap 'rm -rf "$demo_dir"' EXIT
+source_db="$demo_dir/source.sqlite3"
+target_db="$demo_dir/imported.sqlite3"
+bundle_file="$demo_dir/河岸步道.md"
+
+memory-hub --db "$source_db" add "河岸步道，东侧入口集合" --title "河岸步道集合地点" --tag 旅行
+memory-hub --db "$source_db" add "湖边露营，南门集合" --title "湖边露营集合地点" --tag 旅行
+memory-hub --db "$source_db" export-markdown 1 2 --out "$bundle_file"
+memory-hub --db "$target_db" import-markdown "$bundle_file"
+memory-hub --db "$target_db" import-markdown "$bundle_file" --yes
+memory-hub --db "$target_db" search "河岸步道"
 ```
 
-如果要操作其他本地记忆库，请在每条命令中指定同一个 `--db` 路径；预览确认后，再用相同路径查询导入结果：
+导入会在目标记忆库中新增记忆，不会覆盖原记录。要处理自己已有的记忆库，可先用 `memory-hub search "关键词"` 查找编号，再将编号传给 `export-markdown`；预览和正式导入时都指定同一个 `--db` 路径。若将文件导回原记忆库，导入内容也会作为新记忆添加。
 
-```sh
-memory-hub --db ./memory.sqlite3 export-markdown 12 18 --out 河岸步道.md
-memory-hub --db ./memory.sqlite3 import-markdown 河岸步道.md
-memory-hub --db ./memory.sqlite3 import-markdown 河岸步道.md --yes
-memory-hub --db ./memory.sqlite3 search "河岸步道"
-```
-
-安装项目依赖后，运行 `python3 scripts/smoke-markdown-bundle.py` 可使用本地演示库副本，通过 CLI 搜索、选择并导出两条记忆，检查生成的 Markdown 文件内容；原始演示库不会被修改。
+安装项目依赖后，运行 `python3 scripts/smoke-markdown-bundle.py` 可使用本地演示库副本，通过命令行搜索、选择并导出两条记忆，检查生成的 Markdown 文件内容；原始演示库不会被修改。
 
 ## 导出与备份
 
@@ -511,7 +512,7 @@ memory-hub review --date today
 memory-hub review --date today --promote <收件箱编号>
 ```
 
-Markdown 文件或目录也可以导入，每个文件成为一条记忆。YAML frontmatter 可提供标题和标签：
+Markdown 文件或目录也可以导入，每个文件成为一条记忆。可在 YAML 文件头中提供标题和标签：
 
 ```sh
 memory-hub import-markdown ./notes/
