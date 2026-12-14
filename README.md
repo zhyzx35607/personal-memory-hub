@@ -548,6 +548,7 @@ memory-hub search "周二 10 点"
 uv sync --dev
 uv run ruff check .
 uv run pytest
+uv run python scripts/smoke_memory_correction.py
 uv run python scripts/smoke-inbox.py
 uv run python scripts/smoke-markdown-bundle.py
 uv run python scripts/smoke_review_cards.py
@@ -556,6 +557,8 @@ uv run python scripts/smoke-reading-queue.py
 ```
 
 联系人真实应用冒烟脚本使用虚构联系人和原创沟通笔记，并在临时数据库中检查关联、回顾及持久化流程，不会写入默认个人数据库。
+
+记忆更正冒烟脚本使用临时 SQLite 数据库与虚构资料，通过真实 CLI 和网页 API 创建、搜索、更正，并在服务重启后复查；实际调用及响应摘要写入 `artifacts/memory-correction-smoke.md`。
 
 书签导入的真实冒烟检查可运行：
 
