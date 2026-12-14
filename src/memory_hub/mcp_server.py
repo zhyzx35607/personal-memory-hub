@@ -9,8 +9,15 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 
 from memory_hub.context_packs import ContextPackStore
-from memory_hub.export import export_memories as select_memories
-from memory_hub.export import render_json, render_markdown
+from memory_hub.export import (
+    export_memories as select_export_memories,
+)
+from memory_hub.export import (
+    render_json as render_export_json,
+)
+from memory_hub.export import (
+    render_markdown as render_export_markdown,
+)
 from memory_hub.inbox import InboxStore
 from memory_hub.people import PeopleStore
 from memory_hub.profiles import ProfileStore
@@ -126,24 +133,30 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
         folder: str | None = None,
         after: str | None = None,
         before: str | None = None,
-        ids: list[int] | None = None,
+        date_basis: str = "capture",
         format: str = "markdown",
     ) -> str:
-        """Export matching memories as Markdown or JSON using search filters."""
-        if format not in {"markdown", "json"}:
-            raise ValueError("format must be markdown or json")
-        records = select_memories(
+        """按查询条件筛选记忆，导出保留标题、正文和元信息的 Markdown 或 JSON。"""
+        output_format = (format or "").strip().casefold()
+        if output_format == "md":
+            output_format = "markdown"
+        if output_format not in {"markdown", "json"}:
+            raise ValueError("导出格式必须为 markdown 或 json")
+
+        exported = select_export_memories(
             store,
             query=query,
-            tags=tags or [],
+            tags=tags or (),
             person=person,
             project=project,
             folder=folder,
             after=after,
             before=before,
-            ids=ids,
+            date_basis=date_basis,
         )
-        return render_json(records) if format == "json" else render_markdown(records)
+        if output_format == "json":
+            return render_export_json(exported)
+        return render_export_markdown(exported)
 
     @server.tool()
     def timeline(

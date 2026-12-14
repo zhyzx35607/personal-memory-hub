@@ -717,7 +717,7 @@ class MemoryStore:
         project: str | None = None,
         folder: str | None = None,
         date_basis: str = "capture",
-        ids: Iterable[int] | None = None,
+        ids: Iterable[int | str] | None = None,
     ) -> list[dict[str, object]]:
         """Find memory records with relevance ranking and optional metadata filters."""
         if not 1 <= limit <= 500:
@@ -728,6 +728,20 @@ class MemoryStore:
         selected_tags = _clean_tags(tags)
         if tag is not None:
             selected_tags.extend(name for name in _clean_tags(tag) if name not in selected_tags)
+        selected_ids: list[int] | None = None
+        if ids is not None:
+            selected_ids = []
+            seen_ids: set[int] = set()
+            for memory_id in ids:
+                try:
+                    normalized_id = int(memory_id)
+                except (TypeError, ValueError):
+                    continue
+                if normalized_id not in seen_ids:
+                    seen_ids.add(normalized_id)
+                    selected_ids.append(normalized_id)
+            if not selected_ids:
+                return []
         after_text = self._date_filter(after)
         before_text = self._date_filter(before)
         match = _fts_query(query)
@@ -742,13 +756,11 @@ class MemoryStore:
 
         filters: list[str] = []
         filter_parameters: list[object] = []
-        if ids is not None:
-            selected_ids = list(dict.fromkeys(int(memory_id) for memory_id in ids))
-            if not selected_ids:
-                return []
-            placeholders = ", ".join("?" for _ in selected_ids)
-            filters.append(f"notes.id IN ({placeholders})")
-            filter_parameters.extend(selected_ids)
+        if selected_ids is not None:
+            filters.append(
+                "notes.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))"
+            )
+            filter_parameters.append(json.dumps(selected_ids))
         date_expression = (
             "CASE WHEN NULLIF(notes.occurrence_date, '') IS NOT NULL "
             "THEN notes.occurrence_date "
@@ -842,6 +854,7 @@ class MemoryStore:
             filter_parameters.extend(selected_tags)
             filter_parameters.append(len(selected_tags))
         filter_where = f"WHERE {' AND '.join(filters)}" if filters else ""
+        result_limit = max(limit, len(selected_ids)) if selected_ids is not None else limit
 
         related_clauses: list[str] = []
         related_parameters: list[object] = []
@@ -924,10 +937,10 @@ class MemoryStore:
                     ORDER BY bm25(notes_fts, 8.0, 1.0, 3.0, 5.0, 4.0, 2.0), notes.created_at DESC
                     LIMIT ?
                     """,
-                    (match, *filter_parameters, limit),
+                    (match, *filter_parameters, result_limit),
                 ).fetchall()
                 notes = [self._note(row, connection) for row in direct_rows]
-                if related_clauses and len(notes) < limit:
+                if related_clauses and len(notes) < result_limit:
                     excluded_ids = [int(note["id"]) for note in notes]
                     exclusion = ""
                     exclusion_parameters: list[object] = []
@@ -941,7 +954,12 @@ class MemoryStore:
                             {' AND ' + ' AND '.join(filters) if filters else ''}
                             {exclusion}
                             ORDER BY notes.created_at DESC LIMIT ?""",
-                        (*related_parameters, *filter_parameters, *exclusion_parameters, limit - len(notes)),
+                        (
+                            *related_parameters,
+                            *filter_parameters,
+                            *exclusion_parameters,
+                            result_limit - len(notes),
+                        ),
                     ).fetchall()
                     related_notes = [self._note(row, connection) for row in related_rows]
                     context_notes = [note for note in related_notes if note["linked_context"]]
@@ -957,10 +975,14 @@ class MemoryStore:
                 rows = connection.execute(
                     f"SELECT notes.* FROM notes {filter_where} "
                     "ORDER BY notes.created_at DESC LIMIT ?",
-                    (*filter_parameters, limit),
+                    (*filter_parameters, result_limit),
                 ).fetchall()
                 notes = [self._note(row, connection) for row in rows]
-            return [self._search_card(note, query) for note in notes]
+            results = [self._search_card(note, query) for note in notes]
+            if selected_ids is None:
+                return results
+            results_by_id = {int(result["id"]): result for result in results}
+            return [results_by_id[memory_id] for memory_id in selected_ids if memory_id in results_by_id]
 
     @staticmethod
     def _search_card(note: dict[str, object], query: str) -> dict[str, object]:

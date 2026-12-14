@@ -58,60 +58,31 @@ def export_memories(
     project: str | None = None,
     folder: str | None = None,
     ids: Iterable[int | str] | None = None,
+    person: str | None = None,
+    project: str | None = None,
+    folder: str | None = None,
+    date_basis: str = "capture",
 ) -> list[dict[str, object]]:
-    """Return normalized memories matching keyword, metadata, date, and ID filters.
+    """Return normalized memories matching search, metadata, date, and ID filters.
 
-    Dates are inclusive and compared against each memory's ``created_at`` date.
-    When IDs are supplied, their order is retained; otherwise store search order
-    is retained.
+    Dates are inclusive and use the requested date basis. When IDs are supplied,
+    their order is retained; otherwise store search order is retained.
     """
     selected_tags = [str(tag).strip() for tag in tags if str(tag).strip()]
     search_text = str(query or "")
-
-    if ids is None:
-        records = store.search(
-            search_text,
-            tags=selected_tags or None,
-            after=after,
-            before=before,
-            person=person,
-            project=project,
-            folder=folder,
-            limit=500,
-        )
-        return [_normalize_record(record) for record in records]
-
-    requested_ids: list[int] = []
-    seen_ids: set[int] = set()
-    for memory_id in ids:
-        try:
-            normalized_id = int(memory_id)
-        except (TypeError, ValueError):
-            continue
-        if normalized_id not in seen_ids:
-            seen_ids.add(normalized_id)
-            requested_ids.append(normalized_id)
-
-    records_by_id: dict[int, Mapping[str, object]] = {}
-    for offset in range(0, len(requested_ids), 500):
-        batch = requested_ids[offset:offset + 500]
-        records = store.search(
-            search_text,
-            tags=selected_tags or None,
-            after=after,
-            before=before,
-            person=person,
-            project=project,
-            folder=folder,
-            ids=batch,
-            limit=500,
-        )
-        records_by_id.update((int(record["id"]), record) for record in records)
-    return [
-        _normalize_record(records_by_id[memory_id])
-        for memory_id in requested_ids
-        if memory_id in records_by_id
-    ]
+    records = store.search(
+        search_text,
+        tags=selected_tags or None,
+        after=after,
+        before=before,
+        person=person,
+        project=project,
+        folder=folder,
+        date_basis=date_basis,
+        ids=ids,
+        limit=500,
+    )
+    return [_normalize_record(record) for record in records]
 
 
 def _single_line(value: object) -> str:

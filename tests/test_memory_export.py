@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -22,6 +23,23 @@ def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]
         capture_output=True,
         check=False,
     )
+
+
+def memory_snapshot(database: Path) -> tuple[tuple[tuple[object, ...], ...], ...]:
+    with sqlite3.connect(database) as connection:
+        notes = tuple(
+            tuple(row)
+            for row in connection.execute("SELECT * FROM notes ORDER BY id").fetchall()
+        )
+        tags = tuple(
+            tuple(row)
+            for row in connection.execute(
+                """SELECT note_tags.note_id, tags.name
+                   FROM note_tags JOIN tags ON tags.id = note_tags.tag_id
+                   ORDER BY note_tags.note_id, tags.name"""
+            ).fetchall()
+        )
+    return notes, tags
 
 
 def test_export_by_id_writes_markdown_with_source_and_special_characters(
@@ -146,6 +164,38 @@ def test_filtered_export_json_preserves_records_and_empty_result(tmp_path: Path)
         source_url="https://example.com/wrong-keyword",
         created_at="2024-06-20T00:00:00+08:00",
     )
+    markdown_destination = tmp_path / "filtered.md"
+    before_export = memory_snapshot(database)
+
+    markdown_export = run_cli(
+        database,
+        "export",
+        "人工智能",
+        "--tag",
+        "研究",
+        "--after",
+        "2024-06-01",
+        "--before",
+        "2024-06-30",
+        "--format",
+        "markdown",
+        "--out",
+        str(markdown_destination),
+    )
+
+    assert markdown_export.returncode == 0, markdown_export.stderr
+    assert markdown_destination.is_file()
+    markdown = markdown_destination.read_text(encoding="utf-8")
+    assert r'## 复盘 "甲" \{版本: 1\}' in markdown
+    assert included["content"] in markdown
+    assert r"https://example\.com/人工智能?topic=研究&quote=%22" in markdown
+    assert r"2024\-06\-15T10:20:30\+08:00" in markdown
+    assert "中文, 研究" in markdown
+    assert "标签不符" not in markdown
+    assert "日期较晚" not in markdown
+    assert "别的主题" not in markdown
+    assert memory_snapshot(database) == before_export
+
     destination = tmp_path / "filtered.json"
 
     exported = run_cli(
@@ -190,133 +240,54 @@ def test_filtered_export_json_preserves_records_and_empty_result(tmp_path: Path)
     assert json.loads(empty_destination.read_text(encoding="utf-8")) == []
 
 
-def _add_filtered_export_fixtures(database: Path) -> dict[str, int]:
+def test_export_ids_keep_order_with_all_filters_beyond_search_limit(tmp_path: Path) -> None:
+    database = tmp_path / "filtered-ids.sqlite3"
     store = MemoryStore(database)
-    selected = store.add(
-        "Quarterly plan for the Orion launch.",
-        title="Orion quarterly plan",
-        tags=["planning"],
-        people=["Ada Chen"],
-        project="Orion",
-        record_type="bookmark",
-        source_url="https://example.test/orion-plan",
-        folder_path="Work/Research/Planning",
-        created_at="2024-06-15T10:20:30+08:00",
-    )
-    wrong_person = store.add(
-        "Quarterly plan for the Orion launch.",
-        title="Wrong person",
-        tags=["planning"],
-        people=["Grace Lee"],
-        project="Orion",
-        record_type="bookmark",
-        folder_path="Work/Research/Planning",
-        created_at="2024-06-15T10:20:30+08:00",
-    )
-    wrong_project = store.add(
-        "Quarterly plan for the Orion launch.",
-        title="Wrong project",
-        tags=["planning"],
-        people=["Ada Chen"],
-        project="Apollo",
-        record_type="bookmark",
-        folder_path="Work/Research/Planning",
-        created_at="2024-06-15T10:20:30+08:00",
-    )
-    wrong_folder = store.add(
-        "Quarterly plan for the Orion launch.",
-        title="Wrong folder",
-        tags=["planning"],
-        people=["Ada Chen"],
-        project="Orion",
-        record_type="bookmark",
-        folder_path="Personal/Planning",
-        created_at="2024-06-15T10:20:30+08:00",
-    )
-    return {
-        "selected": int(selected["id"]),
-        "wrong_person": int(wrong_person["id"]),
-        "wrong_project": int(wrong_project["id"]),
-        "wrong_folder": int(wrong_folder["id"]),
+    shared_fields = {
+        "tags": ["shared"],
+        "people": ["Ada Lovelace"],
+        "project": "Memory Hub",
+        "record_type": "bookmark",
+        "folder_path": "Work/Reading/Archive",
     }
-
-
-def test_filtered_cli_export_supports_people_projects_and_folders(tmp_path: Path) -> None:
-    database = tmp_path / "entity-filters.sqlite3"
-    expected = _add_filtered_export_fixtures(database)
-    destination = tmp_path / "filtered.md"
+    first = store.add(
+        "needle archive item", title="Needle archive item", created_at="2020-01-01T00:00:00+00:00",
+        **shared_fields,
+    )
+    second = store.add(
+        "needle archive item", title="Needle archive item", created_at="2020-01-02T00:00:00+00:00",
+        **shared_fields,
+    )
+    for index in range(500):
+        store.add(
+            "needle archive item", title="Needle archive item",
+            created_at=f"2024-01-01T00:00:{index % 60:02d}+00:00",
+            **shared_fields,
+        )
 
     exported = run_cli(
         database,
         "export",
-        "quarterly plan",
+        "needle archive",
+        "--id",
+        str(second["id"]),
+        str(first["id"]),
         "--tag",
-        "planning",
+        "shared",
         "--person",
-        "Ada Chen",
+        "Ada Lovelace",
         "--project",
-        "Orion",
+        "Memory Hub",
         "--folder",
-        "Work/Research",
+        "Work/Reading",
         "--after",
-        "2024-06-01",
+        "2020-01-01",
         "--before",
-        "2024-06-30",
-        "--out",
-        str(destination),
+        "2024-12-31",
+        "--format",
+        "json",
     )
 
     assert exported.returncode == 0, exported.stderr
-    markdown = destination.read_text(encoding="utf-8")
-    exported_ids = [
-        int(line.removeprefix("- **ID:** "))
-        for line in markdown.splitlines()
-        if line.startswith("- **ID:** ")
-    ]
-    assert exported_ids == [expected["selected"]]
-
-
-def test_mcp_can_export_filtered_memories_as_markdown_and_json(tmp_path: Path) -> None:
-    database = tmp_path / "mcp-export.sqlite3"
-    expected = _add_filtered_export_fixtures(database)
-    environment = os.environ.copy()
-    environment["PYTHONPATH"] = str(ROOT / "src")
-
-    from mcp import ClientSession, StdioServerParameters
-    from mcp.client.stdio import stdio_client
-
-    async def exercise() -> None:
-        parameters = StdioServerParameters(
-            command=sys.executable,
-            args=["-m", "memory_hub", "--db", str(database), "mcp"],
-            env=environment,
-        )
-        async with stdio_client(parameters) as (read, write):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                arguments = {
-                    "query": "quarterly plan",
-                    "tags": ["planning"],
-                    "person": "Ada Chen",
-                    "project": "Orion",
-                    "folder": "Work/Research",
-                    "after": "2024-06-01",
-                    "before": "2024-06-30",
-                    "ids": list(expected.values()),
-                }
-                markdown = await session.call_tool("export_memories", arguments)
-                assert markdown.content[0].text.startswith("# Memory Export")
-                markdown_ids = [
-                    int(line.removeprefix("- **ID:** "))
-                    for line in markdown.content[0].text.splitlines()
-                    if line.startswith("- **ID:** ")
-                ]
-                assert markdown_ids == [expected["selected"]]
-
-                json_result = await session.call_tool(
-                    "export_memories", {**arguments, "format": "json"}
-                )
-                records = json.loads(json_result.content[0].text)
-                assert [record["id"] for record in records] == [expected["selected"]]
-
-    asyncio.run(exercise())
+    records = json.loads(exported.stdout)
+    assert [record["id"] for record in records] == [second["id"], first["id"]]

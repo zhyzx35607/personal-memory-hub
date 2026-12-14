@@ -157,7 +157,7 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("--tag", "-t", action="append", default=[], help="按标签筛选，可重复指定")
     export.add_argument("--person", help="按关联人物筛选")
     export.add_argument("--project", help="按关联项目筛选")
-    export.add_argument("--folder", help="按书签文件夹筛选；完整路径会包含子目录")
+    export.add_argument("--folder", help="按书签文件夹筛选；文件夹名可匹配任一层，完整路径会包含子目录")
     export.add_argument("--after", type=_parse_export_date,
                         help="包含此日期及之后的记忆（YYYY-MM-DD）")
     export.add_argument("--before", type=_parse_export_date,
@@ -2194,6 +2194,9 @@ def main(argv: list[str] | None = None) -> int:
                 project=args.project,
                 folder=args.folder,
                 ids=ids or None,
+                person=args.person,
+                project=args.project,
+                folder=args.folder,
             )
             rendered = render_json(records) if args.format == "json" else render_markdown(records)
             if args.out:
