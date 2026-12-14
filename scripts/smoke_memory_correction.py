@@ -137,7 +137,7 @@ def search(base: str, query: str) -> tuple[str, list[dict[str, object]]]:
     return path, results
 
 
-def run_smoke() -> tuple[int, int, int, list[dict[str, object]]]:
+def run_smoke() -> tuple[int, int, int, int, list[dict[str, object]]]:
     calls: list[dict[str, object]] = []
     with tempfile.TemporaryDirectory(prefix="memory-correction-smoke-") as directory:
         database = Path(directory) / "memories.sqlite3"
@@ -274,11 +274,15 @@ def run_smoke() -> tuple[int, int, int, list[dict[str, object]]]:
             )
         finally:
             stop_server(process)
-    return port, initial_pid, restarted_pid, calls
+    return memory_id, port, initial_pid, restarted_pid, calls
 
 
 def write_report(
-    port: int, initial_pid: int, restarted_pid: int, calls: list[dict[str, object]]
+    memory_id: int,
+    port: int,
+    initial_pid: int,
+    restarted_pid: int,
+    calls: list[dict[str, object]],
 ) -> None:
     lines = [
         "# 记忆更正真实服务冒烟记录",
@@ -288,7 +292,7 @@ def write_report(
         "",
         f"- 调用入口：`memory-hub serve --host 127.0.0.1 --port {port} --db <临时数据库>`。",
         f"- 服务进程：首次 PID `{initial_pid}`，重启后 PID `{restarted_pid}`（进程不同）。",
-        "- 记录编号：`1`（临时数据库每次从空库开始）。",
+        f"- 记录编号：`{memory_id}`（从实际创建响应中提取，不依赖固定编号）。",
         "- 判定：更正入口响应正文为新内容；更正前旧词命中原文，更正后及重启后旧词均返回 `[]`，新词均命中同一编号及新正文。",
         "",
         "## 实际调用与响应",
@@ -320,8 +324,8 @@ def write_report(
 
 
 def main() -> int:
-    port, initial_pid, restarted_pid, calls = run_smoke()
-    write_report(port, initial_pid, restarted_pid, calls)
+    memory_id, port, initial_pid, restarted_pid, calls = run_smoke()
+    write_report(memory_id, port, initial_pid, restarted_pid, calls)
     print("记忆更正真实服务冒烟检查通过：创建、搜索、更正、重启与新旧词复查均通过。")
     print(f"可核验调用记录：{REPORT.relative_to(ROOT)}")
     return 0
