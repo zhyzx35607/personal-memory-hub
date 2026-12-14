@@ -13,6 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from mcp import ClientSession, StdioServerParameters
@@ -20,6 +21,7 @@ from mcp.client.stdio import stdio_client
 
 ROOT = Path(__file__).resolve().parents[1]
 TITLE = "虚构交接演练"
+SELECTED_TITLES = ("虚构无来源记录", "虚构来源记录")
 FIXTURES = (
     {
         "content": "虚构记录甲：保留迁移检查清单。",
@@ -53,46 +55,32 @@ def _json_line(path: Path, value: object) -> None:
         stream.write(json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n")
 
 
-def _sanitized_text(text: str) -> str:
-    replacements = (
-        (FIXTURES[0]["source_url"], "[REDACTED_SOURCE_URL]"),
-        *((fixture["content"], "[REDACTED_CONTENT]") for fixture in FIXTURES),
-        *((fixture["title"], "[REDACTED_TITLE]") for fixture in FIXTURES),
-        *((fixture["note"], "[REDACTED_NOTE]") for fixture in FIXTURES if fixture["note"]),
-        (TITLE, "[REDACTED_TITLE]"),
-    )
-    for original, replacement in replacements:
-        text = text.replace(str(original), replacement)
-    return text
-
-
-def _sanitize(value: object, key: str | None = None) -> object:
-    if key == "source_url" and value:
-        return "[REDACTED_SOURCE_URL]"
-    if key == "content" and isinstance(value, str) and value:
-        return "[REDACTED_CONTENT]"
-    if key == "title" and isinstance(value, str) and value:
-        return "[REDACTED_TITLE]"
-    if key == "notes" and isinstance(value, dict):
-        return {str(note_id): "[REDACTED_NOTE]" for note_id in value}
+def _sanitize(value: object) -> object:
     if isinstance(value, dict):
-        return {str(item_key): _sanitize(item_value, str(item_key)) for item_key, item_value in value.items()}
+        return {str(item_key): _sanitize(item_value) for item_key, item_value in value.items()}
     if isinstance(value, list):
         return [_sanitize(item) for item in value]
-    if isinstance(value, str):
-        return _sanitized_text(value)
     return value
 
 
 def _record_command(
     path: Path,
-    command: list[str],
+    command: list[str] | str,
     returncode: int,
     *,
     expected_termination: bool = False,
+    temporary_paths: tuple[Path, ...] = (),
 ) -> None:
-    rendered = ["<PYTHON>" if index == 0 else part for index, part in enumerate(command)]
-    rendered = ["<TEMP_DB>" if part.startswith("<TEMP_DB>") else part for part in rendered]
+    if isinstance(command, str):
+        rendered: list[str] | str = command
+    else:
+        rendered = ["<PYTHON>" if index == 0 else part for index, part in enumerate(command)]
+        for index, part in enumerate(rendered):
+            if part == "<PYTHON>":
+                continue
+            for temporary_path in sorted(temporary_paths, key=lambda item: len(str(item)), reverse=True):
+                part = part.replace(str(temporary_path), "<TEMP_PATH>")
+            rendered[index] = part
     _json_line(
         path,
         {
@@ -210,6 +198,34 @@ def _assert_handoff(
             raise AssertionError("Handoff Markdown contains an unselected record")
 
 
+def _selection_from_search(
+    results: object,
+    all_records: list[dict[str, object]],
+) -> tuple[list[int], list[dict[str, object]], dict[str, str]]:
+    if not isinstance(results, list):
+        raise AssertionError("Search did not return a result list")
+    records_by_id = {int(record["id"]): record for record in all_records}
+    results_by_title = {
+        str(result["title"]): int(result["id"])
+        for result in results
+        if isinstance(result, dict) and result.get("id") is not None
+    }
+    expected_ids = set(records_by_id)
+    if set(results_by_title.values()) != expected_ids:
+        raise AssertionError("Search results did not return all three fictional records")
+    try:
+        selected_ids = [results_by_title[title] for title in SELECTED_TITLES]
+    except KeyError as error:
+        raise AssertionError("Search results omitted a record intended for selection") from error
+    selected_records = [records_by_id[memory_id] for memory_id in selected_ids]
+    notes_by_title = {str(fixture["title"]): fixture["note"] for fixture in FIXTURES}
+    notes = {
+        str(memory_id): str(notes_by_title[str(record["title"])])
+        for memory_id, record in zip(selected_ids, selected_records, strict=True)
+    }
+    return selected_ids, selected_records, notes
+
+
 def _make_mcp_launcher(path: Path) -> None:
     path.write_text(
         """from __future__ import annotations
@@ -298,13 +314,31 @@ finally:
 async def _exercise_mcp(
     params: StdioServerParameters,
     evidence_path: Path,
-    selected_ids: list[int],
-    notes: dict[str, str],
-) -> tuple[str, str]:
-    arguments = {"ids": selected_ids, "title": TITLE, "notes": notes}
+    all_records: list[dict[str, object]],
+) -> tuple[str, str, list[int], list[dict[str, object]]]:
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
+            search_query = "虚构"
+            search_result = await session.call_tool("search", {"query": search_query, "limit": 20})
+            search_text = _tool_text(search_result)
+            try:
+                search_results = json.loads(search_text)
+            except json.JSONDecodeError as error:
+                raise AssertionError("MCP search did not return JSON") from error
+            _json_line(
+                evidence_path / "mcp_requests_responses.jsonl",
+                {
+                    "entrypoint": "mcp_stdio",
+                    "operation": "search",
+                    "request": {"query": search_query, "limit": 20},
+                    "response": _sanitize(search_results),
+                },
+            )
+            selected_ids, selected_records, notes = _selection_from_search(
+                search_results, all_records
+            )
+            arguments = {"ids": selected_ids, "title": TITLE, "notes": notes}
             preview_result = await session.call_tool("handoff_preview", arguments)
             preview_text = _tool_text(preview_result)
             try:
@@ -334,7 +368,7 @@ async def _exercise_mcp(
                     "response": _sanitize(export_markdown),
                 },
             )
-    return str(preview["markdown"]), export_markdown
+    return str(preview["markdown"]), export_markdown, selected_ids, selected_records
 
 
 def main() -> int:
@@ -342,7 +376,11 @@ def main() -> int:
         tempfile.mkdtemp(prefix="memory-handoff-smoke-evidence-", dir=tempfile.gettempdir())
     )
     command_log = evidence_path / "commands.jsonl"
-    checks: dict[str, object] = {"evidence_directory": str(evidence_path), "checks": {}}
+    checks: dict[str, object] = {
+        "evidence_directory": "<EVIDENCE_DIRECTORY>",
+        "fictional_data": True,
+        "checks": {},
+    }
 
     with tempfile.TemporaryDirectory(prefix="memory-handoff-smoke-") as temporary:
         runtime_path = Path(temporary)
@@ -414,12 +452,20 @@ def main() -> int:
                     raise AssertionError("Promoted source information differs from the capture")
                 all_records.append(promoted)
 
-            selected_ids = [int(all_records[1]["id"]), int(all_records[0]["id"])]
-            selected_records = [all_records[1], all_records[0]]
-            notes = {
-                str(selected_ids[0]): str(FIXTURES[1]["note"]),
-                str(selected_ids[1]): str(FIXTURES[0]["note"]),
-            }
+            search_query = "虚构"
+            search_route = "/api/search?" + urlencode({"q": search_query, "limit": 20})
+            _, search_response = _request_http(
+                evidence_path,
+                base_url,
+                "search_memories_for_handoff",
+                search_route,
+                method="GET",
+            )
+            if not isinstance(search_response, dict):
+                raise AssertionError("HTTP search did not return JSON")
+            selected_ids, selected_records, notes = _selection_from_search(
+                search_response.get("results"), all_records
+            )
             payload = {"ids": selected_ids, "title": TITLE, "notes": notes}
             _, preview_response = _request_http(
                 evidence_path,
@@ -448,12 +494,13 @@ def main() -> int:
             if http_export != http_preview:
                 raise AssertionError("HTTP preview and export Markdown differ")
             (evidence_path / "http_preview.md").write_text(
-                _sanitized_text(http_preview), encoding="utf-8"
+                http_preview, encoding="utf-8"
             )
             (evidence_path / "http_export.md").write_text(
-                _sanitized_text(http_export), encoding="utf-8"
+                http_export, encoding="utf-8"
             )
             checks["checks"] = {
+                "http_search_then_explicit_id_selection": True,
                 "http_selection_order": True,
                 "http_selected_content_and_notes": True,
                 "http_timestamps_and_source_handling": True,
@@ -468,23 +515,26 @@ def main() -> int:
                 args=[str(launcher), str(command_log), str(database)],
                 env=environment,
             )
-            mcp_preview, mcp_export = asyncio.run(
-                _exercise_mcp(mcp_params, evidence_path, selected_ids, notes)
+            mcp_preview, mcp_export, mcp_selected_ids, mcp_selected_records = asyncio.run(
+                _exercise_mcp(mcp_params, evidence_path, all_records)
             )
-            _assert_handoff(mcp_preview, selected_ids, selected_records, notes, excluded)
+            if mcp_selected_ids != selected_ids:
+                raise AssertionError("HTTP and MCP search selected different memory IDs")
+            _assert_handoff(mcp_preview, mcp_selected_ids, mcp_selected_records, notes, excluded)
             if mcp_export != mcp_preview:
                 raise AssertionError("MCP preview and export Markdown differ")
             if mcp_preview != http_preview:
                 raise AssertionError("HTTP and MCP handoff Markdown differ")
             (evidence_path / "mcp_preview.md").write_text(
-                _sanitized_text(mcp_preview), encoding="utf-8"
+                mcp_preview, encoding="utf-8"
             )
             (evidence_path / "mcp_export.md").write_text(
-                _sanitized_text(mcp_export), encoding="utf-8"
+                mcp_export, encoding="utf-8"
             )
             checks["checks"].update(
                 {
                     "mcp_selection_order": True,
+                    "mcp_search_then_explicit_id_selection": True,
                     "mcp_selected_content_and_notes": True,
                     "mcp_timestamps_and_source_handling": True,
                     "mcp_excluded_unselected_record": True,
@@ -498,11 +548,12 @@ def main() -> int:
                 command_log,
                 [sys.executable, "-c", "<fresh-process database integrity check>", "<TEMP_DB>"],
                 verifier.returncode,
+                temporary_paths=(runtime_path,),
             )
             if verifier.returncode != 0:
                 raise AssertionError(
                     "Fresh-process database integrity check failed: "
-                    + _sanitized_text(verifier.stderr.strip())
+                    + verifier.stderr.strip()
                 )
             integrity = json.loads(verifier.stdout)
             if integrity != {"ok": True, "count": 3}:
@@ -526,8 +577,14 @@ def main() -> int:
                 http_command,
                 int(server_code),
                 expected_termination=(server_code in (-15, 143)),
+                temporary_paths=(runtime_path,),
             )
 
+    _record_command(
+        command_log,
+        "uv sync && uv run python scripts/smoke_memory_handoff.py",
+        0,
+    )
     (evidence_path / "summary.json").write_text(
         json.dumps(_sanitize(checks), ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",

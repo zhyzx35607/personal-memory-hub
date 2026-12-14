@@ -228,9 +228,13 @@ handoff_preview(ids=[101, 102], title="示例交接")
 handoff_export(ids=[101, 102], title="示例交接")
 ```
 
-预览和导出只读取明确选择的现有记忆，不会由模型生成或补充事实，也不会修改记忆库或自动发送文档。生成的 Markdown 可在检查后由你自行保存或分享。安装项目依赖后，可运行以下冒烟脚本验证本地预览和导出流程；临时产物写入 `$TMPDIR`：
+预览和导出只读取明确选择的现有记忆，不会由模型生成或补充事实，也不会修改记忆库或自动发送文档。生成的 Markdown 可在检查后由你自行保存或分享。安装项目依赖后，可运行以下冒烟脚本：它会在临时 SQLite 数据库中录入三条虚构记忆，通过真实 HTTP API 和 MCP 调用搜索并按编号选择两条，验证预览、下载、来源信息和未选记录隔离，并在新进程中确认原记录未变。请求、响应和 Markdown 示例保存在 `$TMPDIR` 下的证据目录；示例内容均为虚构数据，临时文件路径会脱敏：
+
+导出的 Markdown 包含所选记忆及其已有来源信息，可能含有敏感内容。分享前请检查文档内容和接收对象，并妥善保存或分享导出文件。
 
 ```sh
+export UV_PROJECT_ENVIRONMENT="${TMPDIR:?请先设置临时目录}/memory-handoff-venv"
+export UV_CACHE_DIR="${TMPDIR:?请先设置临时目录}/uv-cache"
 uv sync && uv run python scripts/smoke_memory_handoff.py
 ```
 
