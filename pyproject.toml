@@ -31,4 +31,4 @@ testpaths = ["tests", "src"]
 select = ["E4", "E7", "E9", "F", "I"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/memory_hub"]
+packages = ["src/memory_hub", "src/personal_memory_hub"]

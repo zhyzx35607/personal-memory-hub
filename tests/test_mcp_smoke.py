@@ -58,6 +58,20 @@ def test_mcp_remember_search_forget_with_real_stdio_client(tmp_path: Path) -> No
                 assert match["source_action"]["tool"] == "get"
                 assert match["source_action"]["note_id"] == note_id
 
+                markdown_export = await session.call_tool(
+                    "export_memories", {"query": "local lunch plans", "tags": ["smoke"]}
+                )
+                assert markdown_export.content[0].text.startswith("# Memory Export")
+                assert content in markdown_export.content[0].text
+
+                json_export = _tool_json(
+                    await session.call_tool(
+                        "export_memories",
+                        {"query": "local lunch plans", "tags": ["smoke"], "format": "json"},
+                    )
+                )
+                assert [record["id"] for record in json_export] == [note_id]
+
                 timeline = _tool_json(
                     await session.call_tool(
                         "timeline", {"query": "local lunch plans", "tag": "smoke"}

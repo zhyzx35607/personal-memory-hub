@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -20,6 +21,23 @@ def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]
         capture_output=True,
         check=False,
     )
+
+
+def memory_snapshot(database: Path) -> tuple[tuple[tuple[object, ...], ...], ...]:
+    with sqlite3.connect(database) as connection:
+        notes = tuple(
+            tuple(row)
+            for row in connection.execute("SELECT * FROM notes ORDER BY id").fetchall()
+        )
+        tags = tuple(
+            tuple(row)
+            for row in connection.execute(
+                """SELECT note_tags.note_id, tags.name
+                   FROM note_tags JOIN tags ON tags.id = note_tags.tag_id
+                   ORDER BY note_tags.note_id, tags.name"""
+            ).fetchall()
+        )
+    return notes, tags
 
 
 def test_export_by_id_writes_markdown_with_source_and_special_characters(
@@ -84,6 +102,38 @@ def test_filtered_export_json_preserves_records_and_empty_result(tmp_path: Path)
         source_url="https://example.com/wrong-keyword",
         created_at="2024-06-20T00:00:00+08:00",
     )
+    markdown_destination = tmp_path / "filtered.md"
+    before_export = memory_snapshot(database)
+
+    markdown_export = run_cli(
+        database,
+        "export",
+        "人工智能",
+        "--tag",
+        "研究",
+        "--after",
+        "2024-06-01",
+        "--before",
+        "2024-06-30",
+        "--format",
+        "markdown",
+        "--out",
+        str(markdown_destination),
+    )
+
+    assert markdown_export.returncode == 0, markdown_export.stderr
+    assert markdown_destination.is_file()
+    markdown = markdown_destination.read_text(encoding="utf-8")
+    assert r'## 复盘 "甲" \{版本: 1\}' in markdown
+    assert included["content"] in markdown
+    assert r"https://example\.com/人工智能?topic=研究&quote=%22" in markdown
+    assert r"2024\-06\-15T10:20:30\+08:00" in markdown
+    assert "中文, 研究" in markdown
+    assert "标签不符" not in markdown
+    assert "日期较晚" not in markdown
+    assert "别的主题" not in markdown
+    assert memory_snapshot(database) == before_export
+
     destination = tmp_path / "filtered.json"
 
     exported = run_cli(
@@ -126,3 +176,56 @@ def test_filtered_export_json_preserves_records_and_empty_result(tmp_path: Path)
 
     assert empty.returncode == 0, empty.stderr
     assert json.loads(empty_destination.read_text(encoding="utf-8")) == []
+
+
+def test_export_ids_keep_order_with_all_filters_beyond_search_limit(tmp_path: Path) -> None:
+    database = tmp_path / "filtered-ids.sqlite3"
+    store = MemoryStore(database)
+    shared_fields = {
+        "tags": ["shared"],
+        "people": ["Ada Lovelace"],
+        "project": "Memory Hub",
+        "record_type": "bookmark",
+        "folder_path": "Work/Reading/Archive",
+    }
+    first = store.add(
+        "needle archive item", title="Needle archive item", created_at="2020-01-01T00:00:00+00:00",
+        **shared_fields,
+    )
+    second = store.add(
+        "needle archive item", title="Needle archive item", created_at="2020-01-02T00:00:00+00:00",
+        **shared_fields,
+    )
+    for index in range(500):
+        store.add(
+            "needle archive item", title="Needle archive item",
+            created_at=f"2024-01-01T00:00:{index % 60:02d}+00:00",
+            **shared_fields,
+        )
+
+    exported = run_cli(
+        database,
+        "export",
+        "needle archive",
+        "--id",
+        str(second["id"]),
+        str(first["id"]),
+        "--tag",
+        "shared",
+        "--person",
+        "Ada Lovelace",
+        "--project",
+        "Memory Hub",
+        "--folder",
+        "Work/Reading",
+        "--after",
+        "2020-01-01",
+        "--before",
+        "2024-12-31",
+        "--format",
+        "json",
+    )
+
+    assert exported.returncode == 0, exported.stderr
+    records = json.loads(exported.stdout)
+    assert [record["id"] for record in records] == [second["id"], first["id"]]

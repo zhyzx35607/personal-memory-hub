@@ -43,58 +43,6 @@ def _normalize_record(record: Mapping[str, object]) -> dict[str, object]:
     }
 
 
-def _date_text(value: str | date | None) -> str | None:
-    if value is None:
-        return None
-    try:
-        parsed = value if isinstance(value, date) else date.fromisoformat(value)
-    except (TypeError, ValueError) as error:
-        raise ValueError("Date format must be YYYY-MM-DD") from error
-    return parsed.isoformat()
-
-
-def _matches_record(
-    record: Mapping[str, object],
-    *,
-    query: str,
-    tags: list[str],
-    after: str | None,
-    before: str | None,
-) -> bool:
-    record_tags = {tag.casefold() for tag in _as_tags(record.get("tags"))}
-    if any(tag.casefold() not in record_tags for tag in tags):
-        return False
-
-    created_at = str(record.get("created_at") or "")[:10]
-    if after and created_at < after:
-        return False
-    if before and created_at > before:
-        return False
-
-    terms = re.findall(r"[^\W_]+", query.casefold(), flags=re.UNICODE)
-    if not terms:
-        return True
-    searchable = " ".join(
-        str(record.get(field) or "")
-        for field in (
-            "title",
-            "content",
-            "body",
-            "tags",
-            "source",
-            "source_url",
-            "source_file",
-            "source_conversation_id",
-            "record_type",
-            "people",
-            "project",
-            "projects",
-            "linked_context",
-        )
-    ).casefold()
-    return all(term in searchable for term in terms)
-
-
 def export_memories(
     store: Any,
     *,
@@ -103,51 +51,31 @@ def export_memories(
     after: str | date | None = None,
     before: str | date | None = None,
     ids: Iterable[int | str] | None = None,
+    person: str | None = None,
+    project: str | None = None,
+    folder: str | None = None,
+    date_basis: str = "capture",
 ) -> list[dict[str, object]]:
-    """Return normalized memories matching keyword, tag, date, and ID filters.
+    """Return normalized memories matching search, metadata, date, and ID filters.
 
-    Dates are inclusive and compared against each memory's ``created_at`` date.
-    When IDs are supplied, their order is retained; otherwise store search order
-    is retained.
+    Dates are inclusive and use the requested date basis. When IDs are supplied,
+    their order is retained; otherwise store search order is retained.
     """
     selected_tags = [str(tag).strip() for tag in tags if str(tag).strip()]
-    after_text = _date_text(after)
-    before_text = _date_text(before)
     search_text = str(query or "")
-
-    if ids is None:
-        records = store.search(
-            search_text,
-            tags=selected_tags or None,
-            after=after,
-            before=before,
-            limit=500,
-        )
-        return [_normalize_record(record) for record in records]
-
-    requested_ids: list[int] = []
-    seen_ids: set[int] = set()
-    for memory_id in ids:
-        try:
-            normalized_id = int(memory_id)
-        except (TypeError, ValueError):
-            continue
-        if normalized_id not in seen_ids:
-            seen_ids.add(normalized_id)
-            requested_ids.append(normalized_id)
-
-    exported: list[dict[str, object]] = []
-    for memory_id in requested_ids:
-        record = store.get(memory_id)
-        if record is not None and _matches_record(
-            record,
-            query=search_text,
-            tags=selected_tags,
-            after=after_text,
-            before=before_text,
-        ):
-            exported.append(_normalize_record(record))
-    return exported
+    records = store.search(
+        search_text,
+        tags=selected_tags or None,
+        after=after,
+        before=before,
+        person=person,
+        project=project,
+        folder=folder,
+        date_basis=date_basis,
+        ids=ids,
+        limit=500,
+    )
+    return [_normalize_record(record) for record in records]
 
 
 def _single_line(value: object) -> str:

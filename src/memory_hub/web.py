@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 import html
 import json
 import mimetypes
@@ -4063,7 +4064,7 @@ function clearTimelineFilter(filter) {
 
 function updateTimelineExports(parameters) {
   const exportParameters = new URLSearchParams();
-  for (const key of ['q', 'tag', 'person', 'after', 'before', 'basis']) {
+  for (const key of ['q', 'tag', 'person', 'after', 'before', 'basis', 'month', 'day']) {
     for (const value of parameters.getAll(key)) {
       if (value) exportParameters.append(key, value);
     }
@@ -5514,6 +5515,7 @@ def create_handler(
                     allowed = {
                         "q", "query", "tag", "after", "before", "id", "ids",
                         "format", "person", "project", "folder", "basis", "date_basis",
+                        "month", "day",
                     }
                     unknown = set(values) - allowed
                     if unknown:
@@ -5576,6 +5578,28 @@ def create_handler(
                     before = optional_date("before")
                     if after and before and after > before:
                         raise ValueError("开始日期不能晚于结束日期")
+                    month = scalar(("month",))
+                    month_range: tuple[str, str] | None = None
+                    if month is not None:
+                        if re.fullmatch(r"\d{4}-\d{2}", month) is None:
+                            raise ValueError("month 参数必须使用 YYYY-MM 格式")
+                        try:
+                            year, month_number = map(int, month.split("-"))
+                            month_start = date(year, month_number, 1)
+                            month_end = date(
+                                year, month_number,
+                                calendar.monthrange(year, month_number)[1],
+                            )
+                        except ValueError as error:
+                            raise ValueError("month 参数无效") from error
+                        month_range = (month_start.isoformat(), month_end.isoformat())
+                    day = optional_date("day")
+                    if month_range:
+                        after = max(filter(None, (after, month_range[0])), default=None)
+                        before = min(filter(None, (before, month_range[1])), default=None)
+                    if day:
+                        after = max(filter(None, (after, day)), default=None)
+                        before = min(filter(None, (before, day)), default=None)
                     person = optional_text("person")
                     project = optional_text("project")
                     folder = optional_text("folder")
@@ -5599,33 +5623,18 @@ def create_handler(
                         if len(requested_ids) > 500:
                             raise ValueError("一次最多导出 500 条记忆")
 
-                    search_options = {
-                        "tags": tags,
-                        "after": after,
-                        "before": before,
-                        "person": person,
-                        "project": project,
-                        "folder": folder,
-                        "limit": 500,
-                        "date_basis": date_basis,
-                    }
-                    has_filters = bool(
-                        query or tags or after or before or person or project or folder
+                    records = export_memories(
+                        store,
+                        query=query,
+                        tags=tags,
+                        after=after,
+                        before=before,
+                        ids=requested_ids,
+                        person=person,
+                        project=project,
+                        folder=folder,
+                        date_basis=date_basis,
                     )
-                    if requested_ids is None:
-                        matches = store.search(query, **search_options)
-                        memory_ids = [int(record["id"]) for record in matches]
-                    elif has_filters:
-                        matches = store.search(query, **search_options)
-                        matching_ids = {int(record["id"]) for record in matches}
-                        memory_ids = [
-                            memory_id for memory_id in requested_ids
-                            if memory_id in matching_ids
-                        ]
-                    else:
-                        memory_ids = requested_ids
-
-                    records = export_memories(store, ids=memory_ids)
                     if output_format == "json":
                         output = render_export_json(records)
                         content_type = "application/json; charset=utf-8"
