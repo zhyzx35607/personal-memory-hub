@@ -454,8 +454,37 @@ def main() -> int:
                 raise AssertionError(
                     f"记录详情缺少稳定字段：{detail_before_restart!r}"
                 )
+            expected_detail_content = (
+                f"Smoke fixture content for {range_records[1]['title']}."
+            )
+            if detail_before_restart["content"] != expected_detail_content:
+                raise AssertionError("按编号打开的 API 详情没有返回完整正文")
             if detail_before_restart["created_at"] != range_records[1]["created_at"]:
                 raise AssertionError("记录读取前 created_at 已变化")
+
+            cli_detail = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "memory_hub",
+                    "--db",
+                    str(database),
+                    "show",
+                    str(range_records[1]["id"]),
+                ],
+                cwd=ROOT,
+                env=environment,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            if cli_detail.returncode != 0:
+                raise RuntimeError(
+                    f"按编号打开的 CLI 详情退出码为 {cli_detail.returncode}\n"
+                    f"stdout:\n{cli_detail.stdout}\nstderr:\n{cli_detail.stderr}"
+                )
+            if expected_detail_content not in cli_detail.stdout:
+                raise AssertionError("按编号打开的 CLI 详情没有返回完整正文")
 
             snapshots = {
                 "today": today_review,
