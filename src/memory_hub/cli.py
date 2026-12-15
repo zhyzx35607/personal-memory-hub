@@ -2194,9 +2194,6 @@ def main(argv: list[str] | None = None) -> int:
                 project=args.project,
                 folder=args.folder,
                 ids=ids or None,
-                person=args.person,
-                project=args.project,
-                folder=args.folder,
             )
             rendered = render_json(records) if args.format == "json" else render_markdown(records)
             if args.out:
