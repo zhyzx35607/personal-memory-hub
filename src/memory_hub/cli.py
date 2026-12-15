@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from memory_hub.projects.cli import add_project_parser, run_project
 from memory_hub.store import MemoryStore, default_db_path
@@ -211,6 +213,15 @@ def build_parser() -> argparse.ArgumentParser:
     timeline.add_argument("--tag", "-t", action="append", default=[], help="按标签筛选，可重复指定")
     timeline.add_argument("--after", "--from", dest="after", help="包含此日期及之后的记录（YYYY-MM-DD）")
     timeline.add_argument("--before", "--to", dest="before", help="包含此日期及之前的记录（YYYY-MM-DD）")
+    timeline_ranges = timeline.add_mutually_exclusive_group()
+    timeline_ranges.add_argument(
+        "--today", dest="date_range", action="store_const", const="today",
+        help="只显示本地今天记录的记忆",
+    )
+    timeline_ranges.add_argument(
+        "--last-seven-days", dest="date_range", action="store_const", const="last-seven-days",
+        help="显示本地最近七个日历日（含今天）的记忆",
+    )
     timeline.add_argument("--basis", choices=("capture", "occurrence"), default="capture",
                           help="按记录日期或事件日期分组筛选（默认：capture）")
     timeline.add_argument("--format", choices=("text", "markdown", "json"), default="text",
@@ -1019,8 +1030,7 @@ def _print_search_result(value: object, json_output: bool, timeline: bool) -> No
 def _timeline_markdown(
     value: dict[str, object], after: str | None, before: str | None
 ) -> str:
-    basis = str(value.get("basis", "capture"))
-    basis_label = "事件日期" if basis == "occurrence" else "记录日期"
+    basis_label = "事件日期" if value.get("basis") == "occurrence" else "记录日期"
     lines = [f"# 记忆时间线（按{basis_label}）"]
     if after or before:
         lines.extend(["", f"日期范围：{after or '最早'} 至 {before or '最近'}"])
@@ -1033,40 +1043,84 @@ def _timeline_markdown(
             title = str(record.get("title") or f"记忆 #{identifier}")
             link_title = title.replace("\\", "\\\\").replace("]", "\\]")
             lines.extend(["", f"### [{link_title}](/records/{identifier})"])
-            captured = str(record.get("created_at", ""))[:10]
-            lines.append(f"记录日期：{captured}" if captured else "记录日期不可用")
-            occurrence = record.get("occurrence_date")
-            if occurrence:
-                lines.append(f"事件日期：{occurrence}")
-            elif basis == "occurrence":
-                lines.append("未设置事件日期，按记录日期显示")
-            tags = record.get("tags") or []
-            if tags:
-                lines.append(f"标签：{', '.join(str(tag) for tag in tags)}")
-            content = str(record.get("content", "")).strip()
-            if content:
-                lines.extend(["", content])
+            lines.append(f"记录时间：{_timeline_created_at(record)} · 编号：{identifier}")
+            snippet = str(record.get("snippet") or record.get("content") or "").strip()
+            if snippet:
+                lines.extend(["", snippet])
+            lines.append(f"全文：`memory-hub show {identifier}`")
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _timeline_created_at(record: dict[str, object]) -> str:
+    created_at = str(record.get("created_at") or "")
+    if not created_at:
+        return "记录时间不可用"
+    try:
+        parsed = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+    except ValueError:
+        return created_at
+    return parsed.astimezone().strftime("%Y-%m-%d %H:%M %Z")
+
+
+def _local_timezone_name() -> str | None:
+    configured = os.environ.get("TZ", "").lstrip(":")
+    if configured:
+        try:
+            ZoneInfo(configured)
+        except (ValueError, ZoneInfoNotFoundError):
+            pass
+        else:
+            return configured
+
+    localtime_path = Path("/etc/localtime")
+    try:
+        resolved_path = localtime_path.resolve(strict=True)
+        zoneinfo_root = Path("/usr/share/zoneinfo").resolve(strict=True)
+        return resolved_path.relative_to(zoneinfo_root).as_posix()
+    except (OSError, ValueError):
+        return None
+
+
+def _timeline_date_bounds(
+    args: argparse.Namespace, timezone_name: str | None
+) -> tuple[str | None, str | None]:
+    if args.date_range is None:
+        return args.after, args.before
+
+    local_today = (
+        datetime.now(ZoneInfo(timezone_name)).date()
+        if timezone_name is not None
+        else datetime.now().astimezone().date()
+    )
+    after = local_today
+    if args.date_range == "last-seven-days":
+        after -= timedelta(days=6)
+    return after.isoformat(), local_today.isoformat()
 
 
 def _run_timeline(
     args: argparse.Namespace, store: MemoryStore, parser: argparse.ArgumentParser
 ) -> int:
+    if args.date_range and (args.after is not None or args.before is not None):
+        parser.error("--today 和 --last-seven-days 不能与 --after 或 --before 同时使用")
     if args.out and args.format != "markdown":
         parser.error("使用 --out 时必须指定 --format markdown")
     if args.out and args.json_output:
         parser.error("--out 不能与 --json 同时使用")
+    timezone_name = _local_timezone_name()
+    after, before = _timeline_date_bounds(args, timezone_name)
     timeline = store.timeline(
         args.query,
         tags=args.tag,
-        after=args.after,
-        before=args.before,
+        after=after,
+        before=before,
         basis=args.basis,
+        timezone_name=timezone_name,
     )
     if args.json_output or args.format == "json":
         _print_json(timeline)
     elif args.format == "markdown":
-        markdown = _timeline_markdown(timeline, args.after, args.before)
+        markdown = _timeline_markdown(timeline, after, before)
         if args.out:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(markdown, encoding="utf-8")
@@ -1079,8 +1133,13 @@ def _run_timeline(
         for group in timeline["groups"]:
             print(f"\n{group['date']}")
             for record in group["results"]:
-                print(_format_note(record))
-                print(f"打开：/records/{record['id']}\n")
+                identifier = record.get("id")
+                title = str(record.get("title") or f"记忆 #{identifier}")
+                snippet = str(record.get("snippet") or "").strip()
+                print(f"#{identifier}  {_timeline_created_at(record)}  {title}")
+                if snippet:
+                    print(f"  {snippet}")
+                print(f"  全文：memory-hub show {identifier}\n")
     return 0
 
 

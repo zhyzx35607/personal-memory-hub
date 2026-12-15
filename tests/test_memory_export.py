@@ -11,9 +11,15 @@ from memory_hub.store import MemoryStore
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+def run_cli(
+    database: Path,
+    *arguments: str,
+    local_timezone: str | None = None,
+) -> subprocess.CompletedProcess[str]:
     environment = os.environ.copy()
     environment["PYTHONPATH"] = str(ROOT / "src")
+    if local_timezone is not None:
+        environment["TZ"] = local_timezone
     return subprocess.run(
         [sys.executable, "-m", "memory_hub", "--db", str(database), *arguments],
         cwd=ROOT,
@@ -180,6 +186,7 @@ def test_filtered_export_json_preserves_records_and_empty_result(tmp_path: Path)
         "markdown",
         "--out",
         str(markdown_destination),
+        local_timezone="Asia/Shanghai",
     )
 
     assert markdown_export.returncode == 0, markdown_export.stderr
@@ -211,6 +218,7 @@ def test_filtered_export_json_preserves_records_and_empty_result(tmp_path: Path)
         "json",
         "--out",
         str(destination),
+        local_timezone="Asia/Shanghai",
     )
 
     assert exported.returncode == 0, exported.stderr

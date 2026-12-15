@@ -483,7 +483,30 @@ memory-hub --db "$bookmark_db" search "MDN 中文文档" --folder "学习资料/
 uv run python scripts/smoke-daily-review.py
 ```
 
-“按日回顾”用于浏览指定日期保存的记忆。浏览器首页导航提供入口，页面默认显示当天记录，可选择其他日期并在当天记录中搜索关键词。打开结果可进入原始记忆详情。也可通过 `?date=YYYY-MM-DD&q=关键词` 指定日期和搜索词，例如 `/daily-review?date=2026-12-07&q=发布`。
+“按日回顾”可通过 `timeline` 命令或 JSON API 按记录日期查找记忆。命令默认使用本机本地日期，`--today` 查看今天保存的记录，`--last-seven-days` 查看包含今天在内的最近七个日历日。使用 `--after` 和 `--before` 可指定包含首尾日期的范围，也能叠加关键词和标签筛选。以下示例使用脱敏的客户与项目代称，并在独立 SQLite 数据库中演练日期查找和查看全文：
+
+```sh
+demo_db=./date-review-demo.sqlite3
+uv run memory-hub --db "$demo_db" add \
+  "客户甲的项目乙备份恢复检查通过，耗时 12 分钟。客户和项目名称均为脱敏代称。" \
+  --title "备份检查" \
+  --tag 工作
+today=$(date +%F)
+uv run memory-hub --db "$demo_db" timeline --today
+uv run memory-hub --db "$demo_db" timeline --last-seven-days
+uv run memory-hub --db "$demo_db" timeline --after "$today" --before "$today"
+uv run memory-hub --db "$demo_db" show 1
+```
+
+`show` 会按编号显示完整正文。新建空数据库中的首条记忆编号为 `1`；若数据库已有记录，请使用 `timeline` 输出中的编号替换它。也可运行 `timeline` 并添加关键词、`--after`、`--before` 或 `--tag` 组合筛选。
+
+HTTP JSON API 提供相同的日期范围查询。启动服务后，`GET /api/timeline?range=today` 和 `GET /api/timeline?range=last-seven-days` 分别返回本地今天和最近七个日历日的分组结果；也可用 `after` 和 `before` 参数传入包含边界的 `YYYY-MM-DD` 日期。API 默认采用服务进程的本地时区，可通过 `timezone` 参数指定 IANA 时区：
+
+```sh
+curl 'http://127.0.0.1:8000/api/timeline?range=today'
+curl 'http://127.0.0.1:8000/api/timeline?range=last-seven-days'
+curl 'http://127.0.0.1:8000/api/timeline?after=2026-12-07&before=2026-12-15&timezone=Asia%2FShanghai'
+```
 
 周回顾页可选择起始日期并生成连续 7 天的回顾，页面会按主题整理该周的记忆。每条回顾内容保留原记忆详情入口，点击后可查看完整正文、标签和来源信息。也可通过 `?week_start=YYYY-MM-DD` 指定周起始日，例如 `/weekly-review?week_start=2026-12-01`。
 

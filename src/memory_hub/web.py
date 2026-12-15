@@ -8,12 +8,13 @@ import json
 import mimetypes
 import re
 import sqlite3
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from email import policy
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from memory_hub.bookmark_import import parse_bookmark_html, preview_bookmarks
 from memory_hub.bookmark_urls import bookmark_url_key
@@ -6065,6 +6066,38 @@ def create_handler(
                 query = values.get("q", values.get("query", values.get("text", [""])))[0]
                 try:
                     if parsed.path == "/api/timeline":
+                        timeline_basis = values.get(
+                            "basis", values.get("date_basis", ["capture"])
+                        )[0]
+                        timeline_after = values.get("after", values.get("from", [None]))[0]
+                        timeline_before = values.get("before", values.get("to", [None]))[0]
+                        timezone_name = values.get("timezone", [None])[0]
+                        date_ranges = values.get("range", [])
+                        if len(date_ranges) > 1:
+                            raise ValueError("日期范围预设只能指定一次")
+                        if date_ranges:
+                            date_range = date_ranges[0]
+                            if date_range not in {"today", "last-seven-days"}:
+                                raise ValueError("日期范围预设必须是 today 或 last-seven-days")
+                            if timeline_after is not None or timeline_before is not None:
+                                raise ValueError("日期范围预设不能与 after 或 before 日期边界同时使用")
+                            normalized_basis = timeline_basis.strip().casefold()
+                            if normalized_basis not in {"capture", "captured"}:
+                                raise ValueError("日期范围预设必须使用 capture 日期依据")
+                            try:
+                                local_today = (
+                                    datetime.now(ZoneInfo(timezone_name)).date()
+                                    if timezone_name is not None
+                                    else date.today()
+                                )
+                            except (TypeError, ValueError, ZoneInfoNotFoundError) as error:
+                                raise ValueError("时区必须是有效的 IANA 时区名称") from error
+                            timeline_before = local_today.isoformat()
+                            timeline_after = (
+                                local_today.isoformat()
+                                if date_range == "today"
+                                else (local_today - timedelta(days=6)).isoformat()
+                            )
                         timeline_tags = []
                         for raw_tag in values.get("tag", []):
                             for part in re.split(r"[,，]", raw_tag):
@@ -6075,9 +6108,10 @@ def create_handler(
                             query,
                             tags=timeline_tags,
                             person=values.get("person", [None])[0],
-                            after=values.get("after", values.get("from", [None]))[0],
-                            before=values.get("before", values.get("to", [None]))[0],
-                            basis=values.get("basis", values.get("date_basis", ["capture"]))[0],
+                            after=timeline_after,
+                            before=timeline_before,
+                            basis=timeline_basis,
+                            timezone_name=timezone_name,
                         )
                         for group in timeline["groups"]:
                             for record in group["results"]:

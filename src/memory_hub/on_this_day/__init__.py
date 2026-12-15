@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date, datetime, timedelta
 from typing import Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -77,24 +78,20 @@ def on_this_day_review(
         raise ValueError("回顾范围必须是 day（往年今日）或 week（相邻七天）")
     selected_tags = _selected_tags(tags)
     annual_days = _annual_days(selected_date, normalized_mode)
-    # Timestamps can carry UTC or another explicit offset. Search a small buffer
-    # around the recurring days in SQL, then apply the exact local-date match.
-    candidate_days: set[str] = set()
-    for month_day in annual_days:
-        month, day = (int(part) for part in month_day.split("-"))
-        candidate = date(2000, month, day)
-        candidate_days.update(
-            (candidate + timedelta(days=offset)).strftime("%m-%d")
-            for offset in range(-2, 3)
-        )
-
-    conditions: list[str] = []
-    parameters: list[object] = []
+    # Parse capture dates before loading full records so supported ISO timestamp
+    # forms are handled consistently, including compact and ISO week dates.
+    capture_dates: dict[int, date] = {}
     with store._connection() as connection:
-        placeholders = ", ".join("?" for _ in candidate_days)
-        conditions.append(f"substr(notes.created_at, 6, 5) IN ({placeholders})")
-        parameters.extend(sorted(candidate_days))
+        capture_rows = connection.execute("SELECT id, created_at FROM notes").fetchall()
+        for row in capture_rows:
+            local_date = store._capture_date(str(row["created_at"]), timezone)
+            if local_date.strftime("%m-%d") in annual_days:
+                capture_dates[int(row["id"])] = local_date
 
+        conditions = [
+            "notes.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))"
+        ]
+        parameters: list[object] = [json.dumps(list(capture_dates))]
         if selected_tags:
             placeholders = ", ".join("?" for _ in selected_tags)
             conditions.append(
@@ -115,18 +112,7 @@ def on_this_day_review(
 
     grouped: dict[int, list[dict[str, object]]] = {}
     for record in records:
-        created_at = str(record["created_at"])
-        timestamp = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
-        if timestamp.tzinfo:
-            local_date = (
-                timestamp.astimezone(timezone).date()
-                if timezone
-                else timestamp.astimezone().date()
-            )
-        else:
-            local_date = timestamp.date()
-        if local_date.strftime("%m-%d") not in annual_days:
-            continue
+        local_date = capture_dates[int(record["id"])]
         content = str(record["content"] or "").strip()
         snippet = content[:180] + ("…" if len(content) > 180 else "")
         year = local_date.year
