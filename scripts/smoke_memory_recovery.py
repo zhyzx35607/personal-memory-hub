@@ -48,6 +48,51 @@ def _check_record(record: object, expected: dict[str, object], context: str) -> 
         raise AssertionError(f"{context}标签不匹配：{record.get('tags')!r}")
 
 
+def _start_server(database: Path, environment: dict[str, str], port: int) -> subprocess.Popen[bytes]:
+    server = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "memory_hub",
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--db",
+            str(database),
+        ],
+        cwd=ROOT,
+        env=environment,
+        stdout=subprocess.DEVNULL,
+        stderr=None,
+    )
+    deadline = time.monotonic() + 30
+    base_url = f"http://127.0.0.1:{port}"
+    while True:
+        if server.poll() is not None:
+            raise RuntimeError("serve 命令提前退出")
+        try:
+            with urlopen(base_url + "/", timeout=1) as response:
+                response.read(1)
+            return server
+        except (OSError, URLError):
+            if time.monotonic() >= deadline:
+                server.terminate()
+                server.wait(timeout=5)
+                raise RuntimeError("等待 serve 页面启动超时")
+            time.sleep(0.1)
+
+
+def _stop_server(server: subprocess.Popen[bytes]) -> None:
+    server.terminate()
+    try:
+        server.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        server.kill()
+        server.wait(timeout=5)
+
+
 def main() -> int:
     query = "人工智能"
     matching_tag = "恢复验证"
@@ -78,38 +123,8 @@ def main() -> int:
         environment["PYTHONUTF8"] = "1"
         port = _free_port()
         base_url = f"http://127.0.0.1:{port}"
-        server = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "memory_hub",
-                "serve",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(port),
-                "--db",
-                str(database),
-            ],
-            cwd=ROOT,
-            env=environment,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        server = _start_server(database, environment, port)
         try:
-            deadline = time.monotonic() + 10
-            while True:
-                if server.poll() is not None:
-                    raise RuntimeError("serve 命令提前退出")
-                try:
-                    with urlopen(base_url + "/", timeout=1) as response:
-                        response.read(1)
-                    break
-                except (OSError, URLError):
-                    if time.monotonic() >= deadline:
-                        raise RuntimeError("等待 serve 页面启动超时")
-                    time.sleep(0.1)
-
             identifiers: list[int] = []
             for record in records:
                 captured = _request_json(
@@ -176,14 +191,35 @@ def main() -> int:
             for identifier, expected in zip(identifiers[:2], records[:2], strict=True):
                 _check_record(exported_by_id[identifier], expected, "导出")
         finally:
-            server.terminate()
-            try:
-                server.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                server.kill()
-                server.wait(timeout=5)
+            _stop_server(server)
 
-    print("已通过真实 Web API 验证两条中文记忆的检索、详情和 JSON 导出，标签不匹配记录已排除。")
+        restarted_server = _start_server(database, environment, port)
+        try:
+            restarted_search = _request_json(
+                base_url,
+                f"/api/search?{search_query}",
+            )
+            if not isinstance(restarted_search, dict) or not isinstance(
+                restarted_search.get("results"), list
+            ):
+                raise AssertionError(f"重启后搜索 API 响应格式无效：{restarted_search!r}")
+            restarted_identifiers = {
+                int(result["id"])
+                for result in restarted_search["results"]
+                if isinstance(result, dict) and "id" in result
+            }
+            if restarted_identifiers != matching_identifiers:
+                raise AssertionError(
+                    f"重启后检索结果编号不匹配：{restarted_identifiers!r} != "
+                    f"{matching_identifiers!r}"
+                )
+            for identifier, expected in zip(identifiers[:2], records[:2], strict=True):
+                detail = _request_json(base_url, f"/api/records/{identifier}")
+                _check_record(detail, expected, "重启后详情")
+        finally:
+            _stop_server(restarted_server)
+
+    print("已通过真实 Web API 验证写入、检索、详情、JSON 导出，以及重启服务后的持久化读取。")
     return 0
 
 
