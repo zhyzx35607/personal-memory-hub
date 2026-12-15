@@ -12,6 +12,7 @@ from memory_hub.bookmark_urls import bookmark_url_key
 from memory_hub.store import MemoryStore
 
 BACKUP_VERSION = 1
+JSONL_FORMAT = "memory-hub-jsonl"
 _RECORD_TYPES = {"note", "inbox", "person", "project", "conversation", "bookmark"}
 _RECORD_FIELDS = (
     "title",
@@ -154,7 +155,25 @@ def _validate_payload(payload: object) -> dict[str, Any]:
     records = payload.get("records")
     if not isinstance(records, list):
         raise ValueError("backup records must be a list")
-    return {"version": BACKUP_VERSION, "records": [_normalize_record(item) for item in records]}
+    errors = payload.get("format_errors", [])
+    if not isinstance(errors, list):
+        raise ValueError("backup format_errors must be a list")
+    normalized_errors: list[dict[str, Any]] = []
+    for error in errors:
+        if not isinstance(error, dict):
+            raise ValueError("backup format errors must be objects")
+        line = error.get("line")
+        reason = error.get("reason")
+        if isinstance(line, bool) or not isinstance(line, int) or line < 1:
+            raise ValueError("backup format error line must be a positive integer")
+        if not isinstance(reason, str) or not reason:
+            raise ValueError("backup format error reason must be non-empty text")
+        normalized_errors.append({"line": line, "reason": reason})
+    return {
+        "version": BACKUP_VERSION,
+        "records": [_normalize_record(item) for item in records],
+        "format_errors": normalized_errors,
+    }
 
 
 def _record_from_memory(memory: dict[str, Any]) -> dict[str, Any]:
@@ -173,10 +192,79 @@ def export_backup(store: MemoryStore) -> dict[str, Any]:
     return {"version": BACKUP_VERSION, "records": records}
 
 
+def serialize_backup_jsonl(payload: dict[str, Any]) -> str:
+    """Serialize a portable backup as a versioned JSONL document."""
+    backup = _validate_payload(payload)
+    lines = [json.dumps(
+        {"format": JSONL_FORMAT, "version": BACKUP_VERSION}, ensure_ascii=False
+    )]
+    lines.extend(json.dumps(record, ensure_ascii=False) for record in backup["records"])
+    return "\n".join(lines) + "\n"
+
+
+def _read_jsonl_backup(text: str) -> dict[str, Any]:
+    lines = text.splitlines()
+    if not lines:
+        return {
+            "version": BACKUP_VERSION,
+            "records": [],
+            "format_errors": [{"line": 1, "reason": "missing JSONL header"}],
+        }
+
+    try:
+        header = json.loads(lines[0])
+    except json.JSONDecodeError as error:
+        header = None
+        header_error = f"invalid JSONL header: {error.msg}"
+    else:
+        header_error = "missing or invalid JSONL header"
+
+    if not isinstance(header, dict) or header.get("format") != JSONL_FORMAT:
+        return {
+            "version": BACKUP_VERSION,
+            "records": [],
+            "format_errors": [{"line": 1, "reason": header_error}],
+        }
+    version = header.get("version")
+    if isinstance(version, bool) or version != BACKUP_VERSION:
+        return {
+            "version": BACKUP_VERSION,
+            "records": [],
+            "format_errors": [{
+                "line": 1,
+                "reason": f"unsupported JSONL header version: {version!r}",
+            }],
+        }
+
+    records: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    for line_number, line in enumerate(lines[1:], start=2):
+        if not line.strip():
+            continue
+        try:
+            value = json.loads(line)
+            records.append(_normalize_record(value))
+        except (json.JSONDecodeError, ValueError) as error:
+            reason = error.msg if isinstance(error, json.JSONDecodeError) else str(error)
+            errors.append({"line": line_number, "reason": reason})
+    return {
+        "version": BACKUP_VERSION,
+        "records": records,
+        "format_errors": errors,
+    }
+
+
 def read_backup(path: str | Path) -> dict[str, Any]:
-    """Read and validate a versioned JSON backup file."""
+    """Read and validate a legacy JSON or versioned JSONL backup file."""
     with Path(path).expanduser().open("r", encoding="utf-8-sig") as handle:
-        return _validate_payload(json.load(handle))
+        text = handle.read()
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        payload = None
+    if isinstance(payload, dict) and "records" in payload:
+        return _validate_payload(payload)
+    return _read_jsonl_backup(text)
 
 
 def _semantic_key(record: dict[str, Any]) -> tuple[object, ...]:
@@ -258,7 +346,10 @@ def preview_backup(store: MemoryStore, payload: dict[str, Any]) -> dict[str, Any
     backup = _validate_payload(payload)
     with store._connection() as connection:
         existing = _current_records(store, connection)
-    return _preview_from_records(backup["records"], existing)
+    preview = _preview_from_records(backup["records"], existing)
+    preview["format_errors"] = backup["format_errors"]
+    preview["format_error_count"] = len(backup["format_errors"])
+    return preview
 
 
 def _insert_record(
@@ -365,10 +456,17 @@ def restore_backup(
             note_id = _insert_record(connection, record, preserve_origin_id=preserve_origin_id)
             restored.append({"index": index, "id": note_id})
 
+    counts = dict(preview["counts"])
+    counts.update({
+        "added": len(restored),
+        "skipped": len(skipped),
+        "format_errors": len(backup["format_errors"]),
+    })
     return {
         "version": BACKUP_VERSION,
-        "counts": preview["counts"],
+        "counts": counts,
         "records": preview["records"],
         "restored": restored,
         "skipped": skipped,
+        "format_errors": backup["format_errors"],
     }

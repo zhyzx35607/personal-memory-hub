@@ -129,7 +129,7 @@ memory-hub edit <记录编号> "暂存环境发布窗口改为周二 11 点"
 memory-hub delete <记录编号>
 ```
 
-搜索支持 `--tag`、`--person`、`--project`、`--after YYYY-MM-DD`、`--before YYYY-MM-DD` 和 `--timeline`。加上 `--json` 可输出 JSON。通过 `--db PATH` 或 `MEMORY_HUB_DB` 环境变量可以选择数据库。默认数据库位于 `${XDG_DATA_HOME:-~/.local/share}/memory-hub/memory.db`。
+搜索支持 `--tag`、`--person`、`--project`、`--after YYYY-MM-DD`、`--before YYYY-MM-DD` 和 `--timeline`。加上 `--json` 可输出 JSON。通过 `--db PATH` 或 `MEMORY_HUB_DB` 环境变量可以选择数据库。默认数据库位于 `${XDG_DATA_HOME:-$HOME/.local/share}/memory-hub/memory.db`。
 
 ## 按时间线浏览记忆
 
@@ -285,6 +285,20 @@ python -m json.tool ./backup/六月旅行记忆.json > ./backup/六月旅行记�
 
 导出的 JSON 是记忆记录列表，包含编号、标题、正文、标签、来源和记录时间等字段；它只包含筛选出的记忆，不保存应用中的全部关联数据。
 
+### JSONL 逐行备份与恢复
+
+JSONL 备份首行为格式标识，之后每行保存一条完整记忆，适合逐条检查、传输和恢复。下面从指定的源数据库导出，再预览并恢复到另一数据库；将 `--db` 后的路径替换为自己的 SQLite 文件路径：
+
+```sh
+memory-hub --db ./memory.db backup export --format jsonl --out ./memory-backup.jsonl
+memory-hub --db ./restored-memory.db backup preview ./memory-backup.jsonl
+memory-hub --db ./restored-memory.db backup restore ./memory-backup.jsonl --duplicates skip --conflicts skip
+```
+
+空行会被忽略且不计入格式错误；无法解析的 JSON 行和不符合记录格式的行会记录错误行号与原因，其余有效记录仍可继续处理。预览命令加上 `--json` 可查看格式错误详情。预览先列出新增、重复和冲突项。对重复项或冲突项必须明确指定 `--duplicates skip|keep-both` 或 `--conflicts skip|keep-both`：`skip` 保留目标库原有记录，`keep-both` 则把备份记录作为另一条记忆加入，不覆盖原记录。将两项都设为 `skip` 可安全地重复运行恢复命令。
+
+运行 `python scripts/smoke_memory_jsonl_backup.py` 可通过真实 CLI 和临时 SQLite 数据库验证导出、恢复、重复跳过、格式错误统计及恢复后查询；脚本会自动清理临时文件。
+
 ### 可移植完整备份与恢复
 
 使用 `backup export` 将源数据库中的全部记忆记录导出为可移植备份文件。下面的完整示例会建立两份临时演练数据库，先制造一条同来源冲突，再预览、保留冲突双方，并重复导入验证重复项可安全跳过：
@@ -292,7 +306,7 @@ python -m json.tool ./backup/六月旅行记忆.json > ./backup/六月旅行记�
 ```sh
 mkdir -p ./backup-demo
 memory-hub --db ./backup-demo/source.sqlite3 add '雨天步行时带一把折叠伞' --title '出门提醒' --tag 生活 --tag 出行 --source-url https://example.com/rain --created-at 2026-06-13T09:30:00+08:00
-memory-hub --db ./backup-demo/source.sqlite3 backup export --out ./backup-demo/memory-backup.json
+memory-hub --db ./backup-demo/source.sqlite3 backup export --format json --out ./backup-demo/memory-backup.json
 
 # 目标库已有相同来源但正文不同的记录；先预览冲突，再选择同时保留两条。
 memory-hub --db ./backup-demo/target.sqlite3 add '目标设备已有的雨天提醒' --title '本地版本' --source-url https://example.com/rain
@@ -304,7 +318,7 @@ memory-hub --db ./backup-demo/target.sqlite3 backup preview ./backup-demo/memory
 memory-hub --db ./backup-demo/target.sqlite3 backup restore ./backup-demo/memory-backup.json --duplicates skip
 ```
 
-备份保留记忆记录的编号、标题、正文、标签、来源、类型和时间等信息，可作为 JSON 文件携带到其他设备。它不是 SQLite 数据库文件的逐字节副本；如果数据库旁有 `voice-audio/` 语音附件目录，请另行复制。
+备份保留记忆记录的编号、标题、正文、标签、来源、类型和时间等信息，可作为 JSON 或 JSONL 文件携带到其他设备。它不是 SQLite 数据库文件的逐字节副本；如果数据库旁有 `voice-audio/` 语音附件目录，请另行复制。
 
 迁移真实数据库时，将示例中的源库路径替换为实际的 SQLite 路径。默认源库路径为 `${XDG_DATA_HOME:-$HOME/.local/share}/memory-hub/memory.db`；若使用 `MEMORY_HUB_DB` 或其他 `--db` 路径，请以实际路径为准。将备份文件复制到目标设备后，先预览，再恢复到另一 SQLite 数据库：
 
@@ -721,4 +735,4 @@ python scripts/smoke_month_tag_navigation.py
 
 ## 数据位置与隐私
 
-记录默认写入本机 `${XDG_DATA_HOME:-~/.local/share}/memory-hub/memory.db`。使用 `MEMORY_HUB_DB` 或 `--db PATH` 可切换数据库。应用不会主动上传或遥测记忆内容。
+记录默认写入本机 `${XDG_DATA_HOME:-$HOME/.local/share}/memory-hub/memory.db`。使用 `MEMORY_HUB_DB` 或 `--db PATH` 可切换数据库。应用不会主动上传或遥测记忆内容。
