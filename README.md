@@ -33,7 +33,7 @@
 
 ## 快速开始
 
-全新环境需要 Git 和 `uv`。项目支持 Python 3.10 及更高版本；`uv` 会为项目选择兼容的 Python。
+全新环境需要 Git 和 `uv`。项目支持 Python 3.10 及更高版本；`uv` 会为项目选择兼容的 Python。以下命令从源码目录运行。
 
 Linux 或 macOS 可这样安装 `uv`：
 
@@ -47,7 +47,7 @@ Windows PowerShell 可这样安装：
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
 ```
 
-安装后打开终端，在下面的命令中依次克隆项目、安装锁定依赖，并用独立的示例数据库完成首次保存、检索、导出和冒烟检查：
+安装后重新打开终端，依次克隆项目、进入项目目录、安装锁定依赖，并用独立的示例数据库完成首次保存、检索和导出：
 
 ```sh
 git clone https://github.com/zhyzx35607/personal-memory-hub.git
@@ -57,17 +57,31 @@ uv run memory-hub --help
 uv run memory-hub --db ./quickstart.sqlite3 add "发布后检查备份任务是否完成" --title "备份检查" --tag 快速开始
 uv run memory-hub --db ./quickstart.sqlite3 search "备份任务" --tag 快速开始
 uv run memory-hub --db ./quickstart.sqlite3 export --tag 快速开始 --out ./quickstart-export.md
-uv run python scripts/smoke_memory_recovery.py
-uv run python scripts/smoke-memory-export.py
 ```
 
-记忆恢复冒烟脚本会启动真实 Web 服务，用临时数据库验证中文记忆的保存、搜索、详情、筛选后 JSON 导出，以及停止并重新启动服务后的持久化读取；Markdown 冒烟脚本则验证现有 Markdown 导出。两者都不会改动示例数据库。以上示例数据保存在项目目录下的 `quickstart.sqlite3`，导出文件为 `quickstart-export.md`。启动浏览器页面并使用同一示例库：
+上述保存、检索和导出命令都使用项目目录下的 `quickstart.sqlite3`，不会写入默认个人数据库；导出文件为 `quickstart-export.md`。同一文件会在下次运行时继续使用。启动浏览器页面并打开这份示例数据：
 
 ```sh
 uv run memory-hub serve --db ./quickstart.sqlite3
 ```
 
-然后打开 `http://127.0.0.1:8000`。也可以将命令行安装为全局工具：
+等终端显示服务地址后，在浏览器打开 `http://127.0.0.1:8000`。服务会持续占用当前终端；按 `Ctrl+C` 可正常停止。
+
+### 使用临时 SQLite 数据库验证
+
+安装依赖后，可运行以下检查，验证真实 CLI 和 Web 服务的基本读写流程：
+
+```sh
+uv run python scripts/smoke_ci_memory_recovery.py
+uv run python scripts/smoke_memory_recovery.py
+uv run python scripts/smoke-memory-export.py
+```
+
+`smoke_ci_memory_recovery.py` 会新建临时 SQLite 数据库，通过真实的本机 Web/API 服务写入中文记忆、按关键词搜索并读取完整正文，停止并重新启动服务进程后再次核对正文；成功时仅输出脱敏的通过信息，不打印记忆正文。
+
+`smoke_memory_recovery.py` 还验证筛选后 JSON 导出；`smoke-memory-export.py` 验证 Markdown 和 JSON 导出。三个脚本结束时都会自动清理临时数据，不修改 `quickstart.sqlite3` 或默认个人数据库，也不需要安装浏览器。
+
+也可以将命令行安装为全局工具：
 
 ```sh
 uv tool install git+https://github.com/zhyzx35607/personal-memory-hub.git
@@ -90,6 +104,20 @@ memory-hub serve
 ```
 
 默认地址为 `http://127.0.0.1:8000`。
+
+## 常见问题与恢复
+
+- **提示找不到 `uv` 或 `git`：** 确认安装成功后重新打开终端，再运行 `uv --version` 或 `git --version` 检查命令是否可用。
+- **依赖安装失败：** 确认当前目录是仓库根目录且网络可用，然后重试 `uv sync --locked --group dev`。首次安装需要下载项目依赖。
+- **提示端口已被占用：** 换用其他端口启动，并打开对应地址：
+
+  ```sh
+  uv run memory-hub serve --db ./quickstart.sqlite3 --port 8001
+  ```
+
+  然后访问 `http://127.0.0.1:8001`。保持运行服务的终端窗口打开；关闭服务后页面将无法连接。
+- **网页或命令行看不到刚保存的记录：** 检查读写命令和 `serve` 是否都指向同一个数据库。使用 `--db PATH` 时，每次都传入相同路径；省略它们时应用会使用默认数据库。快速开始示例使用 `quickstart.sqlite3`，与默认个人数据库相互独立。
+- **需要恢复数据或怀疑数据库异常：** 先按 `Ctrl+C` 停止服务，再复制原 SQLite 文件作为备份；不要为了排错直接删除或覆盖个人数据库。若有可移植备份 JSON，可先用 `backup preview` 检查，再按“可移植完整备份与恢复”中的步骤恢复到另一 SQLite 文件。语音附件位于数据库旁的 `voice-audio/` 目录，也应单独保留。
 
 ## 基本使用
 
