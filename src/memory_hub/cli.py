@@ -411,6 +411,22 @@ def build_parser() -> argparse.ArgumentParser:
     for command_parser in (context_commands.choices["list"], context_show, context_save, context_export):
         _add_common_options(command_parser)
 
+    context_card = commands.add_parser(
+        "context-card",
+        help="从选中的记忆生成 Markdown 上下文卡片",
+        description="搜索并按编号选择记忆，预览完整内容后确认导出。",
+    )
+    context_card.add_argument("query", nargs="?", help="可选搜索词，用于查找候选记忆")
+    context_card.add_argument(
+        "--id", dest="memory_ids", type=_parse_positive_id, action="append",
+        metavar="编号", help="按指定顺序选择记忆编号，可重复指定",
+    )
+    context_card.add_argument("--title", default="精选记忆上下文卡片", help="上下文卡片标题")
+    context_card.add_argument("--out", type=Path, required=True, help="Markdown 文件保存路径")
+    context_card.add_argument("--limit", type=int, default=20, help="搜索候选数量（默认：20）")
+    context_card.add_argument("--yes", action="store_true", help="确认导出，无需交互提示")
+    _add_common_options(context_card)
+
     project_packs = commands.add_parser(
         "project-pack", aliases=["project-packs"], help="整理并导出可交接的项目资料包"
     )
@@ -1736,6 +1752,100 @@ def _run_context_pack(args: argparse.Namespace, db_path: str | Path, parser: arg
         return 2
 
 
+def _run_context_card(args: argparse.Namespace, db_path: str | Path) -> int:
+    from memory_hub.context_cards import build_context_card
+
+    if not args.query and not args.memory_ids:
+        print("错误：请提供搜索词或至少一个 --id。", file=sys.stderr)
+        return 2
+    if args.json_output and not args.yes:
+        print("错误：JSON 模式导出时必须明确指定 --yes。", file=sys.stderr)
+        return 2
+    if not args.memory_ids and (args.json_output or not sys.stdin.isatty()):
+        print("错误：非交互模式请使用 --id 指定记忆编号。", file=sys.stderr)
+        return 2
+
+    store = MemoryStore(db_path)
+    try:
+        matches: list[dict[str, object]] = []
+        if args.query:
+            matches = store.search(args.query, limit=args.limit)
+            if not matches and not args.memory_ids:
+                if args.json_output:
+                    _print_json({"matches": [], "exported": False})
+                else:
+                    print("没有找到符合条件的记忆。")
+                return 0
+
+            if not args.json_output:
+                print("搜索结果：" if matches else "没有找到符合条件的记忆。")
+                for index, memory in enumerate(matches, start=1):
+                    title = str(memory.get("title") or f"记忆 #{memory['id']}")
+                    snippet = str(memory.get("snippet") or memory.get("content") or "")
+                    if len(snippet) > 160:
+                        snippet = snippet[:157] + "…"
+                    print(f"{index}. #{memory['id']}  {title}")
+                    if snippet:
+                        print(f"   {snippet}")
+
+        memory_ids = list(args.memory_ids or [])
+        if not memory_ids:
+            selection = input("请输入要加入卡片的结果编号（可用逗号分隔，顺序即卡片顺序）：")
+            try:
+                positions = [
+                    int(value)
+                    for value in selection.replace("，", ",").replace(" ", ",").split(",")
+                    if value.strip()
+                ]
+            except ValueError:
+                print("错误：请选择有效的结果编号。", file=sys.stderr)
+                return 2
+            if not positions:
+                print("没有选择记忆，已取消导出。")
+                return 0
+            if any(position < 1 or position > len(matches) for position in positions):
+                print("错误：所选编号不在搜索结果范围内。", file=sys.stderr)
+                return 2
+            memory_ids = [int(matches[position - 1]["id"]) for position in positions]
+
+        markdown = build_context_card(store, memory_ids, title=args.title)
+        selected_ids = list(dict.fromkeys(memory_ids))
+        output = args.out.expanduser()
+        if not args.json_output:
+            print("\n将导出的完整上下文卡片预览：\n")
+            print(markdown, end="" if markdown.endswith("\n") else "\n")
+            if not args.yes:
+                if not sys.stdin.isatty():
+                    print("错误：非交互模式必须使用 --yes 确认导出。", file=sys.stderr)
+                    return 2
+                answer = input(f"确认导出 {len(selected_ids)} 条记忆到 {output}？[y/N] ")
+                if answer.strip().casefold() not in {"y", "yes", "是"}:
+                    print("已取消导出。")
+                    return 0
+
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(markdown, encoding="utf-8")
+        result = {
+            "memory_ids": selected_ids,
+            "title": args.title,
+            "path": str(output),
+            "exported": True,
+            "markdown": markdown,
+        }
+        if args.json_output:
+            if matches:
+                result["matches"] = matches
+            _print_json(result)
+        else:
+            print(f"已导出上下文卡片：{output}")
+        return 0
+    except (OSError, sqlite3.Error, ValueError) as error:
+        print(f"错误：上下文卡片导出失败：{error}", file=sys.stderr)
+        return 2
+    finally:
+        store.close()
+
+
 def _run_project_pack(args: argparse.Namespace, db_path: str | Path) -> int:
     from memory_hub.project_packs import ProjectPackStore
 
@@ -2218,6 +2328,8 @@ def main(argv: list[str] | None = None) -> int:
             profiles.close()
     if args.command in {"context-pack", "context-packs"}:
         return _run_context_pack(args, db_path, parser)
+    if args.command == "context-card":
+        return _run_context_card(args, db_path)
     if args.command in {"project-pack", "project-packs"}:
         return _run_project_pack(args, db_path)
     if args.command == "cards":

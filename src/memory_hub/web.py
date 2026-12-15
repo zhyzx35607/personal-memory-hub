@@ -7,7 +7,9 @@ import html
 import json
 import mimetypes
 import re
+import secrets
 import sqlite3
+import time
 from datetime import date, datetime, timedelta, timezone
 from email import policy
 from email.parser import BytesParser
@@ -18,6 +20,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from memory_hub.bookmark_import import parse_bookmark_html, preview_bookmarks
 from memory_hub.bookmark_urls import bookmark_url_key
+from memory_hub.context_cards import build_context_card
 from memory_hub.context_packs import ContextPackStore
 from memory_hub.daily_review import (
     daily_entries,
@@ -55,6 +58,7 @@ from memory_hub.weekly_digest import (
 )
 
 _MAX_VOICE_UPLOAD_BYTES = 25 * 1024 * 1024
+_CONTEXT_CARD_PREVIEW_TTL_SECONDS = 300
 
 _TOPIC_DIGEST_LIST_PAGE = r'''<!doctype html>
 <html lang="zh-CN">
@@ -5394,6 +5398,7 @@ def create_handler(
     memory_map = MemoryMapStore(memory_store=store)
     smart_collections = SmartCollectionStore(memory_store=store)
     topic_digests = TopicDigestStore(memory_store=store)
+    pending_context_cards: dict[str, tuple[float, tuple[int, ...], str, str]] = {}
     from memory_hub.duplicate_review import find_groups, mark_kept, merge_records
 
     class Handler(BaseHTTPRequestHandler):
@@ -6061,6 +6066,32 @@ def create_handler(
                 except (ValueError, TypeError, sqlite3.Error) as error:
                     self._json(400, {"error": str(error)})
                 return
+            if parsed.path == "/api/context-cards/search":
+                try:
+                    if len(parsed.query) > 32_768 or re.search(
+                        r"%(?![0-9A-Fa-f]{2})", parsed.query
+                    ):
+                        raise ValueError("搜索参数格式无效")
+                    values = parse_qs(
+                        parsed.query,
+                        keep_blank_values=True,
+                        strict_parsing=True,
+                        max_num_fields=32,
+                    )
+                    if set(values) - {"q", "limit"}:
+                        raise ValueError("包含不支持的上下文卡片搜索参数")
+                    if len(values.get("q", [])) != 1:
+                        raise ValueError("搜索词 q 必须指定一次")
+                    if len(values.get("limit", ["20"])) != 1:
+                        raise ValueError("搜索数量 limit 只能指定一次")
+                    query = values["q"][0].strip()
+                    if not query:
+                        raise ValueError("请输入搜索词")
+                    limit = int(values.get("limit", ["20"])[0])
+                    self._json(200, {"query": query, "results": store.search(query, limit=limit)})
+                except (ValueError, TypeError) as error:
+                    self._json(400, {"error": str(error)})
+                return
             if parsed.path in {"/api/search", "/api/timeline"}:
                 values = parse_qs(parsed.query)
                 query = values.get("q", values.get("query", values.get("text", [""])))[0]
@@ -6167,6 +6198,77 @@ def create_handler(
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path in {"/api/context-cards/preview", "/api/context-cards/export"}:
+                try:
+                    payload = self._body_json()
+                    if parsed.path.endswith("/export"):
+                        if payload.keys() - {"preview_token", "confirmed"}:
+                            raise ValueError("导出只接受预览凭据和明确确认")
+                        if payload.get("confirmed") is not True:
+                            raise ValueError("请先预览完整卡片并明确确认导出")
+                        token = payload.get("preview_token")
+                        if not isinstance(token, str) or not token:
+                            raise ValueError("请先预览完整卡片再确认导出")
+                        now = time.monotonic()
+                        for key, preview in list(pending_context_cards.items()):
+                            if preview[0] <= now:
+                                del pending_context_cards[key]
+                        pending = pending_context_cards.pop(token, None)
+                        if pending is None:
+                            raise ValueError("预览不存在或已过期，请重新生成预览")
+                        _, memory_ids, title, preview_markdown = pending
+                        markdown = build_context_card(store, memory_ids, title=title)
+                        if markdown != preview_markdown:
+                            raise ValueError("预览内容已变化，请重新生成预览并确认")
+                        self._send(200, markdown, "text/markdown; charset=utf-8")
+                    else:
+                        if payload.keys() - {"memory_ids", "title"}:
+                            raise ValueError("预览只接受标题和记忆编号")
+                        title = payload.get("title", "精选记忆上下文卡片")
+                        if not isinstance(title, str):
+                            raise ValueError("上下文卡片标题必须是文本")
+                        raw_ids = payload.get("memory_ids")
+                        if not isinstance(raw_ids, list):
+                            raise ValueError("记忆编号必须是列表")
+                        memory_ids: list[int] = []
+                        for value in raw_ids:
+                            if isinstance(value, bool):
+                                raise ValueError("记忆编号必须是正整数")
+                            if isinstance(value, int):
+                                memory_id = value
+                            elif isinstance(value, str) and value.isascii() and value.isdigit():
+                                memory_id = int(value)
+                            else:
+                                raise ValueError("记忆编号必须是正整数")
+                            if memory_id < 1:
+                                raise ValueError("记忆编号必须是正整数")
+                            if memory_id not in memory_ids:
+                                memory_ids.append(memory_id)
+
+                        markdown = build_context_card(store, memory_ids, title=title)
+                        now = time.monotonic()
+                        for key, preview in list(pending_context_cards.items()):
+                            if preview[0] <= now:
+                                del pending_context_cards[key]
+                        token = secrets.token_urlsafe(24)
+                        pending_context_cards[token] = (
+                            now + _CONTEXT_CARD_PREVIEW_TTL_SECONDS,
+                            tuple(memory_ids),
+                            title,
+                            markdown,
+                        )
+                        self._json(
+                            200,
+                            {
+                                "memory_ids": memory_ids,
+                                "title": title,
+                                "markdown": markdown,
+                                "preview_token": token,
+                            },
+                        )
+                except (ValueError, TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "无效的上下文卡片请求"})
+                return
             if parsed.path == "/api/weekly-reports":
                 try:
                     payload = self._body_json()
