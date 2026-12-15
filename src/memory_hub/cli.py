@@ -172,8 +172,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     backup = commands.add_parser("backup", help="导出、预览或恢复便携备份")
     backup_actions = backup.add_subparsers(dest="backup_action", required=True)
-    backup_export = backup_actions.add_parser("export", help="导出便携备份到 JSON 文件")
+    backup_export = backup_actions.add_parser("export", help="导出便携备份到 JSONL 文件")
     backup_export.add_argument("--out", type=Path, required=True, help="备份文件保存路径")
+    backup_export.add_argument(
+        "--format", choices=("jsonl", "json"), default="jsonl",
+        help="导出格式：jsonl（默认）或兼容格式 json",
+    )
     _add_common_options(backup_export)
     backup_preview = backup_actions.add_parser("preview", help="预览备份将新增、重复或冲突的记忆")
     backup_preview.add_argument("path", type=Path, help="便携备份文件路径")
@@ -627,6 +631,7 @@ def _run_backup(args: argparse.Namespace, db_path: str | Path) -> int:
             preview_backup,
             read_backup,
             restore_backup,
+            serialize_backup_jsonl,
         )
     except ImportError as error:
         print(f"错误：便携备份功能无法加载：{error}", file=sys.stderr)
@@ -638,7 +643,11 @@ def _run_backup(args: argparse.Namespace, db_path: str | Path) -> int:
             payload = export_backup(store)
             destination = args.out.expanduser()
             destination.parent.mkdir(parents=True, exist_ok=True)
-            if isinstance(payload, bytes):
+            if args.format == "jsonl":
+                if not isinstance(payload, dict):
+                    raise ValueError("JSONL 导出需要便携备份对象")
+                backup_text = serialize_backup_jsonl(payload)
+            elif isinstance(payload, bytes):
                 backup_text = payload.decode("utf-8")
             elif isinstance(payload, str):
                 backup_text = payload
@@ -668,10 +677,26 @@ def _run_backup(args: argparse.Namespace, db_path: str | Path) -> int:
             duplicates=args.duplicates,
             conflicts=args.conflicts,
         )
+        format_errors = result.get("format_errors", [])
+        if not isinstance(format_errors, list):
+            format_errors = []
+        counts = result.get("counts", {})
+        if not isinstance(counts, dict):
+            counts = {}
+        added = counts.get("added", len(result.get("restored", [])))
+        skipped = counts.get("skipped", len(result.get("skipped", [])))
         if args.json_output:
             _print_json({"preview": preview, "restore": result})
         else:
-            print("备份恢复完成。")
+            for error in format_errors:
+                if isinstance(error, dict):
+                    print(f"格式错误：第 {error.get('line', '?')} 行：{error.get('reason', '未知原因')}")
+            print(
+                "备份恢复完成："
+                f"新增 {added} 条，"
+                f"跳过 {skipped} 条，"
+                f"格式错误 {len(format_errors)} 条。"
+            )
         return 0
     except (OSError, sqlite3.Error, TypeError, ValueError) as error:
         print(f"错误：便携备份操作失败：{error}", file=sys.stderr)

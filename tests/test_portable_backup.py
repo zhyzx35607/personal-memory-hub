@@ -15,6 +15,17 @@ from memory_hub.portable_backup import (
 from memory_hub.store import MemoryStore
 
 
+def _write_jsonl_backup(path: Path, payload: dict[str, object]) -> None:
+    lines = [
+        {"format": "memory-hub-jsonl", "version": 1},
+        *payload["records"],
+    ]
+    path.write_text(
+        "\n".join(json.dumps(line, ensure_ascii=False) for line in lines) + "\n",
+        encoding="utf-8",
+    )
+
+
 def _mixed_backup(tmp_path: Path) -> tuple[MemoryStore, dict[str, object]]:
     source = MemoryStore(tmp_path / "source.sqlite3")
     source.add(
@@ -55,17 +66,30 @@ def test_backup_round_trip_preserves_memory_metadata(tmp_path: Path) -> None:
         "A portable memory body.",
         title="A saved title",
         tags=["travel", "important"],
+        people=["Ada Lovelace", "Grace Hopper"],
+        project="Archive migration",
+        record_type="conversation",
         source_url="https://example.com/story",
+        folder_path="Research/Archives",
         created_at="2023-11-12T13:14:15+08:00",
+        source_file="conversation-export.jsonl",
+        source_conversation_id="conversation-123",
+        source_conversation_branch="branch-456",
+        conversation_messages=[
+            {"role": "user", "content": "Preserve this exchange."},
+            {"role": "assistant", "content": "It survives the backup."},
+        ],
     )
     source.set_occurrence_date(original["id"], "2019-04-05")
     expected = source.get(original["id"])
     assert expected is not None
 
-    backup_path = tmp_path / "portable-backup.json"
-    backup_path.write_text(
-        json.dumps(export_backup(source), ensure_ascii=False), encoding="utf-8"
-    )
+    backup_path = tmp_path / "portable-backup.jsonl"
+    _write_jsonl_backup(backup_path, export_backup(source))
+    lines = backup_path.read_text(encoding="utf-8").splitlines()
+    assert json.loads(lines[0]) == {"format": "memory-hub-jsonl", "version": 1}
+    assert len(lines) == 2
+    assert all(isinstance(json.loads(line), dict) for line in lines)
     payload = read_backup(backup_path)
     target = MemoryStore(tmp_path / "round-trip-target.sqlite3")
 
@@ -76,8 +100,17 @@ def test_backup_round_trip_preserves_memory_metadata(tmp_path: Path) -> None:
     assert result["content"] == expected["content"]
     assert result["title"] == expected["title"]
     assert result["tags"] == expected["tags"]
+    assert result["people"] == expected["people"]
+    assert result["project"] == expected["project"]
+    assert result["record_type"] == expected["record_type"]
     assert result["source_url"] == expected["source_url"]
+    assert result["source_file"] == expected["source_file"]
+    assert result["source_conversation_id"] == expected["source_conversation_id"]
+    assert result["source_conversation_branch"] == expected["source_conversation_branch"]
+    assert result["conversation_messages"] == expected["conversation_messages"]
+    assert result["folder_path"] == expected["folder_path"]
     assert result["created_at"] == expected["created_at"]
+    assert result["updated_at"] == expected["updated_at"]
     assert result["occurrence_date"] == "2019-04-05"
 
 
@@ -96,7 +129,9 @@ def test_backup_preserves_bookmark_folder_and_title_order(tmp_path: Path) -> Non
     expected = source.get(bookmark["id"])
     assert expected is not None
 
-    payload = export_backup(source)
+    backup_path = tmp_path / "repeat-backup.jsonl"
+    _write_jsonl_backup(backup_path, export_backup(source))
+    payload = read_backup(backup_path)
     record = payload["records"][0]
     assert record["bookmark_folders"] == expected["bookmark_folders"]
     assert record["bookmark_titles"] == expected["bookmark_titles"]
@@ -136,6 +171,39 @@ def test_restore_requires_explicit_duplicate_and_conflict_choices(
 
     assert result["skipped"] == [0, 1]
     assert len(export_backup(target)["records"]) == 3
+
+
+def test_jsonl_restore_counts_added_skipped_and_malformed_records(
+    tmp_path: Path,
+) -> None:
+    target, exported = _mixed_backup(tmp_path)
+    original_records = export_backup(target)["records"]
+    backup_path = tmp_path / "mixed-backup.jsonl"
+    _write_jsonl_backup(backup_path, exported)
+    with backup_path.open("a", encoding="utf-8") as handle:
+        handle.write('{"broken":\n{}\n')
+
+    payload = read_backup(backup_path)
+    assert len(payload["records"]) == 3
+    assert [error["line"] for error in payload["format_errors"]] == [5, 6]
+
+    preview = preview_backup(target, payload)
+    assert preview["format_error_count"] == 2
+
+    restored = restore_backup(
+        target, payload, duplicates="skip", conflicts="skip"
+    )
+
+    assert restored["counts"] == {
+        "new": 1,
+        "duplicates": 1,
+        "conflicts": 1,
+        "added": 1,
+        "skipped": 2,
+        "format_errors": 2,
+    }
+    assert len(export_backup(target)["records"]) == 3
+    assert export_backup(target)["records"][:2] == original_records
 
 
 def test_repeated_restore_can_safely_skip_already_imported_record(
