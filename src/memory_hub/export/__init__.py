@@ -58,9 +58,6 @@ def export_memories(
     project: str | None = None,
     folder: str | None = None,
     ids: Iterable[int | str] | None = None,
-    person: str | None = None,
-    project: str | None = None,
-    folder: str | None = None,
     date_basis: str = "capture",
 ) -> list[dict[str, object]]:
     """Return normalized memories matching search, metadata, date, and ID filters.

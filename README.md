@@ -61,7 +61,7 @@ uv run python scripts/smoke_memory_recovery.py
 uv run python scripts/smoke-memory-export.py
 ```
 
-记忆恢复冒烟脚本会启动真实 Web 服务，用临时数据库验证中文记忆的保存、搜索、详情和筛选后 JSON 导出；Markdown 冒烟脚本则验证现有 Markdown 导出。两者都不会改动示例数据库。以上示例数据保存在项目目录下的 `quickstart.sqlite3`，导出文件为 `quickstart-export.md`。启动浏览器页面并使用同一示例库：
+记忆恢复冒烟脚本会启动真实 Web 服务，用临时数据库验证中文记忆的保存、搜索、详情、筛选后 JSON 导出，以及停止并重新启动服务后的持久化读取；Markdown 冒烟脚本则验证现有 Markdown 导出。两者都不会改动示例数据库。以上示例数据保存在项目目录下的 `quickstart.sqlite3`，导出文件为 `quickstart-export.md`。启动浏览器页面并使用同一示例库：
 
 ```sh
 uv run memory-hub serve --db ./quickstart.sqlite3
@@ -244,7 +244,7 @@ memory-hub export "河岸步道" --tag 旅行 --after 2026-06-01 --before 2026-0
 Markdown 会保留记忆的来源和记录时间等元信息；`--out` 仅将导出内容写入目标文件，不会更改源数据库。也可以将相同筛选条件导出为 JSON：
 
 ```sh
-memory-hub export "河岸步道" --tag 旅行 --after 2026-06-01 --before 2026-06-30 --format markdown --out ./backup/六月旅行记忆.md
+memory-hub export "河岸步道" --tag 旅行 --after 2026-06-01 --before 2026-06-30 --format json --out ./backup/六月旅行记忆.json
 ```
 
 运行 `python3 scripts/smoke-memory-export.py` 可使用临时 SQLite 数据库，通过 `python -m personal_memory_hub` 验证真实搜索、按编号与组合筛选导出的 Markdown（包括来源与记录时间）、筛选后的 JSON 及空结果，并核对所有查询与导出前后的源记录和标签未变；脚本结束后会清理临时数据库，不会改动你的记忆库。
