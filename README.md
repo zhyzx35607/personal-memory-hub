@@ -643,7 +643,14 @@ uv run pytest
 python scripts/smoke_ci_memory_recovery.py
 ```
 
-本次 CI 恢复对应的原始提交为 `a34b44ee87c239516fbe2eb5406dc9cf84c5ec6b`。工作流 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 的失败步骤是 `uv run ruff check .`；在仓库根目录执行同一命令即可复现。失败原因是导出函数及其 CLI 调用重复声明 `person`、`project`、`folder` 参数，并且导出测试包含未使用的 `asyncio` 导入，导致 Ruff 报 7 个错误并在后续 pytest 前终止。本次修复删除这些重复声明和无用导入，保留原有测试与断言；工作流文件仅作审计，未为制造假绿灯而修改。
+本次 CI 恢复对应的原始失败记录是 CI 第 137 次运行（Actions run `49411211970`），提交 SHA 为 `a34b44ee87c239516fbe2eb5406dc9cf84c5ec6b`。工作流 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 `uv sync --locked --group dev` 成功后，于 `uv run ruff check .` 步骤失败，因此 pytest 未执行。要在干净环境复现，请检出该失败 SHA，并运行：
+
+```sh
+uv sync --locked --group dev
+uv run ruff check .
+```
+
+根因是导出函数及其 CLI 调用重复声明 `person`、`project`、`folder` 参数，并且导出测试包含未使用的 `asyncio` 导入；基线复现共得到 7 个 Ruff 错误，阻断后续 pytest。本次修复删除重复声明和无用导入，保留原有测试与断言；工作流文件仅作审计，未为制造假绿灯而修改。
 
 也可在已有开发环境中按需运行其他冒烟脚本：
 
