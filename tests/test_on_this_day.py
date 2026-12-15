@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
+from http.server import HTTPServer
 from pathlib import Path
+from threading import Thread
+from urllib.parse import urlencode
+from urllib.request import urlopen
 
 import pytest
 
 from memory_hub.on_this_day import on_this_day_review
 from memory_hub.store import MemoryStore
+from memory_hub.web import create_handler
 
 
 def test_same_month_day_groups_capture_years_and_filters_all_selected_tags(
@@ -107,3 +113,40 @@ def test_missing_timezone_keeps_process_local_date_default(tmp_path: Path) -> No
     result = on_this_day_review(store)
 
     assert result["date"] == datetime.now().astimezone().date().isoformat()
+
+
+def test_on_this_day_api_and_record_api_return_complete_memory_content(
+    tmp_path: Path,
+) -> None:
+    store = MemoryStore(tmp_path / "on-this-day-api.sqlite3")
+    content = "完整正文片段。" * 60
+    memory = store.add(
+        content,
+        title="往年今日完整记录",
+        tags=["回看"],
+        created_at="2016-06-12T10:00:00+00:00",
+    )
+    server = HTTPServer(("127.0.0.1", 0), create_handler(store))
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        query = urlencode(
+            [("date", "2026-06-12"), ("mode", "day"), ("tag", "回看")]
+        )
+        with urlopen(base + "/api/on-this-day?" + query) as response:
+            review = json.load(response)
+        assert review["count"] == 1
+        item = review["groups"][0]["items"][0]
+        assert item["id"] == memory["id"]
+        assert item["content"] == content
+        assert len(item["content"]) > len(item["snippet"])
+
+        with urlopen(base + f"/api/records/{memory['id']}") as response:
+            record = json.load(response)
+        assert record["content"] == content
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+        store.close()

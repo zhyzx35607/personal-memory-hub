@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from memory_hub.bookmark_urls import bookmark_url_key
 
@@ -718,6 +719,7 @@ class MemoryStore:
         folder: str | None = None,
         date_basis: str = "capture",
         ids: Iterable[int | str] | None = None,
+        timezone_name: str | None = None,
     ) -> list[dict[str, object]]:
         """Find memory records with relevance ranking and optional metadata filters."""
         if not 1 <= limit <= 500:
@@ -725,6 +727,7 @@ class MemoryStore:
         normalized_date_basis = date_basis.strip().casefold()
         if normalized_date_basis not in {"capture", "occurrence"}:
             raise ValueError("日期依据必须是 capture（记录日期）或 occurrence（事件日期）")
+        selected_timezone = self._timezone_filter(timezone_name)
         selected_tags = _clean_tags(tags)
         if tag is not None:
             selected_tags.extend(name for name in _clean_tags(tag) if name not in selected_tags)
@@ -744,6 +747,26 @@ class MemoryStore:
                 return []
         after_text = self._date_filter(after)
         before_text = self._date_filter(before)
+        date_filter_ids: list[int] | None = None
+        if after_text or before_text:
+            with self._connection() as connection:
+                date_rows = connection.execute(
+                    "SELECT id, created_at, occurrence_date FROM notes"
+                ).fetchall()
+            date_filter_ids = []
+            for row in date_rows:
+                occurrence_date = row["occurrence_date"]
+                effective_date = (
+                    str(occurrence_date)
+                    if normalized_date_basis == "occurrence" and occurrence_date
+                    else self._capture_date(str(row["created_at"]), selected_timezone).isoformat()
+                )
+                if (after_text is None or effective_date >= after_text) and (
+                    before_text is None or effective_date <= before_text
+                ):
+                    date_filter_ids.append(int(row["id"]))
+            if not date_filter_ids:
+                return []
         match = _fts_query(query)
         if query.strip() and not match:
             return []
@@ -761,19 +784,23 @@ class MemoryStore:
                 "notes.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))"
             )
             filter_parameters.append(json.dumps(selected_ids))
-        date_expression = (
-            "CASE WHEN NULLIF(notes.occurrence_date, '') IS NOT NULL "
-            "THEN notes.occurrence_date "
-            "ELSE substr(notes.created_at, 1, 10) END"
-            if normalized_date_basis == "occurrence"
-            else "substr(notes.created_at, 1, 10)"
-        )
-        if after_text:
-            filters.append(f"{date_expression} >= ?")
-            filter_parameters.append(after_text)
-        if before_text:
-            filters.append(f"{date_expression} <= ?")
-            filter_parameters.append(before_text)
+        if date_filter_ids is not None:
+            filters.append("notes.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))")
+            filter_parameters.append(json.dumps(date_filter_ids))
+        else:
+            date_expression = (
+                "CASE WHEN NULLIF(notes.occurrence_date, '') IS NOT NULL "
+                "THEN notes.occurrence_date "
+                "ELSE substr(notes.created_at, 1, 10) END"
+                if normalized_date_basis == "occurrence"
+                else "substr(notes.created_at, 1, 10)"
+            )
+            if after_text:
+                filters.append(f"{date_expression} >= ?")
+                filter_parameters.append(after_text)
+            if before_text:
+                filters.append(f"{date_expression} <= ?")
+                filter_parameters.append(before_text)
         if person:
             person_filter = (
                 "EXISTS (SELECT 1 FROM json_each(notes.people_json) "
@@ -934,7 +961,7 @@ class MemoryStore:
                     JOIN notes ON notes.id = notes_fts.rowid
                     WHERE notes_fts MATCH ?
                     {' AND ' + ' AND '.join(filters) if filters else ''}
-                    ORDER BY bm25(notes_fts, 8.0, 1.0, 3.0, 5.0, 4.0, 2.0), notes.created_at DESC
+                    ORDER BY bm25(notes_fts, 8.0, 1.0, 3.0, 5.0, 4.0, 2.0), notes.created_at DESC, notes.id DESC
                     LIMIT ?
                     """,
                     (match, *filter_parameters, result_limit),
@@ -953,7 +980,7 @@ class MemoryStore:
                             WHERE ({' OR '.join(related_clauses)})
                             {' AND ' + ' AND '.join(filters) if filters else ''}
                             {exclusion}
-                            ORDER BY notes.created_at DESC LIMIT ?""",
+                            ORDER BY notes.created_at DESC, notes.id DESC LIMIT ?""",
                         (
                             *related_parameters,
                             *filter_parameters,
@@ -974,7 +1001,7 @@ class MemoryStore:
             else:
                 rows = connection.execute(
                     f"SELECT notes.* FROM notes {filter_where} "
-                    "ORDER BY notes.created_at DESC LIMIT ?",
+                    "ORDER BY notes.created_at DESC, notes.id DESC LIMIT ?",
                     (*filter_parameters, result_limit),
                 ).fetchall()
                 notes = [self._note(row, connection) for row in rows]
@@ -1061,19 +1088,23 @@ class MemoryStore:
         project: str | None = None,
         folder: str | None = None,
         neighbors: int = 1,
+        timezone_name: str | None = None,
     ) -> dict[str, object]:
         """Group search cards by date and attach immediately adjacent records."""
         if not 0 <= neighbors <= 5:
             raise ValueError("neighbors must be between 0 and 5")
+        selected_timezone = self._timezone_filter(timezone_name)
         results = self.search(
             query, tag=tag, limit=limit, tags=tags, after=after, before=before,
-            person=person, project=project, folder=folder,
+            person=person, project=project, folder=folder, timezone_name=timezone_name,
         )
         for result in results:
             result["neighbors"] = self._neighbors(int(result["id"]), neighbors, query)
         grouped: dict[str, list[dict[str, object]]] = {}
         for result in results:
-            day = str(result["created_at"])[:10]
+            day = self._capture_date(
+                str(result["created_at"]), selected_timezone
+            ).isoformat()
             grouped.setdefault(day, []).append(result)
         return {
             "query": query,
@@ -1091,6 +1122,7 @@ class MemoryStore:
         before: str | date | None = None,
         basis: str = "capture",
         limit: int = 500,
+        timezone_name: str | None = None,
     ) -> dict[str, object]:
         """Return chronologically grouped memories using capture or occurrence dates.
 
@@ -1105,6 +1137,7 @@ class MemoryStore:
         }.get(normalized_basis, normalized_basis)
         if normalized_basis not in {"capture", "occurrence"}:
             raise ValueError("日期依据必须是 capture（记录日期）或 occurrence（事件日期）")
+        selected_timezone = self._timezone_filter(timezone_name)
         results = self.search(
             query,
             tags=tags,
@@ -1113,10 +1146,13 @@ class MemoryStore:
             before=before,
             limit=limit,
             date_basis=normalized_basis,
+            timezone_name=timezone_name,
         )
         filtered: list[dict[str, object]] = []
         for result in results:
-            capture_date = str(result["created_at"])[:10]
+            capture_date = self._capture_date(
+                str(result["created_at"]), selected_timezone
+            ).isoformat()
             occurrence_date = result.get("occurrence_date")
             has_occurrence_date = bool(occurrence_date)
             effective_date = (
@@ -1175,6 +1211,21 @@ class MemoryStore:
         except ValueError as error:
             raise ValueError("日期格式须为 YYYY-MM-DD") from error
         return parsed.isoformat()
+
+    @staticmethod
+    def _timezone_filter(timezone_name: str | None) -> ZoneInfo | None:
+        if timezone_name is None:
+            return None
+        try:
+            return ZoneInfo(timezone_name)
+        except (TypeError, ValueError, ZoneInfoNotFoundError) as error:
+            raise ValueError("时区必须是有效的 IANA 时区名称") from error
+
+    @staticmethod
+    def _capture_date(created_at: str, timezone: ZoneInfo | None) -> date:
+        timestamp = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+        timestamp = timestamp.astimezone(timezone) if timezone else timestamp.astimezone()
+        return timestamp.date()
 
     def get(self, note_id: int | str) -> dict[str, object] | None:
         """Return one note by its direct identifier, or None when missing."""
