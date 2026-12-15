@@ -652,6 +652,39 @@ uv run ruff check .
 
 根因是导出函数及其 CLI 调用重复声明 `person`、`project`、`folder` 参数，并且导出测试包含未使用的 `asyncio` 导入；基线复现共得到 7 个 Ruff 错误，阻断后续 pytest。本次修复删除重复声明和无用导入，保留原有测试与断言；工作流文件仅作审计，未为制造假绿灯而修改。
 
+### 提交差异与 CI 证据
+
+两个任务提交的完整补丁（含提交元数据、重命名检测和完整上下文）可在仓库根目录复核：
+
+```sh
+git show --format=fuller --patch --find-renames --find-copies --binary e83ae73202e53b6dcebb06486fa4da4acb179913
+git show --format=fuller --patch --find-renames --find-copies --binary e1af3026c399c5c04bf61dfae34575805c6d0b1d
+```
+
+`e83ae73202e53b6dcebb06486fa4da4acb179913` 的父提交是 `a34b44ee87c239516fbe2eb5406dc9cf84c5ec6b`，完整差异涉及 `README.md`、`scripts/smoke_ci_memory_recovery.py`、`src/memory_hub/cli.py`、`src/memory_hub/export/__init__.py` 和 `tests/test_memory_export.py`（113 行新增、12 行删除）。`e1af3026c399c5c04bf61dfae34575805c6d0b1d` 的父提交是 `e83ae73202e53b6dcebb06486fa4da4acb179913`，仅继续调整 `README.md` 与 `scripts/smoke_ci_memory_recovery.py`（47 行新增、19 行删除）。
+
+`tests/test_memory_export.py` 的唯一删除行及其上下文如下；它只是未使用导入，测试函数和断言均未删除或弱化：
+
+```diff
+@@ -1,4 +1,3 @@
+-import asyncio
+ import json
+ import os
+ import sqlite3
+```
+
+基线与最终版本的该测试文件都包含 `36` 个断言；最终文件没有 `skip`、`xfail` 或条件跳过标记。工作流也没有被修改：`git diff --name-status a34b44ee87c239516fbe2eb5406dc9cf84c5ec6b e1af3026c399c5c04bf61dfae34575805c6d0b1d -- .github/workflows` 输出为空，两个提交中的 `.github/workflows/ci.yml` Git blob 均为 `bc4e5f8fd88c31e8165a973e9c2e7bc82018f18a`。
+
+失败运行记录：Actions run `49411211970`（CI 第 137 次）的 `head_sha` 是完整 SHA `a34b44ee87c239516fbe2eb5406dc9cf84c5ec6b`。`uv sync --locked --group dev` 成功后，`uv run ruff check .` 步骤失败并报告 7 个错误，因此 `uv run pytest` 未执行。干净工作树中的准确复现步骤为：
+
+```sh
+git switch --detach a34b44ee87c239516fbe2eb5406dc9cf84c5ec6b
+uv sync --locked --group dev
+uv run ruff check .
+```
+
+成功运行记录：Actions run `49454632257`（工作流 `ci.yml`）的 `head_sha` 是完整 SHA `e1af3026c399c5c04bf61dfae34575805c6d0b1d`，状态为 `Success`；该 SHA 与本次修复的功能最终提交 `e1af302` 精确一致。本证据补充提交只新增审计文档，不改变该功能提交的代码、测试或工作流。
+
 也可在已有开发环境中按需运行其他冒烟脚本：
 
 ```sh
