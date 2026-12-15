@@ -56,12 +56,11 @@ uv sync --locked --group dev
 uv run memory-hub --help
 uv run memory-hub --db ./quickstart.sqlite3 add "发布后检查备份任务是否完成" --title "备份检查" --tag 快速开始
 uv run memory-hub --db ./quickstart.sqlite3 search "备份任务" --tag 快速开始
-uv run memory-hub --db ./quickstart.sqlite3 export --tag 快速开始 --out ./quickstart-export.md
-uv run python scripts/smoke_memory_recovery.py
-uv run python scripts/smoke-memory-export.py
+uv run memory-hub --db ./quickstart.sqlite3 export --tag 快速开始 --format markdown --out ./quickstart-export.md
+uv run python scripts/smoke_ci_memory_recovery.py
 ```
 
-记忆恢复冒烟脚本会启动真实 Web 服务，用临时数据库验证中文记忆的保存、搜索、详情和筛选后 JSON 导出；Markdown 冒烟脚本则验证现有 Markdown 导出。两者都不会改动示例数据库。以上示例数据保存在项目目录下的 `quickstart.sqlite3`，导出文件为 `quickstart-export.md`。启动浏览器页面并使用同一示例库：
+搜索结果应包含“备份检查”；打开 `quickstart-export.md`，可核对标题、正文和“快速开始”标签。以上示例数据保存在项目目录下的 `quickstart.sqlite3`，不会写入默认个人数据库。恢复冒烟脚本通过已安装的真实 CLI 新增中文记忆，在独立进程中重新打开临时数据库查询，并核对现有 Markdown 导出及标签排除项；脚本退出后清理演练数据，具体复现命令见“开发与验证”。启动浏览器页面并使用同一示例库：
 
 ```sh
 uv run memory-hub serve --db ./quickstart.sqlite3
@@ -630,10 +629,26 @@ MCP 工具 `export_memories` 和 `GET /api/export` 均支持关键词、标签�
 
 ## 开发与验证
 
+在仓库根目录执行以下 Linux/macOS shell 命令，可使用 Python 3.12、全新的临时虚拟环境和依赖缓存复现 CI 检查，并运行记忆恢复冒烟验证。`TMPDIR` 保存本次环境和演练数据，不复用已有的 `.venv` 或默认个人记忆库：
+
 ```sh
-uv sync --dev
+export TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/memory-hub-ci.XXXXXX")"
+export UV_PROJECT_ENVIRONMENT="$TMPDIR/memory-hub-venv"
+export UV_CACHE_DIR="$TMPDIR/uv-cache"
+export UV_PYTHON_INSTALL_DIR="$TMPDIR/uv-python"
+uv sync --locked --group dev --python 3.12
 uv run ruff check .
 uv run pytest
+. "$UV_PROJECT_ENVIRONMENT/bin/activate"
+python scripts/smoke_ci_memory_recovery.py
+```
+
+本次 CI 恢复对应的原始提交为 `a34b44ee87c239516fbe2eb5406dc9cf84c5ec6b`。工作流 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 的失败步骤是 `uv run ruff check .`；在仓库根目录执行同一命令即可复现。失败原因是导出函数及其 CLI 调用重复声明 `person`、`project`、`folder` 参数，并且导出测试包含未使用的 `asyncio` 导入，导致 Ruff 报 7 个错误并在后续 pytest 前终止。本次修复删除这些重复声明和无用导入，保留原有测试与断言；工作流文件仅作审计，未为制造假绿灯而修改。
+
+也可在已有开发环境中按需运行其他冒烟脚本：
+
+```sh
+uv sync --locked --group dev
 uv run python scripts/smoke-inbox.py
 uv run python scripts/smoke-markdown-bundle.py
 uv run python scripts/smoke_memory_markdown_export.py
