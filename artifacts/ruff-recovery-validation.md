@@ -18,9 +18,9 @@
 
 ## 冒烟调整及实际验证
 
-旧冒烟验证了真实服务中的写入、搜索、详情和 JSON 导出，但未验证服务进程重启后的持久化。调整后，脚本停止服务并用同一临时 SQLite 文件重新启动，再验证搜索结果和详情；这是区分磁盘持久化与仅存于进程内状态所必需的恢复检查。冒烟通过，无需退回前置修复单。
+旧冒烟验证了真实服务中的写入、搜索、详情和 JSON 导出，但未验证服务进程重启后的持久化。调整后，脚本停止服务并用同一临时 SQLite 文件重新启动，再验证搜索结果和详情；这是区分磁盘持久化与仅存于进程内状态所必需的恢复检查。调整后的冒烟通过，无需退回前置修复单。
 
-最终提交树上的冒烟命令及结果：
+当前代码提交 `912ad32b16f8b18f75cf26216ce0417ef1dc138a` 上的冒烟命令及结果：
 
 ```text
 $ PYTHONPATH=src python3 scripts/smoke_memory_recovery.py
@@ -28,10 +28,27 @@ $ PYTHONPATH=src python3 scripts/smoke_memory_recovery.py
 退出码：0
 ```
 
-另以真实服务执行写入/读取复核。服务启动命令为 `python3 -m memory_hub serve --host 127.0.0.1 --port <临时端口> --db <临时目录>/memory.sqlite3`；启动页返回 HTTP 200。`POST /api/inbox` 写入内容后返回 HTTP 201、编号 `1`；`POST /api/inbox/1/promote` 整理为标题“最终提交记忆恢复验收”后返回 HTTP 200。`GET /api/search?q=记忆&tag=持久化&limit=10` 和 `GET /api/records/1` 均返回 HTTP 200，内容及标签匹配。停止服务（预期由 SIGTERM 结束，子进程码 `-15`）后用相同命令和数据库重启，`GET /api/records/1` 仍返回同一记忆及 HTTP 200；演练命令退出码 `0`。
+另以真实服务完成单条记忆的启动、写入、检索、读取、重启及持久化读取复核（本轮进程实际使用临时数据库，验收后由临时目录清理）：
+
+```text
+$ PYTHONPATH=src python3 -m memory_hub serve --host 127.0.0.1 --port 58329 --db /tmp/memory-hub-final-acceptance.Ty5lNb/memories.sqlite3 >/tmp/memory-hub-final-acceptance.Ty5lNb/server.log 2>&1 &
+启动健康检查：HTTP 200，curl 退出码 0
+$ curl -sS -w '\nHTTP_STATUS=%{http_code}\n' -X POST http://127.0.0.1:58329/api/inbox -H 'Content-Type: application/json' -d '{"content":"最终提交记忆持久化验收正文"}'
+响应编号 1，HTTP 201；curl 退出码 0
+$ curl -sS -w '\nHTTP_STATUS=%{http_code}\n' -X POST http://127.0.0.1:58329/api/inbox/1/promote -H 'Content-Type: application/json' -d '{"title":"最终提交记忆持久化验收","tags":["验收","持久化"]}'
+响应标题“最终提交记忆持久化验收”，正文匹配，HTTP 200；curl 退出码 0
+$ curl -sS -w '\nHTTP_STATUS=%{http_code}\n' 'http://127.0.0.1:58329/api/search?q=%E6%8C%81%E4%B9%85%E5%8C%96&tag=%E9%AA%8C%E6%94%B6&limit=10'
+搜索返回编号 1、标题及标签匹配，HTTP 200；curl 退出码 0
+$ curl -sS -w '\nHTTP_STATUS=%{http_code}\n' http://127.0.0.1:58329/api/records/1
+返回编号 1、标题“最终提交记忆持久化验收”及正文“最终提交记忆持久化验收正文”，HTTP 200；curl 退出码 0
+服务以 SIGTERM 停止，预期退出码 143；同一 serve 命令、端口和 SQLite 文件重启后健康检查 HTTP 200
+$ curl -sS -w '\nHTTP_STATUS=%{http_code}\n' http://127.0.0.1:58329/api/records/1
+重启后仍返回同一编号、标题、正文及标签，HTTP 200；curl 退出码 0
+整段手工 API 演练退出码：0
+```
 
 ## 必需检查
 
-工作流必需命令原样执行：`uv sync --locked --group dev`、`uv run ruff check .`、`uv run pytest`。本地三条命令均因 PyPI 代理证书链 `TemporaryPyPICARoot` 不受信任而退出 `2`（同步和 Ruff 阶段下载 `playwright==1.66.0` 失败；pytest 阶段下载 `httpx-sse==0.4.3` 失败）；未关闭 TLS 校验，也未将这些结果记作通过。对应提交的 GitHub Actions `test` 工作流结果见提交验收结论，不以 API 限流信息代替检查结果。
+工作流必需命令原样执行：`uv sync --locked --group dev`、`uv run ruff check .`、`uv run pytest`。本地三条命令均因 PyPI 代理证书链 `TemporaryPyPICARoot` 不受信任、无法下载 `playwright==1.66.0` 而退出 `2`；未关闭 TLS 校验，也未将这些结果记作通过。`912ad32b16f8b18f75cf26216ce0417ef1dc138a` 的 GitHub Actions push run `49527049274`（run #152）及 `test` job `152481230885` 均为 `completed / success`；必需步骤 `uv sync --locked --group dev`、`uv run ruff check .`、`uv run pytest` 均为 `success`。不以 API 限流信息代替检查结果。
 
 机密扫描命令 `gitleaks detect --source . --no-git --redact --no-banner`：`no leaks found`，退出码 `0`。
