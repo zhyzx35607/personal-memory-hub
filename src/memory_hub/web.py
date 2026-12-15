@@ -6097,6 +6097,10 @@ def create_handler(
                 query = values.get("q", values.get("query", values.get("text", [""])))[0]
                 try:
                     if parsed.path == "/api/timeline":
+                        # Keep blank date values here so ``?date=`` is rejected
+                        # instead of being treated as an omitted filter.
+                        timeline_values = parse_qs(parsed.query, keep_blank_values=True)
+                        date_values = timeline_values.get("date", [])
                         timeline_basis = values.get(
                             "basis", values.get("date_basis", ["capture"])
                         )[0]
@@ -6104,6 +6108,26 @@ def create_handler(
                         timeline_before = values.get("before", values.get("to", [None]))[0]
                         timezone_name = values.get("timezone", [None])[0]
                         date_ranges = values.get("range", [])
+                        if len(date_values) > 1:
+                            raise ValueError("date 参数只能指定一次")
+                        if date_values:
+                            timeline_date = date_values[0]
+                            if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", timeline_date):
+                                raise ValueError("date 参数必须使用 YYYY-MM-DD 格式")
+                            try:
+                                timeline_date = date.fromisoformat(timeline_date).isoformat()
+                            except ValueError as error:
+                                raise ValueError("date 参数必须使用 YYYY-MM-DD 格式") from error
+                            if (
+                                "range" in timeline_values
+                                or "after" in timeline_values
+                                or "before" in timeline_values
+                                or "from" in timeline_values
+                                or "to" in timeline_values
+                            ):
+                                raise ValueError("date 参数不能与 range、after 或 before 同时使用")
+                            timeline_after = timeline_date
+                            timeline_before = timeline_date
                         if len(date_ranges) > 1:
                             raise ValueError("日期范围预设只能指定一次")
                         if date_ranges:
