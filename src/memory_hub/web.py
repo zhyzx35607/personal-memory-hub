@@ -889,6 +889,12 @@ function card(item, terms = [], isNeighbor = false) {
     : sourceHref;
   sourceLink.textContent = isConversation(item) ? '打开完整对话并定位命中消息' : '打开来源记录';
   actions.append(sourceLink);
+  if (item.source_context_action?.href) {
+    const sourceContextLink = document.createElement('a');
+    sourceContextLink.href = item.source_context_action.href;
+    sourceContextLink.textContent = ` · ${item.source_context_action.label || '查看同源记录'}`;
+    actions.append(sourceContextLink);
+  }
   const addToProject = document.createElement('a');
   addToProject.href = `/project-packs?add=${encodeURIComponent(item.id)}`;
   addToProject.textContent = ' · 加入项目资料包';
