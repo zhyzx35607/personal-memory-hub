@@ -319,6 +319,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common_options(expiry_list)
 
+    expiry_review = expiry_actions.add_parser("review", help="逐条复核并处理到期记忆")
+    expiry_review.add_argument(
+        "--status", choices=("all", "upcoming", "expired"), default="upcoming",
+        help="到期状态：upcoming（未来 30 天内；默认）、all（全部）、expired（已到期）",
+    )
+    expiry_review.add_argument(
+        "--from", dest="after", type=_parse_export_date,
+        help="包含此到期日期及之后的记忆（YYYY-MM-DD）",
+    )
+    expiry_review.add_argument(
+        "--to", dest="before", type=_parse_export_date,
+        help="包含此到期日期及之前的记忆（YYYY-MM-DD）",
+    )
+    expiry_review.add_argument(
+        "--within", type=_parse_non_negative_days, metavar="天数",
+        help="只显示未来指定天数内到期的记忆",
+    )
+    _add_common_options(expiry_review)
+
     pin = commands.add_parser("pin", help="固定一条记忆")
     pin.add_argument("id", type=_parse_positive_id, metavar="ID", help="记忆编号")
     _add_common_options(pin)
@@ -1058,6 +1077,73 @@ def _format_note(note: dict[str, object]) -> str:
     lines.append("")
     lines.append(str(note["content"]))
     return "\n".join(lines)
+
+
+def _run_expiry_review(args: argparse.Namespace, store: MemoryStore) -> int:
+    if args.json_output:
+        print("错误：交互式到期复核命令不支持 --json。", file=sys.stderr)
+        return 2
+
+    records = store.list_by_expiry(
+        status=args.status,
+        after=args.after,
+        before=args.before,
+        within=args.within,
+    )
+    if not records:
+        print("暂无符合条件的记忆。")
+        return 0
+
+    print(f"到期复核候选（{len(records)} 条）：")
+    for record in records:
+        print(
+            f"  #{record['id']}  到期日：{record['expires_on']}  "
+            f"标题：{record.get('title') or '（无标题）'}"
+        )
+
+    actions = {
+        "k": "keep", "keep": "keep", "保留": "keep",
+        "d": "delete", "delete": "delete", "删除": "delete",
+        "s": "skip", "skip": "skip", "跳过": "skip",
+        "q": "quit", "quit": "quit", "退出": "quit",
+    }
+    for record in records:
+        memory_id = record["id"]
+        print(f"\n待复核记忆 #{memory_id}：")
+        print(_format_note(record))
+        print(f"到期日期：{record['expires_on']}")
+
+        while True:
+            try:
+                answer = input("操作：[k]保留 / [d]删除 / [s]跳过 / [q]退出：")
+            except EOFError:
+                print("输入结束，到期复核已退出。")
+                return 0
+            action = actions.get(answer.strip().casefold())
+            if action is None:
+                print("无效选项，请选择 k（保留）、d（删除）、s（跳过）或 q（退出）。")
+                continue
+
+            if action == "quit":
+                print("到期复核已退出。")
+                return 0
+            if action == "keep":
+                updated = store.edit(memory_id, clear_expires_on=True)
+                if updated is None:
+                    print(f"记忆 #{memory_id} 已不存在，未作更改。")
+                else:
+                    print(f"已保留记忆 #{memory_id}，并清除到期日期。")
+            elif action == "delete":
+                if store.delete(memory_id):
+                    print(f"已删除记忆 #{memory_id}。")
+                else:
+                    print(f"记忆 #{memory_id} 已不存在，未作更改。")
+            else:
+                print(f"已跳过记忆 #{memory_id}。")
+            break
+
+    print("到期复核完成。")
+    return 0
 
 
 def _run_duplicates(args: argparse.Namespace, store: MemoryStore) -> int:
@@ -2948,6 +3034,8 @@ def main(argv: list[str] | None = None) -> int:
             if not args.json_output:
                 _print_merged_sources(result.get("merged_sources"))
         elif args.command == "expiry":
+            if args.expiry_action == "review":
+                return _run_expiry_review(args, store)
             records = store.list_by_expiry(
                 status=args.status,
                 after=args.after,
