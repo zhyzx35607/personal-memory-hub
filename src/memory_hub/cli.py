@@ -303,7 +303,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     correct = commands.add_parser("correct", help="搜索并确认更正一条记忆")
     correct.add_argument("query", help="用于查找待更正记忆的关键词")
-    _add_common_options(correct)
+    correct.add_argument("--db", dest="db_path", default=argparse.SUPPRESS,
+                         help="SQLite 数据库路径")
 
     delete = commands.add_parser("delete", help="按编号删除记忆")
     delete.add_argument("id", help="记忆编号")
@@ -2340,6 +2341,8 @@ def main(argv: list[str] | None = None) -> int:
     if (args.command == "export" and args.query is not None
             and args.query_option is not None):
         parser.error("关键词只能使用位置参数或 --query 指定一次")
+    if args.command == "correct" and args.json_output:
+        parser.error("交互式更正命令不支持 --json")
     if args.command == "demo":
         _run_demo()
         return 0

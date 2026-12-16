@@ -241,6 +241,10 @@ def _run_accept_flow(accepted_db: Path, cancelled_db: Path) -> None:
         _search_ids(accepted_db, "FULL_REPLACEMENT_SENTINEL_82") == [accepted_target_id],
         "保存后未能立即按更正后的正文搜索到目标记忆",
     )
+    _require(
+        accepted_target_id not in _search_ids(accepted_db, "distinctive"),
+        "更正后搜索仍返回只存在于原文的目标记忆",
+    )
 
     accepted_after = _snapshot(
         accepted_db, [accepted_target_id, accepted_other_id, accepted_unrelated_id]
