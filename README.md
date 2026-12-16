@@ -18,7 +18,7 @@
 - 按周回看新增记忆、常用标签和关联人物，选择条目编写可编辑、可继续查看的周报；每条内容都能跳回原记忆。
 - 按日期范围汇总新收藏的网页和笔记，按类型与标签筛选，并导出保留原始链接的 Markdown 周报。
 - 从搜索结果选择多条记忆，逐条补充个人备注，并下载保留标题、标签和原始链接的 Markdown 知识包。
-- 可按单条或多条编号导出 Markdown，也可按关键词、来源、标签和日期范围筛选后导出 Markdown 或 JSON；导出文件保留正文、来源与时间，便于分享和检查，完整备份仍应保留 SQLite 数据库。
+- 可按单条或多条编号导出 Markdown，也可按关键词、来源、标签和日期范围筛选后导出 Markdown、JSON 或 CSV；导出文件保留正文、来源、标签与时间，便于分享和检查，完整备份仍应保留 SQLite 数据库。
 - 用 `memory-hub memory pack` 按关键词、标签、来源和到期日期筛选已有记忆，将条件保存为 JSON 供以后重用，并导出 Markdown 或 JSON；整个流程只读原记忆。
 - 按指定记忆编号生成 Markdown 上下文卡，集中整理选中记忆的正文、时间、标签和来源信息，便于携带或引用。
 - 从搜索结果或标签、人物筛选结果中选择多条记忆，生成带原始记忆链接的主题摘要；可编辑摘要并保存，之后搜索、再次打开和继续修改。
@@ -145,7 +145,7 @@ memory-hub edit <记录编号> "暂存环境发布窗口改为周二 11 点"
 memory-hub delete <记录编号>
 ```
 
-搜索支持 `--tag`、`--person`、`--project`、`--after YYYY-MM-DD`、`--before YYYY-MM-DD` 和 `--timeline`。加上 `--json` 可输出 JSON。通过 `--db PATH` 或 `MEMORY_HUB_DB` 环境变量可以选择数据库。默认数据库位于 `${XDG_DATA_HOME:-$HOME/.local/share}/memory-hub/memory.db`。
+搜索关键词可与 `--source`、`--tag`、`--person`、`--project`、`--after YYYY-MM-DD`、`--before YYYY-MM-DD` 和 `--timeline` 组合使用；来源会匹配来源网址、文件名、会话标识或会话分支，起止日期均包含在内。加上 `--json` 可输出 JSON。通过 `--db PATH` 或 `MEMORY_HUB_DB` 环境变量可以选择数据库。默认数据库位于 `${XDG_DATA_HOME:-$HOME/.local/share}/memory-hub/memory.db`。
 
 已有记忆可追加标签，或只移除指定标签；这不会更改记忆正文或其他标签：
 
@@ -163,13 +163,17 @@ curl -X DELETE 'http://127.0.0.1:8000/api/records/123/tags' \
   -H 'Content-Type: application/json' -d '{"tags":["发布"]}'
 ```
 
-关键词可与一个或多个标签及记录日期范围组合筛选；重复传入 `--tag` 时，结果须同时包含所有指定标签。`--after` 与 `--before` 均包含边界日期。标签筛选无匹配时，命令行会提示“没有找到符合所选标签及其他搜索条件的记忆。”；`/api/search` 会返回空的 `results` 列表及对应的 `message`。例如：
+关键词可与来源、一个或多个标签及记录日期范围组合筛选；重复传入 `--tag` 时，结果须同时包含所有指定标签。`--after` 与 `--before` 均包含边界日期。命令行无匹配时会提示“没有找到符合条件的记忆。”；`/api/search` 会返回空的 `results` 列表及对应的 `message`。例如：
 
 ```sh
 memory-hub search "发布窗口" --tag 工作 --after 2026-06-01 --before 2026-06-30
+memory-hub search "发布窗口" --source example.com --after 2026-06-01 --before 2026-06-30
 memory-hub search "发布窗口" --tag 工作 --tag 发布
 curl --get 'http://127.0.0.1:8000/api/search' \
   --data-urlencode 'q=发布窗口' --data-urlencode 'tag=工作' \
+  --data-urlencode 'after=2026-06-01' --data-urlencode 'before=2026-06-30'
+curl --get 'http://127.0.0.1:8000/api/search' \
+  --data-urlencode 'q=发布窗口' --data-urlencode 'source=example.com' \
   --data-urlencode 'after=2026-06-01' --data-urlencode 'before=2026-06-30'
 curl --get 'http://127.0.0.1:8000/api/search' \
   --data-urlencode 'q=发布窗口' --data-urlencode 'tag=工作' --data-urlencode 'tag=发布'
@@ -461,20 +465,20 @@ memory-hub --db ./memory.sqlite3 export-markdown 12 18 --out 河岸步道.md
 
 ## 导出与备份
 
-普通导出适合分享或后续处理；可移植备份则包含全部记忆记录，可预览并恢复到另一 SQLite 数据库。普通 Markdown、JSON 导出只包含选中的记录，不提供还原数据库的功能。
+普通导出适合分享或后续处理；可移植备份则包含全部记忆记录，可预览并恢复到另一 SQLite 数据库。普通 Markdown、JSON、CSV 导出只包含选中的记录，不提供还原数据库的功能。
 
 ### 普通导出
 
 网页首页也可导出普通 Markdown：先按关键词、来源（链接、文件名或会话标识）、标签、人物、项目、书签文件夹以及开始和结束日期筛选，再勾选结果并点击“导出已选为 Markdown”。来源条件会匹配记忆中保存的来源信息。已选导出仅按勾选的记忆编号生成文件，不会附带当前筛选条件；没有勾选记录时，该按钮会禁用。若要导出当前筛选的全部结果，可点击“导出当前筛选为 Markdown”，最多 500 条；即使没有匹配记录，也会下载 Markdown 文件并显示“未找到符合条件的记忆。”
 
-命令行可按编号或筛选条件导出 Markdown、JSON。编号可从 `memory-hub search` 的结果中查找；`--out` 指定保存路径，必要的上级目录会自动创建。省略 `--format` 时默认为 Markdown：
+命令行可按编号或筛选条件导出 Markdown、JSON 或 CSV。编号可从 `memory-hub search` 的结果中查找；`--out` 指定保存路径，必要的上级目录会自动创建。省略 `--format` 时默认为 Markdown：
 
 ```sh
 memory-hub export --id 12 --out ./backup/记忆-12.md
 memory-hub export --id 12 18 --format markdown --out ./backup/河岸步道.md
 ```
 
-`export` 支持可选的位置关键词或 `--query`（二者只能选一种）、可重复的 `--id ID` 和 `--tag`、`--person`、`--project`、`--source`、`--folder`、`--after`、`--before`、`--format markdown|json` 与 `--out`；指定其他数据库时，可在子命令前加 `--db PATH`。关键词、编号、标签、人物、项目、来源、书签文件夹和日期条件可以组合使用；来源会匹配网址、来源文件名、会话标识或会话分支，日期范围的起止日期均包含在内，并按记忆的记录日期筛选。省略 `--out` 时，内容会输出到终端。下面的例子将筛选结果保存为 Markdown 文件：
+`export` 支持可选的位置关键词或 `--query`（二者只能选一种）、可重复的 `--id ID` 和 `--tag`、`--person`、`--project`、`--source`、`--folder`、`--after`、`--before`、`--format markdown|json|csv` 与 `--out`；指定其他数据库时，可在子命令前加 `--db PATH`。关键词、编号、标签、人物、项目、来源、书签文件夹和日期条件可以组合使用；来源会匹配网址、来源文件名、会话标识或会话分支，日期范围的起止日期均包含在内，并按记忆的记录日期筛选。省略 `--out` 时，内容会输出到终端。下面的例子将筛选结果保存为 Markdown 文件：
 
 ```sh
 memory-hub export "河岸步道" --tag 旅行 --source example.com --after 2026-06-01 --before 2026-06-30 --format markdown --out ./backup/六月旅行记忆.md
@@ -486,7 +490,7 @@ Markdown 会保留记忆正文、记录时间、来源和标签；没有匹配�
 memory-hub export "河岸步道" --tag 旅行 --after 2026-06-01 --before 2026-06-30 --format json --out ./backup/六月旅行记忆.json
 ```
 
-运行 `python scripts/smoke_export_selected_memories.py` 可使用临时 SQLite 数据库，通过真实 CLI 验证关键词、来源、标签和日期组合筛选、Markdown 正文与来源和记录时间、空结果提示；脚本结束后会清理临时数据库，不会改动你的记忆库。
+运行 `python scripts/smoke_memory_source_time_export.py` 可使用临时 SQLite 数据库，通过真实 CLI 和 HTTP API 验证关键词、来源和日期组合筛选、JSON/CSV 导出、无匹配提示以及原始记忆不变；脚本结束后会清理临时数据库，不会改动你的记忆库。
 
 不按编号导出时最多返回 500 条记忆；若结果达到上限，请缩小筛选范围后分批保存。JSON 文件可用 Python 重新读取、格式化并验证语法：
 
@@ -495,6 +499,34 @@ python -m json.tool ./backup/六月旅行记忆.json > ./backup/六月旅行记�
 ```
 
 导出的 JSON 是记忆记录列表，包含编号、标题、正文、标签、来源和记录时间等字段；它只包含筛选出的记忆，不保存应用中的全部关联数据。
+
+### 组合筛选并导出 JSON 或 CSV
+
+关键词、来源和日期范围可在同一条导出命令中组合使用。`--after` 和 `--before` 都包含指定日期，来源条件会匹配来源网址、文件名、会话标识或会话分支。`--format json` 和 `--format csv` 可将筛选结果分别保存为 JSON 或 CSV 文件。
+
+以下示例在临时目录中创建独立 SQLite 数据库，加入一条匹配记忆和两条不符合日期或来源条件的记忆，再分别导出 JSON 和 CSV。脚本退出时会删除数据库及导出文件，不会写入默认个人数据库：
+
+```sh
+temp_dir="$(mktemp -d)"
+trap 'rm -rf "$temp_dir"' EXIT
+db="$temp_dir/memories.sqlite3"
+
+memory-hub --db "$db" add "河岸步道春季开放时间" --title "步道开放安排" --source-url https://example.org/trail --created-at 2026-06-12T09:00:00+00:00
+memory-hub --db "$db" add "河岸步道秋季安排" --title "秋季步道安排" --source-url https://example.org/trail --created-at 2026-09-12T09:00:00+00:00
+memory-hub --db "$db" add "河岸步道春季开放时间" --title "其他来源的步道安排" --source-url https://other.example.net/trail --created-at 2026-06-12T09:00:00+00:00
+
+memory-hub --db "$db" export "河岸步道" --source example.org --after 2026-06-01 --before 2026-06-30 --format json --out "$temp_dir/河岸步道.json"
+memory-hub --db "$db" export "河岸步道" --source example.org --after 2026-06-01 --before 2026-06-30 --format csv --out "$temp_dir/河岸步道.csv"
+```
+
+HTTP API 可通过 `GET /api/export` 导出当前筛选结果，参数与搜索接口相同：`q`（或 `query`）、`source`、`tag`、`after`、`before`，以及可选的 `person`、`project`、`folder`；`format` 可设为 `markdown`、`json` 或 `csv`，默认为 `markdown`。日期格式为 `YYYY-MM-DD`，`after` 和 `before` 均包含边界日期。导出只读取筛选结果，不会修改记忆。CSV 与 JSON 均保留记忆编号、标题、正文、标签、来源及记录时间。例如：
+
+```sh
+curl --get 'http://127.0.0.1:8000/api/export' \
+  --data-urlencode 'q=河岸步道' --data-urlencode 'source=example.org' \
+  --data-urlencode 'after=2026-06-01' --data-urlencode 'before=2026-06-30' \
+  --data-urlencode 'format=csv' --output ./backup/六月步道记忆.csv
+```
 
 ### 生成选定记忆的上下文卡
 
@@ -934,7 +966,7 @@ memory-hub mcp
 
 它提供记忆搜索与读取、收件箱、人物、项目和上下文包工具。需要切换数据库时，可设置 `MEMORY_HUB_DB`。
 
-MCP 工具 `export_memories` 和 `GET /api/export` 均支持关键词、标签、人物、项目、文件夹及日期组合筛选，可返回 Markdown 或 JSON。
+MCP 工具 `export_memories` 支持关键词、来源、标签、人物、项目、文件夹及日期组合筛选，可返回 Markdown 或 JSON；`GET /api/export` 也支持这些筛选条件，并可额外返回 CSV。
 
 ## 开发与验证
 
