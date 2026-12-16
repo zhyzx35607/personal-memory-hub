@@ -81,6 +81,27 @@ def test_export_by_id_writes_markdown_with_source_and_special_characters(
     assert "研究" in markdown
 
 
+def test_export_refuses_to_overwrite_database(tmp_path: Path) -> None:
+    database = tmp_path / "memories.sqlite3"
+    store = MemoryStore(database)
+    record = store.add("This database must remain intact.", title="Keep me")
+    before_export = memory_snapshot(database)
+    store.close()
+
+    exported = run_cli(
+        database,
+        "export",
+        "--id",
+        str(record["id"]),
+        "--out",
+        str(database),
+    )
+
+    assert exported.returncode == 2
+    assert "不能与 SQLite 数据库相同" in exported.stderr
+    assert memory_snapshot(database) == before_export
+
+
 def test_export_by_id_person_filter_matches_linked_display_names_and_aliases(
     tmp_path: Path,
 ) -> None:
@@ -245,6 +266,18 @@ def test_filtered_export_json_preserves_records_and_empty_result(tmp_path: Path)
 
     assert empty.returncode == 0, empty.stderr
     assert json.loads(empty_destination.read_text(encoding="utf-8")) == []
+
+    empty_markdown_destination = tmp_path / "empty.md"
+    empty_markdown = run_cli(
+        database,
+        "export",
+        "不存在的关键词",
+        "--out",
+        str(empty_markdown_destination),
+    )
+
+    assert empty_markdown.returncode == 0, empty_markdown.stderr
+    assert "未找到符合条件的记忆。" in empty_markdown_destination.read_text(encoding="utf-8")
 
 
 def test_export_ids_keep_order_with_all_filters_beyond_search_limit(tmp_path: Path) -> None:
