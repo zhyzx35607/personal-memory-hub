@@ -5515,6 +5515,70 @@ def create_handler(
             if parsed.path == "/api/pinned-memories":
                 self._json(200, store.list_pinned_memories())
                 return
+            if parsed.path == "/api/memories/expiry":
+                try:
+                    if len(parsed.query) > 32_768 or re.search(
+                        r"%(?![0-9A-Fa-f]{2})", parsed.query
+                    ):
+                        raise ValueError("到期筛选参数格式无效")
+                    values = parse_qs(
+                        parsed.query,
+                        keep_blank_values=True,
+                        strict_parsing=True,
+                        max_num_fields=1_024,
+                    )
+                    if set(values) - {"status", "from", "to", "within"}:
+                        raise ValueError("包含不支持的到期筛选参数")
+
+                    def scalar(name: str, default: str | None = None) -> str | None:
+                        items = values.get(name)
+                        if items is None:
+                            return default
+                        if len(items) != 1:
+                            raise ValueError(f"{name} 参数只能指定一次")
+                        if not items[0]:
+                            raise ValueError(f"{name} 参数不能为空")
+                        return items[0]
+
+                    status = scalar("status", "all")
+                    if status not in {"upcoming", "expired", "all"}:
+                        raise ValueError("status 必须是 upcoming、expired 或 all")
+
+                    def optional_date(name: str) -> str | None:
+                        value = scalar(name)
+                        if value is None:
+                            return None
+                        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) is None:
+                            raise ValueError(f"{name} 日期必须使用 YYYY-MM-DD 格式")
+                        try:
+                            return date.fromisoformat(value).isoformat()
+                        except ValueError as error:
+                            raise ValueError(f"{name} 日期无效") from error
+
+                    after = optional_date("from")
+                    before = optional_date("to")
+                    if after is not None and before is not None and after > before:
+                        raise ValueError("开始日期不能晚于结束日期")
+
+                    raw_within = scalar("within")
+                    within = None
+                    if raw_within is not None:
+                        if not raw_within.isascii() or not raw_within.isdigit():
+                            raise ValueError("within 必须是非负整数")
+                        within = int(raw_within)
+                        if within > (date.max - date.today()).days:
+                            raise ValueError("within 天数超出有效范围")
+
+                    results = store.list_by_expiry(
+                        status=status,
+                        after=after,
+                        before=before,
+                        within=within,
+                    )
+                    self._json(200, {"results": results})
+                except (ValueError, TypeError, OverflowError, sqlite3.Error) as error:
+                    self._json(400, {"error": str(error) or "无效的到期筛选请求"})
+                return
             if parsed.path == "/api/export":
                 try:
                     if len(parsed.query) > 32_768 or re.search(
@@ -7141,6 +7205,38 @@ def create_handler(
 
         def do_PATCH(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            expiry_parts = parsed.path.strip("/").split("/")
+            if (
+                len(expiry_parts) == 4
+                and expiry_parts[:2] == ["api", "memories"]
+                and expiry_parts[3] == "expiry"
+            ):
+                memory_id = unquote(expiry_parts[2])
+                if not memory_id.isascii() or not memory_id.isdigit() or int(memory_id) < 1:
+                    self._json(404, {"error": "找不到记忆"})
+                    return
+                try:
+                    payload = self._body_json()
+                    if payload.keys() != {"expires_on"}:
+                        raise ValueError("请求只接受 expires_on 字段")
+                    expires_on = payload["expires_on"]
+                    if expires_on is not None:
+                        if not isinstance(expires_on, str):
+                            raise ValueError("到期日期必须是 YYYY-MM-DD 日期或 null")
+                        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", expires_on) is None:
+                            raise ValueError("到期日期必须使用 YYYY-MM-DD 格式")
+                        try:
+                            expires_on = date.fromisoformat(expires_on).isoformat()
+                        except ValueError as error:
+                            raise ValueError("到期日期无效") from error
+                    memory = store.set_expiry(memory_id, expires_on)
+                    self._json(
+                        200 if memory is not None else 404,
+                        memory if memory is not None else {"error": "找不到记忆"},
+                    )
+                except (ValueError, TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "无效的记忆到期日期请求"})
+                return
             collection_prefix = "/api/smart-collections/"
             if parsed.path.startswith(collection_prefix):
                 collection_id = parsed.path.removeprefix(collection_prefix)

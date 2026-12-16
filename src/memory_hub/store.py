@@ -7,7 +7,7 @@ import os
 import re
 import sqlite3
 from contextlib import contextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -104,7 +104,8 @@ class MemoryStore:
                     bookmark_folders_json TEXT NOT NULL DEFAULT '[]',
                     bookmark_titles_json TEXT NOT NULL DEFAULT '[]',
                     bookmark_note TEXT NOT NULL DEFAULT '',
-                    pinned_at TEXT
+                    pinned_at TEXT,
+                    expires_on TEXT
                 );
                 CREATE TABLE IF NOT EXISTS tags (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -152,9 +153,11 @@ class MemoryStore:
                 ("bookmark_titles_json", "TEXT NOT NULL DEFAULT '[]'"),
                 ("bookmark_note", "TEXT NOT NULL DEFAULT ''"),
                 ("pinned_at", "TEXT"),
+                ("expires_on", "TEXT"),
             ):
                 if name not in columns:
                     connection.execute(f"ALTER TABLE notes ADD COLUMN {name} {declaration}")
+            connection.execute("CREATE INDEX IF NOT EXISTS notes_expires_on ON notes(expires_on)")
 
             bookmark_migration_changed = self._migrate_bookmarks(connection)
 
@@ -404,6 +407,7 @@ class MemoryStore:
             "bookmark_note": row["bookmark_note"] or "",
             "pinned": row["pinned_at"] is not None,
             "pinned_at": row["pinned_at"],
+            "expires_on": row["expires_on"],
             "merged_sources": merged_sources,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -435,8 +439,10 @@ class MemoryStore:
         source_conversation_branch: str | None = None,
         source_file: str | None = None,
         conversation_messages: Iterable[dict[str, object]] | None = None,
+        expires_on: str | date | None = None,
     ) -> dict[str, object]:
         """Add a note and return its serialized record."""
+        normalized_expires_on = self._expiry_date_filter(expires_on)
         content = content.strip()
         if not content:
             raise ValueError("note content cannot be empty")
@@ -477,11 +483,11 @@ class MemoryStore:
             cursor = connection.execute(
                 """INSERT INTO notes(title, content, created_at, updated_at, people_json, project,
                        record_type, source_url, folder_path, source_conversation_id, source_conversation_branch,
-                       source_file, conversation_messages)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       source_file, conversation_messages, expires_on)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (title, content, captured_at, now, json.dumps(selected_people, ensure_ascii=False), project,
                  record_type, source_url, folder_path, source_conversation_id, source_conversation_branch,
-                 source_file, messages_json),
+                 source_file, messages_json, normalized_expires_on),
             )
             note_id = cursor.lastrowid
             if record_type == "bookmark" and folder_path:
@@ -1248,6 +1254,24 @@ class MemoryStore:
         return parsed.isoformat()
 
     @staticmethod
+    def _expiry_date_filter(value: str | date | None) -> str | None:
+        if value is None:
+            return None
+        if isinstance(value, datetime):
+            raise TypeError("expiry date must be a date or an ISO YYYY-MM-DD string")
+        if isinstance(value, date):
+            return value.isoformat()
+        if not isinstance(value, str):
+            raise TypeError("expiry date must be a date or an ISO YYYY-MM-DD string")
+        try:
+            parsed = date.fromisoformat(value)
+        except ValueError as error:
+            raise ValueError("expiry date must use ISO YYYY-MM-DD format") from error
+        if parsed.isoformat() != value:
+            raise ValueError("expiry date must use ISO YYYY-MM-DD format")
+        return parsed.isoformat()
+
+    @staticmethod
     def _timezone_filter(timezone_name: str | None) -> ZoneInfo | None:
         if timezone_name is None:
             return None
@@ -1271,6 +1295,73 @@ class MemoryStore:
         with self._connection() as connection:
             row = connection.execute("SELECT * FROM notes WHERE id = ?", (identifier,)).fetchone()
             return self._note(row, connection) if row is not None else None
+
+    def set_expiry(
+        self, note_id: int | str, expires_on: str | date | None
+    ) -> dict[str, object] | None:
+        """Set or clear a memory's optional expiry date."""
+        normalized_expires_on = self._expiry_date_filter(expires_on)
+        try:
+            identifier = int(note_id)
+        except (TypeError, ValueError):
+            return None
+        with self._connection() as connection:
+            connection.execute(
+                "UPDATE notes SET expires_on = ?, updated_at = ? WHERE id = ?",
+                (normalized_expires_on, _timestamp(), identifier),
+            )
+            row = connection.execute("SELECT * FROM notes WHERE id = ?", (identifier,)).fetchone()
+            return self._note(row, connection) if row is not None else None
+
+    def list_by_expiry(
+        self,
+        status: str = "all",
+        after: str | date | None = None,
+        before: str | date | None = None,
+        within: int | None = None,
+        today: str | date | None = None,
+    ) -> list[dict[str, object]]:
+        """List expiring memories, optionally filtered by date range and status."""
+        if status not in {"all", "upcoming", "expired"}:
+            raise ValueError("status must be all, upcoming, or expired")
+        normalized_after = self._expiry_date_filter(after)
+        normalized_before = self._expiry_date_filter(before)
+        normalized_today = self._expiry_date_filter(today) or date.today().isoformat()
+        if within is None:
+            window = 30
+        elif isinstance(within, bool) or not isinstance(within, int):
+            raise TypeError("within must be a non-negative integer")
+        elif within < 0:
+            raise ValueError("within must be a non-negative integer")
+        else:
+            window = within
+
+        clauses = ["expires_on IS NOT NULL"]
+        parameters: list[object] = []
+        if status == "upcoming":
+            current_date = date.fromisoformat(normalized_today)
+            if window > (date.max - current_date).days:
+                raise ValueError("within exceeds the supported date range")
+            clauses.extend(("expires_on >= ?", "expires_on <= ?"))
+            end_date = current_date + timedelta(days=window)
+            parameters.extend((normalized_today, end_date.isoformat()))
+        elif status == "expired":
+            clauses.append("expires_on < ?")
+            parameters.append(normalized_today)
+        if normalized_after is not None:
+            clauses.append("expires_on >= ?")
+            parameters.append(normalized_after)
+        if normalized_before is not None:
+            clauses.append("expires_on <= ?")
+            parameters.append(normalized_before)
+
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"SELECT * FROM notes WHERE {' AND '.join(clauses)} "
+                "ORDER BY expires_on ASC, id ASC",
+                parameters,
+            ).fetchall()
+            return [self._note(row, connection) for row in rows]
 
     def pin_memory(self, memory_id: int | str) -> dict[str, object] | None:
         """Pin a memory and return its serialized record, or None when missing."""
@@ -1495,11 +1586,16 @@ class MemoryStore:
         clear_title: bool = False,
         occurrence_date: str | date | None = None,
         clear_occurrence_date: bool = False,
+        expires_on: str | date | None = None,
+        clear_expires_on: bool = False,
     ) -> dict[str, object] | None:
         """Update supplied note fields and return the updated record."""
         if occurrence_date is not None and clear_occurrence_date:
             raise ValueError("provide an occurrence date or clear it, not both")
+        if expires_on is not None and clear_expires_on:
+            raise ValueError("provide an expiry date or clear it, not both")
         normalized_occurrence_date = self._date_filter(occurrence_date)
+        normalized_expires_on = self._expiry_date_filter(expires_on)
         note = self.get(note_id)
         if note is None:
             return None
@@ -1521,6 +1617,11 @@ class MemoryStore:
             parameters.append(normalized_occurrence_date)
         elif clear_occurrence_date:
             assignments.append("occurrence_date = NULL")
+        if normalized_expires_on is not None:
+            assignments.append("expires_on = ?")
+            parameters.append(normalized_expires_on)
+        elif clear_expires_on:
+            assignments.append("expires_on = NULL")
         with self._connection() as connection:
             if assignments or tags is not None:
                 assignments.append("updated_at = ?")
