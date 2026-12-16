@@ -131,12 +131,13 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
         person: str | None = None,
         project: str | None = None,
         folder: str | None = None,
+        source: str | None = None,
         after: str | None = None,
         before: str | None = None,
         date_basis: str = "capture",
         format: str = "markdown",
     ) -> str:
-        """按查询条件筛选记忆，导出保留标题、正文和元信息的 Markdown 或 JSON。"""
+        """按查询条件（包括来源）筛选记忆，导出保留标题、正文和元信息的 Markdown 或 JSON。"""
         output_format = (format or "").strip().casefold()
         if output_format == "md":
             output_format = "markdown"
@@ -150,6 +151,7 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
             person=person,
             project=project,
             folder=folder,
+            source=source,
             after=after,
             before=before,
             date_basis=date_basis,

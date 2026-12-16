@@ -5,6 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from memory_hub.export import export_memories, render_markdown
 from memory_hub.people import PeopleStore
 from memory_hub.store import MemoryStore
 
@@ -160,6 +161,36 @@ def test_export_preserves_each_available_source_field(tmp_path: Path) -> None:
     assert "chat\\-export\\.json" in markdown
     assert "conversation\\-42" in markdown
     assert "branch\\-2" in markdown
+
+
+def test_source_filtered_markdown_export_preserves_source_time_and_body(
+    tmp_path: Path,
+) -> None:
+    store = MemoryStore(tmp_path / "source-filtered-export.sqlite3")
+    included = store.add(
+        "Review the launch checklist before Friday.",
+        title="Launch checklist",
+        source_file="Slack-export.md",
+        created_at="2025-04-12T09:30:00+00:00",
+    )
+    store.add(
+        "Keep this unrelated note out of the export.",
+        title="Other source",
+        source_url="https://example.test/other-source",
+        created_at="2025-04-13T09:30:00+00:00",
+    )
+
+    records = export_memories(store, source="slack")
+    markdown = render_markdown(records)
+
+    assert [record["id"] for record in records] == [included["id"]]
+    assert "Slack\\-export\\.md" in markdown
+    assert r"2025\-04\-12T09:30:00\+00:00" in markdown
+    assert included["content"] in markdown
+    assert "Keep this unrelated note" not in markdown
+
+    no_matches = render_markdown(export_memories(store, source="missing-source"))
+    assert "未找到符合条件的记忆。" in no_matches
 
 
 def test_filtered_export_json_preserves_records_and_empty_result(tmp_path: Path) -> None:

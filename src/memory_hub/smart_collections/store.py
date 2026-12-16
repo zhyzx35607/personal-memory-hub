@@ -10,7 +10,7 @@ from typing import Any
 
 from memory_hub.store import MemoryStore
 
-_TEXT_FILTERS = ("after", "before", "person", "project", "folder")
+_TEXT_FILTERS = ("after", "before", "person", "project", "folder", "source")
 
 
 def _timestamp() -> str:

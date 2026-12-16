@@ -28,7 +28,12 @@ def test_collection_conditions_survive_restart_and_delete_keeps_memories(tmp_pat
     updated = reopened.update(
         identifier,
         name="模型研究",
-        filters={"q": "向量", "tag": ["研究"], "project": "基础设施"},
+        filters={
+            "q": "向量",
+            "tag": ["研究"],
+            "project": "基础设施",
+            "source": "paper.pdf",
+        },
     )
     assert updated is not None
     assert updated["name"] == "模型研究"
@@ -36,6 +41,7 @@ def test_collection_conditions_survive_restart_and_delete_keeps_memories(tmp_pat
         "q": "向量",
         "tag": ["研究"],
         "project": "基础设施",
+        "source": "paper.pdf",
     }
     assert reopened.delete(identifier)
     assert reopened.get(identifier) is None
