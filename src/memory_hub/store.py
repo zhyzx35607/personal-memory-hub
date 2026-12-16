@@ -1034,13 +1034,21 @@ class MemoryStore:
             if any(re.search(re.escape(term), value, re.IGNORECASE) for value in fields.values())
         ]
         content = str(note["content"])
-        first_match = min(
-            (position for term in matched_terms if (position := content.casefold().find(term.casefold())) >= 0),
-            default=0,
-        )
-        if "content" in matched_fields or not terms:
-            start = max(0, first_match - 90)
-            end = min(len(content), first_match + 180)
+        content_terms = [
+            term for term in matched_terms
+            if re.search(re.escape(term), content, re.IGNORECASE)
+        ]
+        if content_terms or not terms:
+            first_content_match = min(
+                (
+                    match.start()
+                    for term in content_terms
+                    if (match := re.search(re.escape(term), content, re.IGNORECASE))
+                ),
+                default=0,
+            )
+            start = max(0, first_content_match - 90)
+            end = min(len(content), first_content_match + 180)
             snippet = content[start:end]
             if start:
                 snippet = "…" + snippet
@@ -1048,18 +1056,22 @@ class MemoryStore:
                 snippet += "…"
         else:
             field = next(
-                name for name in (
-                    "title", "people", "projects", "project", "folder_path", "linked_context",
-                    "record_type",
-                )
-                if name in matched_fields
+                (
+                    name for name in (
+                        "title", "people", "projects", "project", "folder_path", "record_type",
+                    )
+                    if name in matched_fields
+                ),
+                None,
             )
-            prefix = {
-                "title": "Title", "people": "Person", "projects": "Project",
-                "project": "Project", "folder_path": "Folder", "linked_context": "Context",
-                "record_type": "Type",
-            }[field]
-            snippet = f"{prefix}: {fields[field]}"
+            if field is None:
+                snippet = ""
+            else:
+                prefix = {
+                    "title": "标题", "people": "人物", "projects": "项目",
+                    "project": "项目", "folder_path": "文件夹", "record_type": "类型",
+                }[field]
+                snippet = f"{prefix}：{fields[field]}"
         source_href = f"/records/{note['id']}"
         if note["record_type"] == "conversation":
             for index, message in enumerate(note["conversation_messages"]):

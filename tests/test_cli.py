@@ -140,6 +140,74 @@ def test_cli_search_finds_chinese_substring_in_memory_content(tmp_path: Path) ->
     assert content in shown.stdout
 
 
+def test_cli_search_help_explains_snippets_and_full_record_command(tmp_path: Path) -> None:
+    help_text = run_cli(tmp_path / "search-help.sqlite3", "search", "--help")
+
+    assert help_text.returncode == 0, help_text.stderr
+    assert "显示命中片段" in help_text.stdout
+    assert "使用 show ID 查看全文" in help_text.stdout
+
+
+def test_cli_search_text_prioritizes_chinese_hit_snippet_and_full_record_hint(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "chinese-search-snippet.sqlite3"
+    content = "周五备份演练已经完成。" * 12 + "对象存储" + "恢复结果由陈静复核。" * 24
+    store = MemoryStore(database)
+    record = store.add(content, title="对象存储恢复演练")
+    store.close()
+
+    searched = run_cli(database, "search", "对象存储")
+
+    assert searched.returncode == 0, searched.stderr
+    assert f"#{record['id']}" in searched.stdout
+    assert "命中词：对象存储" in searched.stdout
+    snippet_line = next(
+        line for line in searched.stdout.splitlines() if line.startswith("命中片段：")
+    )
+    assert snippet_line.startswith("命中片段：…")
+    assert snippet_line.endswith("…")
+    assert "查看全文：memory-hub show 1" in searched.stdout
+    assert content not in searched.stdout
+
+
+def test_cli_search_text_preserves_multiline_hit_snippet(tmp_path: Path) -> None:
+    database = tmp_path / "multiline-search-snippet.sqlite3"
+    content = (
+        "前置会议记录和背景说明。" * 8
+        + "\n第二段继续记录对象存储切换方案。\n"
+        + "第三段补充验证步骤。" * 8
+    )
+    store = MemoryStore(database)
+    store.add(content, title="分段迁移记录")
+    store.close()
+
+    searched = run_cli(database, "search", "对象存储")
+
+    assert searched.returncode == 0, searched.stderr
+    assert "命中片段：…" in searched.stdout
+    assert "\n  第二段继续记录对象存储切换方案。" in searched.stdout
+    assert content not in searched.stdout
+
+
+def test_cli_search_text_hit_at_body_end_has_no_trailing_ellipsis(tmp_path: Path) -> None:
+    database = tmp_path / "search-body-end.sqlite3"
+    content = "历史背景和执行记录。" * 20 + "\n最后一段的命中词终点词"
+    store = MemoryStore(database)
+    record = store.add(content, title="末尾命中")
+    store.close()
+
+    searched = run_cli(database, "search", "终点词")
+
+    assert searched.returncode == 0, searched.stderr
+    assert f"#{record['id']}" in searched.stdout
+    snippet = searched.stdout.split("命中片段：", maxsplit=1)[1].split("\n查看全文：", maxsplit=1)[0]
+    snippet_lines = snippet.splitlines()
+    assert snippet_lines[0].startswith("…")
+    assert snippet_lines[-1].strip() == "最后一段的命中词终点词"
+    assert not snippet_lines[-1].rstrip().endswith("…")
+
+
 def test_cli_correct_updates_selected_record_and_researches(tmp_path: Path) -> None:
     database = tmp_path / "correct-memory.sqlite3"
     store = MemoryStore(database)

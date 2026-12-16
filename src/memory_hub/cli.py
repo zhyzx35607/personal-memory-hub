@@ -145,7 +145,11 @@ def build_parser() -> argparse.ArgumentParser:
                          help="替换标签：先提供事项编号，再提供一个或多个标签")
     _add_common_options(review)
 
-    search = commands.add_parser("search", help="搜索记忆并查看来源上下文")
+    search = commands.add_parser(
+        "search",
+        help="搜索记忆并显示命中片段；使用 show ID 查看全文",
+        description="搜索记忆并显示命中片段；使用 show ID 查看全文。",
+    )
     search.add_argument("query", nargs="?", default="", help="要查找的短语或关键词")
     search.add_argument("--tag", "-t", action="append", default=[], help="按标签筛选，可重复指定")
     search.add_argument("--person", help="按关联人物筛选")
@@ -1046,34 +1050,37 @@ def _print_result(value: object, json_output: bool) -> None:
 
 def _format_search_card(card: dict[str, object]) -> str:
     """Render an enriched search result while retaining the familiar note layout."""
-    note = _format_note(card)
-    details: list[str] = []
+    note = {**card, "content": ""}
+    rendered = [_format_note(note).rstrip()]
+    matched_terms = card.get("matched_terms")
+    if matched_terms:
+        rendered.append(f"命中词：{'、'.join(str(term) for term in matched_terms)}")
+    snippet = str(card.get("snippet") or "")
+    if snippet:
+        snippet_lines = snippet.splitlines()
+        rendered.append(f"命中片段：{snippet_lines[0]}")
+        rendered.extend(f"  {line}" for line in snippet_lines[1:])
+    rendered.append(f"查看全文：memory-hub show {card.get('id')}")
     if any(card.get(field) for field in (
         "source_url", "source_file", "source_conversation_id"
     )):
-        details.append(f"查看来源上下文：memory-hub source-context {card.get('id')}")
-    matched_terms = card.get("matched_terms")
-    if matched_terms:
-        details.append(f"命中词：{'、'.join(str(term) for term in matched_terms)}")
+        rendered.append(f"查看来源上下文：memory-hub source-context {card.get('id')}")
     source_action = card.get("source_action")
     if source_action:
         if isinstance(source_action, dict):
             label = source_action.get("label", "打开来源记录")
             href = source_action.get("href")
-            details.append(f"来源：{label}" + (f"（{href}）" if href else ""))
+            rendered.append(f"来源：{label}" + (f"（{href}）" if href else ""))
         else:
-            details.append(f"来源：{source_action}")
-    snippet = card.get("snippet")
-    if snippet and snippet != card.get("content"):
-        details.append(f"命中内容：{snippet}")
+            rendered.append(f"来源：{source_action}")
     neighbors = card.get("neighbors")
     if neighbors:
         nearby = []
         for event in neighbors:
             label = event.get("title") or f"Memory #{event.get('id')}"
             nearby.append(f"  {str(event.get('created_at', ''))[:16]}  {label}")
-        details.append("相邻事件：\n" + "\n".join(nearby))
-    return "\n".join([*details, note]) if details else note
+        rendered.append("相邻事件：\n" + "\n".join(nearby))
+    return "\n".join(rendered)
 
 
 def _run_source_context(args: argparse.Namespace, store: MemoryStore) -> int:

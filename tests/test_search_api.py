@@ -319,7 +319,25 @@ def test_search_follows_existing_person_and_project_links(tmp_path: Path) -> Non
     )
 
     assert [item["id"] for item in by_person_name] == [record["id"]]
-    assert by_person_note[0]["snippet"].startswith("Context: Ada Lovelace:")
+    assert by_person_note[0]["matched_fields"] == ["linked_context"]
+    assert by_person_note[0]["snippet"] == ""
     assert [item["id"] for item in by_project_name] == [record["id"]]
     assert by_linked_filters[0]["people"] == ["Ada Lovelace"]
     assert by_linked_filters[0]["projects"] == ["Website launch"]
+
+    server = HTTPServer(("127.0.0.1", 0), create_handler(memories))
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with urlopen(
+            f"http://127.0.0.1:{server.server_port}/api/search?q=Redwood+migration"
+        ) as response:
+            result = json.load(response)["results"][0]
+        assert result["id"] == record["id"]
+        assert result["matched_fields"] == ["linked_context"]
+        assert result["snippet"] == ""
+        assert result["content"] == "The planning record is ready for review."
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
