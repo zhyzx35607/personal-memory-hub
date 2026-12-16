@@ -706,7 +706,7 @@ memory-hub --db "$bookmark_db" search "MDN 中文文档" --folder "学习资料/
 uv run python scripts/smoke-daily-review.py
 ```
 
-“按日回顾”可通过 `timeline` 命令或 JSON API 按记录日期查找记忆。命令默认使用本机本地日期，`--today` 查看今天保存的记录，`--last-seven-days` 查看包含今天在内的最近七个日历日。使用 `--after` 和 `--before` 可指定包含首尾日期的范围，也能叠加关键词和标签筛选。以下示例使用脱敏的客户与项目代称，并在独立 SQLite 数据库中演练日期查找和查看全文：
+“按日回顾”可通过 `timeline` 命令或 JSON API 按记录日期查找记忆。命令默认使用本机本地日期，`--today` 查看今天保存的记录，`--last-seven-days` 查看包含今天在内的最近七个日历日。使用 `--after` 和 `--before` 可指定包含首尾日期的范围，也能叠加关键词、标签和来源筛选；`--basis occurrence` 则按事件日期回顾，没有事件日期的记忆会使用记录日期。结果按日期从早到晚分组，终端预览会显示来源和完整正文。加上 `--format markdown` 可生成相同内容的 Markdown 时间线，搭配 `--out PATH` 写入文件；省略 `--out` 时输出到终端。没有匹配项时会明确显示“未找到匹配的记忆”；日期必须严格采用 `YYYY-MM-DD`，无效日期或起始日期晚于结束日期时 CLI 会说明错误并退出。以下示例使用脱敏的客户与项目代称，并在独立 SQLite 数据库中演练日期查找与 Markdown 导出：
 
 ```sh
 demo_db=./date-review-demo.sqlite3
@@ -718,10 +718,12 @@ today=$(date +%F)
 uv run memory-hub --db "$demo_db" timeline --today
 uv run memory-hub --db "$demo_db" timeline --last-seven-days
 uv run memory-hub --db "$demo_db" timeline --after "$today" --before "$today"
-uv run memory-hub --db "$demo_db" show 1
+uv run memory-hub --db "$demo_db" timeline \
+  --after "$today" --before "$today" \
+  --format markdown --out ./date-review-timeline.md
 ```
 
-`show` 会按编号显示完整正文。新建空数据库中的首条记忆编号为 `1`；若数据库已有记录，请使用 `timeline` 输出中的编号替换它。也可运行 `timeline` 并添加关键词、`--after`、`--before` 或 `--tag` 组合筛选。
+该命令会在终端直接预览正文；Markdown 文件也保留每条记忆的来源和完整正文，便于复盘或归档。若需要单独查看记录，可将 `timeline` 输出中的编号传给 `memory-hub show <记录编号>`。可运行 `python scripts/smoke_memory_timeline.py`，在临时 SQLite 数据库中验证日期边界筛选、时间顺序、正文与来源预览、Markdown 导出回读、无结果提示和日期错误；脚本不会改动默认数据库。
 
 HTTP JSON API 提供相同的日期范围查询。启动服务后，`GET /api/timeline?range=today` 和 `GET /api/timeline?range=last-seven-days` 分别返回本地今天和最近七个日历日的分组结果；也可用 `after` 和 `before` 参数传入包含边界的 `YYYY-MM-DD` 日期。API 默认采用服务进程的本地时区，可通过 `timezone` 参数指定 IANA 时区：
 
@@ -883,6 +885,7 @@ uv run pytest
 uv run python scripts/smoke-inbox.py
 uv run python scripts/smoke-markdown-bundle.py
 uv run python scripts/smoke_memory_markdown_export.py
+python scripts/smoke_memory_timeline.py
 uv run python scripts/smoke_review_cards.py
 uv run python scripts/smoke-contact-context.py
 uv run python scripts/smoke-reading-queue.py
