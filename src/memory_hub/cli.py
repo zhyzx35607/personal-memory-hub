@@ -86,6 +86,23 @@ def _parse_export_format(value: str) -> str:
     return value
 
 
+def _export_destination_is_database(destination: Path, db_path: str | Path) -> bool:
+    if str(db_path) == ":memory:":
+        return False
+
+    database = Path(db_path).expanduser()
+    destination = destination.expanduser()
+    try:
+        if destination.resolve() == database.resolve():
+            return True
+    except (OSError, RuntimeError):
+        pass
+    try:
+        return destination.samefile(database)
+    except OSError:
+        return False
+
+
 def _add_common_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite 数据库路径")
     parser.add_argument("--json", dest="json_output", action="store_true", default=argparse.SUPPRESS,
@@ -2479,6 +2496,11 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     if args.command == "backup":
         return _run_backup(args, db_path)
+
+    if (args.command == "export" and args.out is not None
+            and _export_destination_is_database(args.out, db_path)):
+        print("错误：导出文件不能与 SQLite 数据库相同。", file=sys.stderr)
+        return 2
 
     store = MemoryStore(db_path)
     try:

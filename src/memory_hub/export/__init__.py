@@ -93,7 +93,12 @@ def _escape_markdown(value: object) -> str:
 
 def render_markdown(records: Iterable[Mapping[str, object]]) -> str:
     """Render normalized memory records as a readable Markdown document."""
+    records = list(records)
     sections = ["# Memory Export"]
+    if not records:
+        sections.extend(["", "未找到符合条件的记忆。"])
+        return "\n".join(sections) + "\n"
+
     for record in records:
         memory_id = record.get("id")
         title = _single_line(record.get("title")) or f"Untitled memory #{memory_id or '?'}"

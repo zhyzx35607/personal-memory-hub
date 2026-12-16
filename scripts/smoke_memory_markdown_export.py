@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]
         part for part in (str(ROOT / "src"), environment.get("PYTHONPATH", "")) if part
     )
     environment["PYTHONUTF8"] = "1"
+    environment["TZ"] = "Asia/Shanghai"
     print(f"$ {shlex.join(command)}")
     result = subprocess.run(
         command,
@@ -38,6 +40,23 @@ def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]
     if result.returncode:
         raise RuntimeError(f"CLI 命令失败：{shlex.join(command)}")
     return result
+
+
+def memory_snapshot(database: Path) -> tuple[tuple[tuple[object, ...], ...], ...]:
+    with sqlite3.connect(database) as connection:
+        notes = tuple(
+            tuple(row)
+            for row in connection.execute("SELECT * FROM notes ORDER BY id").fetchall()
+        )
+        tags = tuple(
+            tuple(row)
+            for row in connection.execute(
+                """SELECT note_tags.note_id, tags.name
+                   FROM note_tags JOIN tags ON tags.id = note_tags.tag_id
+                   ORDER BY note_tags.note_id, tags.name"""
+            ).fetchall()
+        )
+    return notes, tags
 
 
 def main() -> int:
@@ -87,6 +106,7 @@ def main() -> int:
             added = run_cli(database, *arguments)
             identifiers.append(int(json.loads(added.stdout)["id"]))
 
+        before_export = memory_snapshot(database)
         filters = (
             "河岸步道",
             "--tag",
@@ -125,6 +145,23 @@ def main() -> int:
             if excluded_title in markdown:
                 raise AssertionError(f"Markdown 导出不应包含筛选范围外的记忆：{excluded_title}")
         print(f"Markdown result: verified {markdown_path.name} (1 filtered record)")
+
+        empty_markdown_path = temporary_path / "empty-memories.md"
+        run_cli(
+            database,
+            "export",
+            "不存在的关键词",
+            "--format",
+            "markdown",
+            "--out",
+            str(empty_markdown_path),
+        )
+        empty_markdown = empty_markdown_path.read_text(encoding="utf-8")
+        if "未找到符合条件的记忆。" not in empty_markdown:
+            raise AssertionError(f"空结果 Markdown 缺少提示：{empty_markdown!r}")
+        if memory_snapshot(database) != before_export:
+            raise AssertionError("搜索和导出不应修改 SQLite 中的记忆正文或标签")
+        print("Empty result and source database integrity: verified")
 
     return 0
 

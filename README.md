@@ -292,19 +292,19 @@ memory-hub export --id 12 --out ./backup/记忆-12.md
 memory-hub export --id 12 18 --format markdown --out ./backup/河岸步道.md
 ```
 
-`export` 支持可选的位置关键词或 `--query`、可重复的 `--id ID` 和 `--tag`、`--person`、`--project`、`--folder`、`--after`、`--before`、`--format markdown|json` 与 `--out`；指定其他数据库时，可在子命令前加 `--db PATH`。关键词、编号、标签、人物、项目、书签文件夹和日期条件可以组合使用；日期范围的起止日期均包含在内，并按记忆的记录日期筛选。下面的例子将筛选结果保存为 Markdown 文件：
+`export` 支持可选的位置关键词或 `--query`（二者只能选一种）、可重复的 `--id ID` 和 `--tag`、`--person`、`--project`、`--folder`、`--after`、`--before`、`--format markdown|json` 与 `--out`；指定其他数据库时，可在子命令前加 `--db PATH`。关键词、编号、标签、人物、项目、书签文件夹和日期条件可以组合使用；日期范围的起止日期均包含在内，并按记忆的记录日期筛选。省略 `--out` 时，内容会输出到终端。下面的例子将筛选结果保存为 Markdown 文件：
 
 ```sh
 memory-hub export "河岸步道" --tag 旅行 --after 2026-06-01 --before 2026-06-30 --format markdown --out ./backup/六月旅行记忆.md
 ```
 
-Markdown 会保留记忆的来源和记录时间等元信息；`--out` 仅将导出内容写入目标文件，不会更改源数据库。也可以将相同筛选条件导出为 JSON：
+Markdown 会保留记忆正文、记录时间、来源和标签；没有匹配项时，文件会显示“未找到符合条件的记忆”。`--out` 仅将导出内容写入目标文件，不会更改源数据库，也不能覆盖 SQLite 数据库文件。也可以将相同筛选条件导出为 JSON：
 
 ```sh
 memory-hub export "河岸步道" --tag 旅行 --after 2026-06-01 --before 2026-06-30 --format json --out ./backup/六月旅行记忆.json
 ```
 
-运行 `python3 scripts/smoke-memory-export.py` 可使用临时 SQLite 数据库，通过 `python -m personal_memory_hub` 验证真实搜索、按编号与组合筛选导出的 Markdown（包括来源与记录时间）、筛选后的 JSON 及空结果，并核对所有查询与导出前后的源记录和标签未变；脚本结束后会清理临时数据库，不会改动你的记忆库。
+运行 `python scripts/smoke_memory_markdown_export.py` 可使用临时 SQLite 数据库，通过真实 CLI 验证关键词、标签和日期组合筛选、Markdown 正文与来源元数据、空结果提示，并核对搜索与导出前后的记忆正文和标签未变；脚本结束后会清理临时数据库，不会改动你的记忆库。
 
 不按编号导出时最多返回 500 条记忆；若结果达到上限，请缩小筛选范围后分批保存。JSON 文件可用 Python 重新读取、格式化并验证语法：
 
@@ -759,7 +759,7 @@ uv run python scripts/smoke-contact-context.py
 uv run python scripts/smoke-reading-queue.py
 ```
 
-记忆 Markdown 导出冒烟脚本会在临时 SQLite 数据库中通过真实 CLI 创建记忆、执行关键词/标签/日期筛选查询，再导出并核对 Markdown 的标题、正文、来源、标签和创建时间；不会改动默认数据库。
+记忆 Markdown 导出冒烟脚本会在临时 SQLite 数据库中通过真实 CLI 创建记忆、执行关键词/标签/日期筛选查询，再导出并核对 Markdown 的标题、正文、来源、标签和创建时间，同时验证空结果提示及源数据未变；不会改动默认数据库。
 
 联系人真实应用冒烟脚本使用虚构联系人和原创沟通笔记，并在临时数据库中检查关联、回顾及持久化流程，不会写入默认个人数据库。
 
