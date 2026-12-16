@@ -249,8 +249,14 @@ def build_parser() -> argparse.ArgumentParser:
     timeline.add_argument("query", nargs="?", default="", help="要查找的记忆文本")
     timeline.add_argument("--tag", "-t", action="append", default=[], help="按标签筛选，可重复指定")
     timeline.add_argument("--source", help="按来源筛选")
-    timeline.add_argument("--after", "--from", dest="after", help="包含此日期及之后的记录（YYYY-MM-DD）")
-    timeline.add_argument("--before", "--to", dest="before", help="包含此日期及之前的记录（YYYY-MM-DD）")
+    timeline.add_argument(
+        "--after", "--from", dest="after", type=_parse_export_date,
+        help="包含此日期及之后的记录（YYYY-MM-DD）",
+    )
+    timeline.add_argument(
+        "--before", "--to", dest="before", type=_parse_export_date,
+        help="包含此日期及之前的记录（YYYY-MM-DD）",
+    )
     timeline_ranges = timeline.add_mutually_exclusive_group()
     timeline_ranges.add_argument(
         "--today", dest="date_range", action="store_const", const="today",
@@ -1351,10 +1357,11 @@ def _timeline_markdown(
             link_title = title.replace("\\", "\\\\").replace("]", "\\]")
             lines.extend(["", f"### [{link_title}](/records/{identifier})"])
             lines.append(f"记录时间：{_timeline_created_at(record)} · 编号：{identifier}")
-            snippet = str(record.get("snippet") or record.get("content") or "").strip()
-            if snippet:
-                lines.extend(["", snippet])
-            lines.append(f"全文：`memory-hub show {identifier}`")
+            lines.extend(_timeline_source_lines(record))
+            content = str(record.get("content") or "").strip()
+            lines.extend(["", "正文：", "", content or "（正文为空）"])
+    if count == 0:
+        lines.extend(["", "未找到匹配的记忆。"])
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -1367,6 +1374,24 @@ def _timeline_created_at(record: dict[str, object]) -> str:
     except ValueError:
         return created_at
     return parsed.astimezone().strftime("%Y-%m-%d %H:%M %Z")
+
+
+def _timeline_source_lines(record: dict[str, object]) -> list[str]:
+    lines = []
+    for field, label in (
+        ("source_url", "来源网址"),
+        ("source_file", "来源文件"),
+        ("source_conversation_id", "来源对话"),
+    ):
+        value = record.get(field)
+        if value:
+            lines.append(f"{label}：{value}")
+    branch = record.get("source_conversation_branch")
+    if branch:
+        lines.append(f"来源对话分支：{branch}")
+    if not lines:
+        lines.append("来源：（无来源）")
+    return lines
 
 
 def _local_timezone_name() -> str | None:
@@ -1408,6 +1433,8 @@ def _timeline_date_bounds(
 def _run_timeline(
     args: argparse.Namespace, store: MemoryStore, parser: argparse.ArgumentParser
 ) -> int:
+    if args.after and args.before and args.after > args.before:
+        parser.error("起始日期 --after 不能晚于结束日期 --before")
     if args.date_range and (args.after is not None or args.before is not None):
         parser.error("--today 和 --last-seven-days 不能与 --after 或 --before 同时使用")
     if args.out and args.format != "markdown":
@@ -1438,16 +1465,20 @@ def _run_timeline(
     else:
         basis_label = "事件日期" if args.basis == "occurrence" else "记录日期"
         print(f"按{basis_label}排列：共 {timeline['count']} 条记忆")
+        if not timeline["count"]:
+            print("未找到匹配的记忆。")
         for group in timeline["groups"]:
             print(f"\n{group['date']}")
             for record in group["results"]:
                 identifier = record.get("id")
                 title = str(record.get("title") or f"记忆 #{identifier}")
-                snippet = str(record.get("snippet") or "").strip()
                 print(f"#{identifier}  {_timeline_created_at(record)}  {title}")
-                if snippet:
-                    print(f"  {snippet}")
-                print(f"  全文：memory-hub show {identifier}\n")
+                for source_line in _timeline_source_lines(record):
+                    print(f"  {source_line}")
+                print("  正文：")
+                content = str(record.get("content") or "")
+                print("\n".join(f"  {line}" for line in content.splitlines()) or "  （正文为空）")
+                print()
     return 0
 
 
