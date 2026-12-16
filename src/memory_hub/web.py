@@ -5377,6 +5377,15 @@ def _topic_memory_sort_key(memory: dict[str, object]) -> tuple[datetime, int]:
     return timestamp.astimezone(timezone.utc), int(memory["id"])
 
 
+def _add_source_context_action(memory: dict[str, object]) -> None:
+    source_fields = ("source_url", "source_conversation_id", "source_file")
+    if any(str(memory.get(field) or "").strip() for field in source_fields):
+        memory["source_context_action"] = {
+            "label": "查看同源记录",
+            "href": f"/api/memories/{memory['id']}/source-context",
+        }
+
+
 def create_handler(
     store: MemoryStore,
     profile_store: object | None = None,
@@ -6170,6 +6179,7 @@ def create_handler(
                         )
                         for group in timeline["groups"]:
                             for record in group["results"]:
+                                _add_source_context_action(record)
                                 record.setdefault(
                                     "source_action",
                                     {"label": "打开来源记录", "href": f"/records/{record['id']}"},
@@ -6186,13 +6196,39 @@ def create_handler(
                         "folder": values.get("folder", [None])[0],
                     }
                     if values.get("timeline") == ["1"]:
-                        self._json(200, store.search_timeline(query, **options))
+                        timeline = store.search_timeline(query, **options)
+                        for group in timeline["groups"]:
+                            for record in group["results"]:
+                                _add_source_context_action(record)
+                        self._json(200, timeline)
                     else:
-                        self._json(200, {"query": query, "results": store.search(query, **options)})
+                        results = store.search(query, **options)
+                        for record in results:
+                            _add_source_context_action(record)
+                        self._json(200, {"query": query, "results": results})
                 except (ValueError, TypeError) as error:
                     self._json(400, {"error": str(error)})
                 return
             parts = parsed.path.strip("/").split("/")
+            if (
+                len(parts) == 4
+                and parts[:2] == ["api", "memories"]
+                and parts[3] == "source-context"
+            ):
+                context = store.source_context(unquote(parts[2]))
+                if context is None:
+                    self._json(404, {"error": "找不到记忆"})
+                elif context.get("source_field") is None or context.get("source_value") is None:
+                    self._json(
+                        200,
+                        {
+                            **context,
+                            "message": "该记忆没有来源信息，无法查找同源记录。",
+                        },
+                    )
+                else:
+                    self._json(200, context)
+                return
             if len(parts) == 4 and parts[:2] == ["api", "records"] and parts[3] == "knowledge-links":
                 memory_id = unquote(parts[2])
                 record = store.get(memory_id)

@@ -275,6 +275,14 @@ def build_parser() -> argparse.ArgumentParser:
     show.add_argument("id", help="记忆编号")
     _add_common_options(show)
 
+    source_context = commands.add_parser(
+        "source-context", help="按编号查看记忆的来源上下文"
+    )
+    source_context.add_argument(
+        "id", type=_parse_positive_id, metavar="记忆编号", help="要查看来源上下文的记忆编号"
+    )
+    _add_common_options(source_context)
+
     markdown_export = commands.add_parser(
         "export-markdown", help="将选中的记忆打包导出为 Markdown"
     )
@@ -1040,6 +1048,10 @@ def _format_search_card(card: dict[str, object]) -> str:
     """Render an enriched search result while retaining the familiar note layout."""
     note = _format_note(card)
     details: list[str] = []
+    if any(card.get(field) for field in (
+        "source_url", "source_file", "source_conversation_id"
+    )):
+        details.append(f"查看来源上下文：memory-hub source-context {card.get('id')}")
     matched_terms = card.get("matched_terms")
     if matched_terms:
         details.append(f"命中词：{'、'.join(str(term) for term in matched_terms)}")
@@ -1062,6 +1074,45 @@ def _format_search_card(card: dict[str, object]) -> str:
             nearby.append(f"  {str(event.get('created_at', ''))[:16]}  {label}")
         details.append("相邻事件：\n" + "\n".join(nearby))
     return "\n".join([*details, note]) if details else note
+
+
+def _run_source_context(args: argparse.Namespace, store: MemoryStore) -> int:
+    context = store.source_context(args.id)
+    if context is None:
+        print(f"未找到编号为 {args.id} 的记忆。", file=sys.stderr)
+        return 1
+
+    source_field = context.get("source_field")
+    source_value = context.get("source_value")
+    records = context.get("records", [])
+    has_source = bool(source_field) and source_value not in (None, "") and bool(records)
+    if not has_source:
+        result = dict(context)
+        result["message"] = "该记忆没有来源信息，无法查找同源记录。"
+        if args.json_output:
+            _print_json(result)
+        else:
+            print("该记忆没有来源信息，无法查找同源记录。")
+    elif args.json_output:
+        _print_json(context)
+        return 0
+
+    if args.json_output:
+        return 0
+
+    if has_source:
+        print(f"来源上下文（记忆 #{args.id}）")
+        print(f"来源字段：{source_field}")
+        print(f"来源值：{source_value}")
+    for record in records:
+        marker = "【当前命中项】 " if record.get("id") == args.id else ""
+        print(f"\n{marker}#{record.get('id')}")
+        print(f"时间：{record.get('created_at') or '（未知）'}")
+        if record.get("title"):
+            print(f"标题：{record['title']}")
+        print(f"正文：{record.get('content') or ''}")
+        print(f"详情：memory-hub show {record.get('id')}")
+    return 0
 
 
 def _print_search_result(value: object, json_output: bool, timeline: bool) -> None:
@@ -2611,6 +2662,8 @@ def main(argv: list[str] | None = None) -> int:
                 filters["folder"] = args.folder
             result = search_method(args.query, **filters)
             _print_search_result(result, args.json_output, args.timeline)
+        elif args.command == "source-context":
+            return _run_source_context(args, store)
         elif args.command == "duplicates":
             return _run_duplicates(args, store)
         elif args.command == "show":

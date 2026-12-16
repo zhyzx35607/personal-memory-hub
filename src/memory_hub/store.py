@@ -1237,6 +1237,44 @@ class MemoryStore:
             row = connection.execute("SELECT * FROM notes WHERE id = ?", (identifier,)).fetchone()
             return self._note(row, connection) if row is not None else None
 
+    def source_context(self, memory_id: int | str) -> dict[str, object] | None:
+        """Return a memory and records with the same nonempty source identifier."""
+        try:
+            identifier = int(memory_id)
+        except (TypeError, ValueError):
+            return None
+
+        with self._connection() as connection:
+            hit = connection.execute(
+                "SELECT * FROM notes WHERE id = ?", (identifier,)
+            ).fetchone()
+            if hit is None:
+                return None
+
+            source_field = next(
+                (
+                    field
+                    for field in ("source_url", "source_conversation_id", "source_file")
+                    if hit[field] is not None and str(hit[field]).strip()
+                ),
+                None,
+            )
+            source_value = hit[source_field] if source_field is not None else None
+            if source_field is None:
+                rows = [hit]
+            else:
+                rows = connection.execute(
+                    f"SELECT * FROM notes WHERE {source_field} = ? "
+                    "ORDER BY created_at DESC, id DESC",
+                    (source_value,),
+                ).fetchall()
+
+            return {
+                "source_field": source_field,
+                "source_value": source_value,
+                "records": [self._note(row, connection) for row in rows],
+            }
+
     @staticmethod
     def _knowledge_link_ids(memory_id: int | str, related_id: int | str) -> tuple[int, int]:
         try:
