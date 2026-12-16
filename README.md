@@ -81,6 +81,7 @@ uv run python scripts/smoke_memory_recovery.py
 uv run python scripts/smoke-memory-export.py
 uv run python scripts/smoke_correct_memory.py
 uv run python scripts/smoke_source_context.py
+python scripts/smoke_memory_keyword_search.py
 ```
 
 `smoke_ci_memory_recovery.py` 会新建临时 SQLite 数据库，通过真实的本机 Web/API 服务写入中文记忆、按关键词搜索并读取完整正文，停止并重新启动服务进程后再次核对正文；成功时仅输出脱敏的通过信息，不打印记忆正文。
@@ -90,6 +91,8 @@ uv run python scripts/smoke_source_context.py
 `smoke_correct_memory.py` 使用两个互相隔离的临时 SQLite 数据库，通过真实 CLI 验证按搜索结果编号选择、更正预览、确认保存、跨进程读取、按新正文再次搜索，以及取消后数据库快照不变；同时核对未选中的记忆、标签、来源和另一个数据库均未被更改。脚本仅输出通过信息，不打印记忆正文。
 
 `smoke_source_context.py` 通过真实 CLI 和本机 HTTP API，在两个独立的临时 SQLite 数据库中写入分散笔记、执行关键词搜索，再按返回编号展开同源记录；它会检查未命中关键词的同源正文、异源与跨库隔离、无来源提示、详情入口，以及展开前后数据库记录不变。脚本结束后会清理临时数据库。
+
+`smoke_memory_keyword_search.py` 使用临时 SQLite 数据验证真实 CLI 与 HTTP API 的关键词检索、标签和日期组合筛选、命中片段及时间标签展示、同源上下文入口和无结果提示；结束时自动停止服务并清理数据。
 
 也可以将命令行安装为全局工具：
 
@@ -140,6 +143,17 @@ memory-hub delete <记录编号>
 ```
 
 搜索支持 `--tag`、`--person`、`--project`、`--after YYYY-MM-DD`、`--before YYYY-MM-DD` 和 `--timeline`。加上 `--json` 可输出 JSON。通过 `--db PATH` 或 `MEMORY_HUB_DB` 环境变量可以选择数据库。默认数据库位于 `${XDG_DATA_HOME:-$HOME/.local/share}/memory-hub/memory.db`。
+
+关键词可与标签和记录日期范围组合筛选；`--after` 与 `--before` 均包含边界日期。无匹配时，命令行会显示“没有找到记忆。”；`/api/search` 会返回空的 `results` 列表。例如：
+
+```sh
+memory-hub search "发布窗口" --tag 工作 --after 2026-06-01 --before 2026-06-30
+curl --get 'http://127.0.0.1:8000/api/search' \
+  --data-urlencode 'q=发布窗口' --data-urlencode 'tag=工作' \
+  --data-urlencode 'after=2026-06-01' --data-urlencode 'before=2026-06-30'
+```
+
+API 查询需先运行 `memory-hub serve`；成功时返回包含 `query` 和 `results` 的 JSON。
 
 ### 按筛选条件生成记忆包
 
