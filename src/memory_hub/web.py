@@ -6375,12 +6375,17 @@ def create_handler(
                         for group in timeline["groups"]:
                             for record in group["results"]:
                                 _add_source_context_action(record)
+                        if options["tags"] and not timeline["groups"]:
+                            timeline["message"] = "没有找到符合所选标签及其他搜索条件的记忆。"
                         self._json(200, timeline)
                     else:
                         results = store.search(query, **options)
                         for record in results:
                             _add_source_context_action(record)
-                        self._json(200, {"query": query, "results": results})
+                        response = {"query": query, "results": results}
+                        if options["tags"] and not results:
+                            response["message"] = "没有找到符合所选标签及其他搜索条件的记忆。"
+                        self._json(200, response)
                 except (ValueError, TypeError) as error:
                     self._json(400, {"error": str(error)})
                 return
@@ -6434,6 +6439,20 @@ def create_handler(
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             parts = parsed.path.strip("/").split("/")
+            if len(parts) == 4 and parts[:2] == ["api", "records"] and parts[3] == "tags":
+                try:
+                    payload = self._body_json()
+                    tags = payload.get("tags")
+                    if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+                        raise ValueError("标签必须是文本列表")
+                    memory = store.add_tags(unquote(parts[2]), tags)
+                    self._json(
+                        200 if memory is not None else 404,
+                        memory if memory is not None else {"error": "找不到记忆"},
+                    )
+                except (ValueError, TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "无法添加记忆标签"})
+                return
             if len(parts) == 4 and parts[:2] == ["api", "records"] and parts[3] == "pin":
                 memory = store.pin_memory(unquote(parts[2]))
                 self._json(200 if memory is not None else 404,
@@ -7451,6 +7470,20 @@ def create_handler(
         def do_DELETE(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             parts = parsed.path.strip("/").split("/")
+            if len(parts) == 4 and parts[:2] == ["api", "records"] and parts[3] == "tags":
+                try:
+                    payload = self._body_json()
+                    tags = payload.get("tags")
+                    if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+                        raise ValueError("标签必须是文本列表")
+                    memory = store.remove_tags(unquote(parts[2]), tags)
+                    self._json(
+                        200 if memory is not None else 404,
+                        memory if memory is not None else {"error": "找不到记忆"},
+                    )
+                except (ValueError, TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "无法移除记忆标签"})
+                return
             if len(parts) == 4 and parts[:2] == ["api", "records"] and parts[3] == "pin":
                 memory = store.unpin_memory(unquote(parts[2]))
                 self._json(200 if memory is not None else 404,
