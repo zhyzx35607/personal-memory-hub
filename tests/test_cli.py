@@ -140,6 +140,104 @@ def test_cli_search_finds_chinese_substring_in_memory_content(tmp_path: Path) ->
     assert content in shown.stdout
 
 
+def test_cli_correct_updates_selected_record_and_researches(tmp_path: Path) -> None:
+    database = tmp_path / "correct-memory.sqlite3"
+    store = MemoryStore(database)
+    original = store.add(
+        "北岸步道东入口集合，出发前确认开放时间。",
+        title="北岸步道安排",
+        tags=["出行"],
+        source_url="https://example.com/north-bank-trail",
+    )
+    store.close()
+    corrected_content = "北岸步道西入口集合，出发前确认开放时间。"
+
+    corrected = run_cli(
+        database,
+        "correct",
+        "北岸步道",
+        input_text=f"1\n{corrected_content}\n是\n",
+    )
+
+    assert corrected.returncode == 0, corrected.stderr
+    assert f"[1] #{original['id']} 北岸步道安排" in corrected.stdout
+    assert "原文预览" in corrected.stdout
+    assert "候选更正预览" in corrected.stdout
+    assert "已在搜索结果中找到更正后的记忆" in corrected.stdout
+    updated_record_output = corrected.stdout.split(
+        f"更新后的记录 #{original['id']}：", maxsplit=1
+    )[1]
+    assert f"正文：{corrected_content}" in updated_record_output
+    assert "https://example.com/north-bank-trail" in updated_record_output
+    assert "标签：出行" in updated_record_output
+
+    searched = run_cli(database, "search", "西入口", "--json")
+    assert searched.returncode == 0, searched.stderr
+    matches = json.loads(searched.stdout)
+    assert [match["id"] for match in matches] == [original["id"]]
+    assert matches[0]["content"] == corrected_content
+    assert matches[0]["tags"] == ["出行"]
+    assert matches[0]["source_url"] == "https://example.com/north-bank-trail"
+
+
+def test_cli_correct_confirmation_can_cancel_without_changing_record(tmp_path: Path) -> None:
+    database = tmp_path / "cancel-correction.sqlite3"
+    store = MemoryStore(database)
+    original = store.add(
+        "北岸步道东入口集合。",
+        title="北岸步道安排",
+        tags=["出行"],
+        source_url="https://example.com/north-bank-trail",
+    )
+    store.close()
+
+    cancelled = run_cli(
+        database,
+        "correct",
+        "北岸步道",
+        input_text="1\n北岸步道西入口集合。\n\n",
+    )
+
+    assert cancelled.returncode == 0, cancelled.stderr
+    assert "已取消更正，记忆未修改。" in cancelled.stdout
+    shown = run_cli(database, "show", str(original["id"]), "--json")
+    assert shown.returncode == 0, shown.stderr
+    unchanged = json.loads(shown.stdout)
+    assert unchanged["content"] == "北岸步道东入口集合。"
+    assert unchanged["tags"] == ["出行"]
+    assert unchanged["source_url"] == "https://example.com/north-bank-trail"
+
+
+def test_cli_correct_only_updates_the_selected_database(tmp_path: Path) -> None:
+    selected_database = tmp_path / "selected.sqlite3"
+    other_database = tmp_path / "other.sqlite3"
+    original_content = "The migration review is scheduled for Tuesday."
+    selected_store = MemoryStore(selected_database)
+    selected = selected_store.add(original_content, tags=["work"])
+    selected_store.close()
+    other_store = MemoryStore(other_database)
+    other = other_store.add(original_content, tags=["work"])
+    other_store.close()
+
+    assert selected["id"] == other["id"]
+    corrected_content = "The migration review is scheduled for Thursday."
+    corrected = run_cli(
+        selected_database,
+        "correct",
+        "migration review",
+        input_text=f"1\n{corrected_content}\n是\n",
+    )
+
+    assert corrected.returncode == 0, corrected.stderr
+    assert "更正已保存。" in corrected.stdout
+    selected_record = run_cli(selected_database, "show", str(selected["id"]), "--json")
+    other_record = run_cli(other_database, "show", str(other["id"]), "--json")
+    assert selected_record.returncode == 0, selected_record.stderr
+    assert other_record.returncode == 0, other_record.stderr
+    assert json.loads(selected_record.stdout)["content"] == corrected_content
+    assert json.loads(other_record.stdout)["content"] == original_content
+
+
 def test_cli_add_saves_an_explicit_record_time_for_historical_memories(tmp_path: Path) -> None:
     database = tmp_path / "historical-memories.sqlite3"
 
