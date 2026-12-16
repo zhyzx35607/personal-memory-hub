@@ -172,12 +172,12 @@ memory-hub memory pack --load-config ./memory-pack-filters.json \
 
 ### 临时记忆到期管理
 
-可以为有时效的记忆设置到期日期，日期格式为 `YYYY-MM-DD`。新增时传入 `--expires-on`，之后可用 `edit` 修改日期，或清除到期日期：
+可以为有时效的记忆设置到期日期，日期格式为 `YYYY-MM-DD`。新增时传入 `--expires-on`，之后可用 `edit` 修改日期，或清除到期日期。下面用不含敏感信息的临时测试事项作示例：
 
 ```sh
-memory-hub add "临时访客 Wi-Fi 密码将在月底失效" --expires-on 2027-01-31
-memory-hub edit 12 --expires-on 2027-02-15
-memory-hub edit 12 --clear-expires-on
+memory-hub add "临时测试事项：检查会议室投影仪" --expires-on 2027-01-05
+memory-hub edit <记录编号> --expires-on 2027-01-15
+memory-hub edit <记录编号> --clear-expires-on
 ```
 
 用 `expiry list` 查看即将到期或已经过期的记忆；`--within` 指定即将到期的天数，`--from` 和 `--to` 可按到期日期范围筛选。加上 `--json` 可输出 JSON：
@@ -188,7 +188,14 @@ memory-hub expiry list --status expired
 memory-hub expiry list --status expired --from 2026-01-01 --to 2026-12-31 --json
 ```
 
-到期只用于标记和筛选记忆，不会自动删除数据；即使记忆已过期，仍可照常查看和编辑。
+运行 `memory-hub expiry review` 可集中复核未来 30 天内到期的记忆。复核会逐条展示完整详情和正文，并要求对当前条目单独选择；不会把整批记录自动保留或删除。可用 `--within` 调整天数、用 `--from` 和 `--to` 按到期日期范围筛选，或用 `--status all`、`--status expired` 复核其他到期记录：
+
+```sh
+memory-hub expiry review
+memory-hub expiry review --status all --from 2026-12-16 --to 2027-01-15
+```
+
+选择保留会清除该条记忆的到期日期，但保留其正文及其他信息；也可继续用 `memory-hub edit <记录编号> --clear-expires-on` 手动清除日期。只有确认当前这条记忆不再需要时才选择删除：删除会永久移除该记忆，无法撤销。到期只用于标记和筛选记忆，不会自动删除数据；即使记忆已过期，仍可照常查看和编辑。
 
 ### 固定、取消固定与查看固定列表
 
