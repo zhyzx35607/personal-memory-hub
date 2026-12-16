@@ -140,6 +140,67 @@ def test_cli_search_finds_chinese_substring_in_memory_content(tmp_path: Path) ->
     assert content in shown.stdout
 
 
+def test_cli_correct_updates_selected_record_and_researches(tmp_path: Path) -> None:
+    database = tmp_path / "correct-memory.sqlite3"
+    store = MemoryStore(database)
+    original = store.add(
+        "北岸步道东入口集合，出发前确认开放时间。",
+        title="北岸步道安排",
+        tags=["出行"],
+        source_url="https://example.com/north-bank-trail",
+    )
+    store.close()
+    corrected_content = "北岸步道西入口集合，出发前确认开放时间。"
+
+    corrected = run_cli(
+        database,
+        "correct",
+        "北岸步道",
+        input_text=f"1\n{corrected_content}\n是\n",
+    )
+
+    assert corrected.returncode == 0, corrected.stderr
+    assert f"[1] #{original['id']} 北岸步道安排" in corrected.stdout
+    assert "原文预览" in corrected.stdout
+    assert "候选更正预览" in corrected.stdout
+    assert "已在搜索结果中找到更正后的记忆" in corrected.stdout
+    assert "https://example.com/north-bank-trail" in corrected.stdout
+    assert "标签：出行" in corrected.stdout
+
+    searched = run_cli(database, "search", "西入口", "--json")
+    assert searched.returncode == 0, searched.stderr
+    matches = json.loads(searched.stdout)
+    assert [match["id"] for match in matches] == [original["id"]]
+    assert matches[0]["content"] == corrected_content
+    assert matches[0]["tags"] == ["出行"]
+    assert matches[0]["source_url"] == "https://example.com/north-bank-trail"
+
+
+def test_cli_correct_confirmation_can_cancel_without_changing_record(tmp_path: Path) -> None:
+    database = tmp_path / "cancel-correction.sqlite3"
+    store = MemoryStore(database)
+    original = store.add(
+        "北岸步道东入口集合。",
+        title="北岸步道安排",
+        tags=["出行"],
+        source_url="https://example.com/north-bank-trail",
+    )
+    store.close()
+
+    cancelled = run_cli(
+        database,
+        "correct",
+        "北岸步道",
+        input_text="1\n北岸步道西入口集合。\n\n",
+    )
+
+    assert cancelled.returncode == 0, cancelled.stderr
+    assert "已取消更正，记忆未修改。" in cancelled.stdout
+    shown = run_cli(database, "show", str(original["id"]), "--json")
+    assert shown.returncode == 0, shown.stderr
+    assert json.loads(shown.stdout)["content"] == "北岸步道东入口集合。"
+
+
 def test_cli_add_saves_an_explicit_record_time_for_historical_memories(tmp_path: Path) -> None:
     database = tmp_path / "historical-memories.sqlite3"
 

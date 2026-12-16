@@ -76,11 +76,14 @@ uv run memory-hub serve --db ./quickstart.sqlite3
 uv run python scripts/smoke_ci_memory_recovery.py
 uv run python scripts/smoke_memory_recovery.py
 uv run python scripts/smoke-memory-export.py
+uv run python scripts/smoke_correct_memory.py
 ```
 
 `smoke_ci_memory_recovery.py` 会新建临时 SQLite 数据库，通过真实的本机 Web/API 服务写入中文记忆、按关键词搜索并读取完整正文，停止并重新启动服务进程后再次核对正文；成功时仅输出脱敏的通过信息，不打印记忆正文。
 
 `smoke_memory_recovery.py` 还验证筛选后 JSON 导出；`smoke-memory-export.py` 验证 Markdown 和 JSON 导出。三个脚本结束时都会自动清理临时数据，不修改 `quickstart.sqlite3` 或默认个人数据库，也不需要安装浏览器。
+
+`smoke_correct_memory.py` 使用两个互相隔离的临时 SQLite 数据库，通过真实 CLI 验证按搜索结果编号选择、更正预览、确认保存、跨进程读取、按新正文再次搜索，以及取消后数据库快照不变；同时核对未选中的记忆、标签、来源和另一个数据库均未被更改。脚本仅输出通过信息，不打印记忆正文。
 
 也可以将命令行安装为全局工具：
 
@@ -131,6 +134,31 @@ memory-hub delete <记录编号>
 ```
 
 搜索支持 `--tag`、`--person`、`--project`、`--after YYYY-MM-DD`、`--before YYYY-MM-DD` 和 `--timeline`。加上 `--json` 可输出 JSON。通过 `--db PATH` 或 `MEMORY_HUB_DB` 环境变量可以选择数据库。默认数据库位于 `${XDG_DATA_HOME:-$HOME/.local/share}/memory-hub/memory.db`。
+
+### 从搜索结果更正记忆
+
+`correct` 会先搜索候选记忆，再按结果编号选择。命令会展示选中记忆的原文和更正内容预览；确认前取消不会写入数据库。更正正文不会移除原有标签或来源。下面的流程只使用临时 SQLite 数据库，退出 shell 后自动清理：
+
+```sh
+correction_dir="$(mktemp -d)"
+correction_db="$correction_dir/memory.db"
+trap 'rm -rf "$correction_dir"' EXIT
+
+memory-hub --db "$correction_db" add "北岸步道东入口集合，出发前确认开放时间。" --title "北岸步道安排" --tag 出行 --source-url https://example.org/north-bank-trail
+memory-hub --db "$correction_db" search "北岸步道"
+memory-hub --db "$correction_db" correct "北岸步道"
+```
+
+在 `correct` 交互中，输入搜索结果编号 `1`，核对原文预览并输入更正正文，例如“北岸步道西入口集合，出发前确认开放时间。”候选更正预览会再次展示正文，并列出将保留的来源和标签。第一次可直接回车取消；命令报告未修改记忆。再次搜索 `北岸步道`，原文仍在。重新运行同一条 `correct` 命令，选中 `1` 并再次输入更正正文，这次在预览后输入“是”确认保存：
+
+```sh
+memory-hub --db "$correction_db" search "北岸步道"
+memory-hub --db "$correction_db" correct "北岸步道"
+memory-hub --db "$correction_db" search "西入口"
+memory-hub --db "$correction_db" show 1
+```
+
+保存后，命令会按原关键词重新搜索并显示更新后的记录；最后的搜索也会找到更正后的正文。`show` 可核对 `出行` 标签和原始来源网址仍保留。实际使用时，将每条命令中的 `--db "$correction_db"` 换成你选定的数据库路径，确保搜索、更正和复查都指向同一数据库。
 
 ## 按时间线浏览记忆
 

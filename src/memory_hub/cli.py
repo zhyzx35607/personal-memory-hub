@@ -301,6 +301,10 @@ def build_parser() -> argparse.ArgumentParser:
     edit.add_argument("--clear-tags", action="store_true", help="清除所有标签")
     _add_common_options(edit)
 
+    correct = commands.add_parser("correct", help="搜索并确认更正一条记忆")
+    correct.add_argument("query", help="用于查找待更正记忆的关键词")
+    _add_common_options(correct)
+
     delete = commands.add_parser("delete", help="按编号删除记忆")
     delete.add_argument("id", help="记忆编号")
     _add_common_options(delete)
@@ -1066,6 +1070,106 @@ def _print_search_result(value: object, json_output: bool, timeline: bool) -> No
         print("\n\n".join(_format_search_card(card) for card in value))
         return
     _print_result(value, False)
+
+
+def _correction_metadata(record: dict[str, object]) -> list[str]:
+    lines = []
+    if record.get("source_url"):
+        lines.append(f"来源网址：{record['source_url']}")
+    if record.get("source_file"):
+        lines.append(f"来源文件：{record['source_file']}")
+    if record.get("source_conversation_id"):
+        branch = record.get("source_conversation_branch")
+        source = str(record["source_conversation_id"])
+        lines.append(f"来源对话：{source}" + (f"（分支：{branch}）" if branch else ""))
+    if not any(record.get(key) for key in ("source_url", "source_file", "source_conversation_id")):
+        lines.append("来源：（无来源）")
+    tags = record.get("tags") or []
+    lines.append(f"标签：{'、'.join(str(tag) for tag in tags) if tags else '（无标签）'}")
+    return lines
+
+
+def _print_correction_record(label: str, record: dict[str, object]) -> None:
+    title = record.get("title") or "（无标题）"
+    print(f"{label} #{record['id']}：{title}")
+    print(f"正文：{record.get('content') or ''}")
+    for line in _correction_metadata(record):
+        print(line)
+
+
+def _run_correction(args: argparse.Namespace, store: MemoryStore) -> int:
+    results = store.search(args.query, limit=20)
+    if not results:
+        print(f"没有找到与“{args.query}”匹配的记忆。")
+        return 0
+
+    print(f"搜索结果（{len(results)} 条）：")
+    for position, record in enumerate(results, start=1):
+        title = record.get("title") or "（无标题）"
+        snippet = record.get("snippet") or record.get("content") or ""
+        source = record.get("source_url") or record.get("source_file") or record.get(
+            "source_conversation_id"
+        ) or "（无来源）"
+        tags = record.get("tags") or []
+        tag_text = "、".join(str(tag) for tag in tags) if tags else "（无标签）"
+        print(f"[{position}] #{record['id']} {title}")
+        print(f"    预览：{snippet}")
+        print(f"    来源：{source}；标签：{tag_text}")
+
+    try:
+        selection = input("请输入要更正的结果编号：").strip()
+    except EOFError:
+        print("未选择记录，已取消更正。")
+        return 0
+    if not selection.isdigit() or not 1 <= int(selection) <= len(results):
+        print("编号无效，已取消更正。")
+        return 0
+
+    selected = store.get(results[int(selection) - 1]["id"])
+    if selected is None:
+        print("所选记忆已不存在，无法更正。", file=sys.stderr)
+        return 1
+    _print_correction_record("原文预览", selected)
+
+    try:
+        candidate = input("请输入更正后的正文：").strip()
+    except EOFError:
+        print("未提供更正正文，已取消更正。")
+        return 0
+    if not candidate:
+        print("更正正文不能为空，已取消更正。")
+        return 0
+
+    print("候选更正预览：")
+    print(f"正文：{candidate}")
+    print("以下来源和标签将保留：")
+    for line in _correction_metadata(selected):
+        print(line)
+    try:
+        confirmation = input("确认保存请输入“是”；其他输入或直接回车将取消：").strip()
+    except EOFError:
+        confirmation = ""
+    if confirmation != "是":
+        print("已取消更正，记忆未修改。")
+        return 0
+
+    if selected.get("record_type") == "bookmark":
+        updated = store.save_bookmark_note(selected["id"], candidate)
+    else:
+        updated = store.edit(selected["id"], content=candidate)
+    if updated is None:
+        print("所选记忆已不存在，无法保存更正。", file=sys.stderr)
+        return 1
+
+    print("更正已保存。现在按原关键词重新搜索：")
+    refreshed = store.search(args.query, limit=20)
+    print(f"重新搜索找到 {len(refreshed)} 条记忆。")
+    if any(record.get("id") == updated["id"] for record in refreshed):
+        print(f"已在搜索结果中找到更正后的记忆 #{updated['id']}。")
+    else:
+        print(f"更正后的记忆 #{updated['id']} 不再匹配原关键词“{args.query}”。")
+    _print_correction_record("更新后的记录", updated)
+    return 0
 
 
 def _timeline_markdown(
@@ -2510,6 +2614,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Note #{args.id} was not found.", file=sys.stderr)
                 return 1
             _print_result(result, args.json_output)
+        elif args.command == "correct":
+            return _run_correction(args, store)
         elif args.command == "delete":
             deleted = store.delete(args.id)
             if not deleted:
