@@ -176,6 +176,20 @@ def main() -> int:
         ):
             raise AssertionError(f"恢复格式错误详情不匹配：{restore_errors!r}")
 
+        repeated_preview_result = run_cli(
+            target_database, "backup", "preview", str(backup_path), "--json"
+        )
+        repeated_preview = parse_json(repeated_preview_result.stdout, "重复 backup preview")
+        if not isinstance(repeated_preview, dict):
+            raise AssertionError(f"重复 backup preview 响应格式无效：{repeated_preview!r}")
+        assert_counts(
+            repeated_preview.get("counts"),
+            {"new": 0, "duplicates": 2, "conflicts": 0},
+            "重复预览",
+        )
+        if repeated_preview.get("format_error_count") != 1:
+            raise AssertionError(f"重复预览应仍统计一条格式错误：{repeated_preview!r}")
+
         search_result = run_cli(
             target_database,
             "search",
@@ -206,8 +220,8 @@ def main() -> int:
                 )
 
         print(
-            "JSONL backup result: verified export rows, duplicate skip, format error, "
-            "and restored search/show"
+            "JSONL import preview result: verified first preview, confirmed restore, "
+            "repeat preview, format error, and restored search/show"
         )
 
     return 0
