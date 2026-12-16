@@ -135,10 +135,14 @@ def render_memory_context_pack(
         lines.append(f"- **ID：** {_escape_markdown(memory_id)}")
         lines.append(f"- **更新时间：** {_escape_markdown(record.get('updated_at') or '未记录')}")
         lines.append(f"- **到期日期：** {_escape_markdown(record.get('expires_on') or '未设置')}")
+        has_source = False
         for field, label in _SOURCE_FIELDS:
             value = record.get(field)
             if value not in (None, ""):
+                has_source = True
                 lines.append(f"- **来源（{label}）：** {_escape_markdown(value)}")
+        if not has_source:
+            lines.append("- **来源：** 未记录")
         tags = record.get("tags")
         if isinstance(tags, list) and tags:
             lines.append(f"- **标签：** {', '.join(_escape_markdown(tag) for tag in tags)}")
