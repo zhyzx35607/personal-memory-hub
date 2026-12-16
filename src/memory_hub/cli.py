@@ -154,6 +154,7 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("--tag", "-t", action="append", default=[], help="按标签筛选，可重复指定")
     search.add_argument("--person", help="按关联人物筛选")
     search.add_argument("--project", help="按关联项目筛选")
+    search.add_argument("--source", help="按来源筛选")
     search.add_argument(
         "--folder",
         help="按书签文件夹筛选；文件夹名可匹配任一层，完整路径会包含子目录，例如 工作/资料",
@@ -168,7 +169,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_options(search)
 
     export = commands.add_parser(
-        "export", help="按关键词、标签、人物、项目、文件夹、日期或编号导出记忆",
+        "export", help="按关键词、标签、人物、项目、来源、文件夹、日期或编号导出记忆",
         description="筛选记忆并导出为 Markdown 或 JSON；省略 --out 时输出到标准输出。",
     )
     export.add_argument("query", nargs="?", default=None, help="可选关键词")
@@ -180,6 +181,7 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("--tag", "-t", action="append", default=[], help="按标签筛选，可重复指定")
     export.add_argument("--person", help="按关联人物筛选")
     export.add_argument("--project", help="按关联项目筛选")
+    export.add_argument("--source", help="按来源筛选")
     export.add_argument("--folder", help="按书签文件夹筛选；文件夹名可匹配任一层，完整路径会包含子目录")
     export.add_argument("--after", type=_parse_export_date,
                         help="包含此日期及之后的记忆（YYYY-MM-DD）")
@@ -236,6 +238,7 @@ def build_parser() -> argparse.ArgumentParser:
     timeline = commands.add_parser("timeline", help="按记录日期或事件日期浏览记忆")
     timeline.add_argument("query", nargs="?", default="", help="要查找的记忆文本")
     timeline.add_argument("--tag", "-t", action="append", default=[], help="按标签筛选，可重复指定")
+    timeline.add_argument("--source", help="按来源筛选")
     timeline.add_argument("--after", "--from", dest="after", help="包含此日期及之后的记录（YYYY-MM-DD）")
     timeline.add_argument("--before", "--to", dest="before", help="包含此日期及之前的记录（YYYY-MM-DD）")
     timeline_ranges = timeline.add_mutually_exclusive_group()
@@ -1335,6 +1338,7 @@ def _run_timeline(
         tags=args.tag,
         after=after,
         before=before,
+        source=args.source,
         basis=args.basis,
         timezone_name=timezone_name,
     )
@@ -2575,6 +2579,7 @@ def main(argv: list[str] | None = None) -> int:
                 before=args.before,
                 person=args.person,
                 project=args.project,
+                source=args.source,
                 folder=args.folder,
                 ids=ids or None,
             )
@@ -2665,6 +2670,8 @@ def main(argv: list[str] | None = None) -> int:
                 filters["person"] = args.person
             if args.project:
                 filters["project"] = args.project
+            if args.source:
+                filters["source"] = args.source
             if args.folder:
                 filters["folder"] = args.folder
             result = search_method(args.query, **filters)

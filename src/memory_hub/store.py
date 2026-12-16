@@ -717,6 +717,7 @@ class MemoryStore:
         person: str | None = None,
         project: str | None = None,
         folder: str | None = None,
+        source: str | None = None,
         date_basis: str = "capture",
         ids: Iterable[int | str] | None = None,
         timezone_name: str | None = None,
@@ -870,6 +871,20 @@ class MemoryStore:
                     "instr('/' || lower(bookmark_folders.folder_path) || '/', '/' || lower(?) || '/') > 0))"
                 )
                 filter_parameters.append(folder_value)
+        if source and source.strip():
+            source_fields = (
+                "source_url",
+                "source_file",
+                "source_conversation_id",
+                "source_conversation_branch",
+            )
+            filters.append(
+                "(" + " OR ".join(
+                    f"instr(lower(coalesce(notes.{field}, '')), lower(?)) > 0"
+                    for field in source_fields
+                ) + ")"
+            )
+            filter_parameters.extend([source.strip()] * len(source_fields))
         if selected_tags:
             placeholders = ", ".join("?" for _ in selected_tags)
             filters.append(
@@ -1099,6 +1114,7 @@ class MemoryStore:
         person: str | None = None,
         project: str | None = None,
         folder: str | None = None,
+        source: str | None = None,
         neighbors: int = 1,
         timezone_name: str | None = None,
     ) -> dict[str, object]:
@@ -1108,7 +1124,8 @@ class MemoryStore:
         selected_timezone = self._timezone_filter(timezone_name)
         results = self.search(
             query, tag=tag, limit=limit, tags=tags, after=after, before=before,
-            person=person, project=project, folder=folder, timezone_name=timezone_name,
+            person=person, project=project, folder=folder, source=source,
+            timezone_name=timezone_name,
         )
         for result in results:
             result["neighbors"] = self._neighbors(int(result["id"]), neighbors, query)
@@ -1132,6 +1149,7 @@ class MemoryStore:
         person: str | None = None,
         after: str | date | None = None,
         before: str | date | None = None,
+        source: str | None = None,
         basis: str = "capture",
         limit: int = 500,
         timezone_name: str | None = None,
@@ -1156,6 +1174,7 @@ class MemoryStore:
             person=person,
             after=after,
             before=before,
+            source=source,
             limit=limit,
             date_basis=normalized_basis,
             timezone_name=timezone_name,

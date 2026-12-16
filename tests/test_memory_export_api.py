@@ -63,3 +63,45 @@ def test_export_api_combines_ids_and_filters_before_search_limit(tmp_path) -> No
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+def test_export_api_source_filter_renders_markdown_and_no_match_message(tmp_path) -> None:
+    store = MemoryStore(tmp_path / "memory-export-source-api.sqlite3")
+    included = store.add(
+        "Confirm the deployment window with the release team.",
+        title="Release coordination",
+        source_url="https://example.test/releases/window",
+        created_at="2025-05-06T14:15:00+00:00",
+    )
+    store.add(
+        "This note comes from another source.",
+        title="Unrelated source note",
+        source_file="meeting-notes.md",
+        created_at="2025-05-07T14:15:00+00:00",
+    )
+
+    server = HTTPServer(("127.0.0.1", 0), create_handler(store))
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        parameters = urlencode({"format": "markdown", "source": "releases"})
+        with urlopen(f"http://127.0.0.1:{server.server_port}/api/export?{parameters}") as response:
+            markdown = response.read().decode("utf-8")
+
+        assert f"## {included['title']}" in markdown
+        assert r"https://example\.test/releases/window" in markdown
+        assert r"2025\-05\-06T14:15:00\+00:00" in markdown
+        assert included["content"] in markdown
+        assert "Unrelated source note" not in markdown
+
+        no_match_parameters = urlencode({"format": "markdown", "source": "missing-source"})
+        with urlopen(
+            f"http://127.0.0.1:{server.server_port}/api/export?{no_match_parameters}"
+        ) as response:
+            no_match_markdown = response.read().decode("utf-8")
+
+        assert "未找到符合条件的记忆。" in no_match_markdown
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()

@@ -418,6 +418,7 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 </section>
 <form id="search">
   <label>短语或关键词<input name="q" autofocus></label>
+  <label>来源<input name="source" placeholder="链接、文件名或会话"></label>
   <label>书签文件夹<input name="folder" placeholder="例如：阅读/技术"></label>
   <label>标签<input name="tag"></label>
   <label>人物<input name="person"></label>
@@ -428,7 +429,7 @@ textarea { display: block; width: 100%; box-sizing: border-box; min-height: 4rem
 </form>
 <section class="pack-controls" aria-labelledby="memory-export-title">
   <h2 id="memory-export-title">导出记忆</h2>
-  <p class="muted">可导出当前关键词、标签和日期筛选结果（最多 500 条），或导出已选择的单条/多条记忆。</p>
+  <p class="muted">可导出当前关键词、来源、标签和日期筛选结果（最多 500 条），或导出已选择的单条/多条记忆。</p>
   <div class="pack-actions">
     <button id="export-filter-markdown" type="button">导出当前筛选为 Markdown</button>
     <button id="export-filter-json" class="secondary" type="button">导出当前筛选为 JSON</button>
@@ -619,7 +620,7 @@ function currentExportParameters(format) {
   for (const tag of String(formData.get('tag') || '').split(/[，,]/)) {
     if (tag.trim()) parameters.append('tag', tag.trim());
   }
-  for (const name of ['after', 'before', 'person', 'project', 'folder']) {
+  for (const name of ['after', 'before', 'person', 'project', 'folder', 'source']) {
     const value = String(formData.get(name) || '').trim();
     if (value) parameters.set(name, value);
   }
@@ -1018,6 +1019,7 @@ function filtersFromForm() {
   return {
     q: String(values.get('q') || '').trim(),
     tag: String(values.get('tag') || '').split(',').map(tag => tag.trim()).filter(Boolean),
+    source: String(values.get('source') || '').trim(),
     person: String(values.get('person') || '').trim(),
     project: String(values.get('project') || '').trim(),
     folder: String(values.get('folder') || '').trim(),
@@ -1030,6 +1032,7 @@ function describeFilters(filters) {
   const values = [];
   if (filters.q) values.push(`关键词：${filters.q}`);
   if (filters.tag?.length) values.push(`标签：${filters.tag.join('、')}`);
+  if (filters.source) values.push(`来源：${filters.source}`);
   if (filters.person) values.push(`人物：${filters.person}`);
   if (filters.project) values.push(`项目：${filters.project}`);
   if (filters.folder) values.push(`文件夹：${filters.folder}`);
@@ -1075,7 +1078,7 @@ async function loadCollectionList() {
 function fillSearchForm(filters) {
   form.elements.namedItem('q').value = filters.q || '';
   form.elements.namedItem('tag').value = (filters.tag || filters.tags || []).join(', ');
-  for (const field of ['person', 'project', 'folder', 'after', 'before']) {
+  for (const field of ['person', 'project', 'folder', 'source', 'after', 'before']) {
     form.elements.namedItem(field).value = filters[field] || '';
   }
 }
@@ -3956,6 +3959,7 @@ pre { white-space: pre-wrap; font: inherit; margin-bottom: 0; }
 <form id="timeline-filters">
   <label>关键词<input name="q" placeholder="搜索记忆"></label>
   <label>人物<input name="person" placeholder="输入人物姓名"></label>
+  <label>来源<input name="source" placeholder="来源链接或文件"></label>
   <label>标签<input name="tag" placeholder="旅行"></label>
   <label>日期依据<select name="basis"><option value="occurrence">事件发生日期</option><option value="capture">记录日期</option></select></label>
   <label>开始日期<input name="after" type="date"></label>
@@ -4007,6 +4011,8 @@ function renderActiveFilters(parameters) {
   if (query) filters.push({ key: 'q', value: query, label: `关键词：${query}` });
   const person = parameters.get('person');
   if (person) filters.push({ key: 'person', value: person, label: `人物：${person}` });
+  const source = parameters.get('source');
+  if (source) filters.push({ key: 'source', value: source, label: `来源：${source}` });
   for (const rawTag of parameters.getAll('tag')) {
     for (const tag of rawTag.split(/[,，]/).map(value => value.trim()).filter(Boolean)) {
       filters.push({ key: 'tag', value: tag, label: `标签：${tag}` });
@@ -4069,7 +4075,7 @@ function clearTimelineFilter(filter) {
 
 function updateTimelineExports(parameters) {
   const exportParameters = new URLSearchParams();
-  for (const key of ['q', 'tag', 'person', 'after', 'before', 'basis', 'month', 'day']) {
+  for (const key of ['q', 'tag', 'person', 'source', 'after', 'before', 'basis', 'month', 'day']) {
     for (const value of parameters.getAll(key)) {
       if (value) exportParameters.append(key, value);
     }
@@ -5520,7 +5526,7 @@ def create_handler(
                     )
                     allowed = {
                         "q", "query", "tag", "after", "before", "id", "ids",
-                        "format", "person", "project", "folder", "basis", "date_basis",
+                        "format", "person", "project", "folder", "source", "basis", "date_basis",
                         "month", "day",
                     }
                     unknown = set(values) - allowed
@@ -5609,6 +5615,7 @@ def create_handler(
                     person = optional_text("person")
                     project = optional_text("project")
                     folder = optional_text("folder")
+                    source = optional_text("source")
 
                     requested_ids: list[int] | None = None
                     if "id" in values or "ids" in values:
@@ -5639,6 +5646,7 @@ def create_handler(
                         person=person,
                         project=project,
                         folder=folder,
+                        source=source,
                         date_basis=date_basis,
                     )
                     if output_format == "json":
@@ -6172,6 +6180,7 @@ def create_handler(
                             query,
                             tags=timeline_tags,
                             person=values.get("person", [None])[0],
+                            source=values.get("source", [None])[0],
                             after=timeline_after,
                             before=timeline_before,
                             basis=timeline_basis,
@@ -6194,6 +6203,7 @@ def create_handler(
                         "person": values.get("person", [None])[0],
                         "project": values.get("project", [None])[0],
                         "folder": values.get("folder", [None])[0],
+                        "source": values.get("source", [None])[0],
                     }
                     if values.get("timeline") == ["1"]:
                         timeline = store.search_timeline(query, **options)
