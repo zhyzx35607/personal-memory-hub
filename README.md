@@ -19,6 +19,7 @@
 - 按日期范围汇总新收藏的网页和笔记，按类型与标签筛选，并导出保留原始链接的 Markdown 周报。
 - 从搜索结果选择多条记忆，逐条补充个人备注，并下载保留标题、标签和原始链接的 Markdown 知识包。
 - 可按单条或多条编号导出 Markdown，也可按关键词、来源、标签和日期范围筛选后导出 Markdown 或 JSON；导出文件保留正文、来源与时间，便于分享和检查，完整备份仍应保留 SQLite 数据库。
+- 用 `memory-hub memory pack` 按关键词、标签、来源和到期日期筛选已有记忆，将条件保存为 JSON 供以后重用，并导出 Markdown 或 JSON；整个流程只读原记忆。
 - 按指定记忆编号生成 Markdown 上下文卡，集中整理选中记忆的正文、时间、标签和来源信息，便于携带或引用。
 - 从搜索结果或标签、人物筛选结果中选择多条记忆，生成带原始记忆链接的主题摘要；可编辑摘要并保存，之后搜索、再次打开和继续修改。
 - 将保存的网页和记忆加入待读清单，按状态整理并记录阅读进度和短评。
@@ -139,6 +140,35 @@ memory-hub delete <记录编号>
 ```
 
 搜索支持 `--tag`、`--person`、`--project`、`--after YYYY-MM-DD`、`--before YYYY-MM-DD` 和 `--timeline`。加上 `--json` 可输出 JSON。通过 `--db PATH` 或 `MEMORY_HUB_DB` 环境变量可以选择数据库。默认数据库位于 `${XDG_DATA_HOME:-$HOME/.local/share}/memory-hub/memory.db`。
+
+### 按筛选条件生成记忆包
+
+`memory-hub memory pack` 可按关键词、标签、来源、到期日期范围和结果数量筛选已有记忆，默认将 Markdown 输出到终端。下面的命令导出 Markdown 并保存筛选条件，之后可载入同一条件导出 JSON：
+
+```sh
+memory-hub memory pack --keyword "发布窗口" --tag 工作 --source example.com \
+  --expires-from 2026-12-01 --expires-to 2027-01-31 --limit 20 \
+  --save-config ./memory-pack-filters.json --out ./memory-pack.md
+memory-hub memory pack --load-config ./memory-pack-filters.json \
+  --format json --out ./memory-pack.json
+```
+
+筛选配置 JSON 包含 `keyword`、`tag`、`source`、`expires_from`、`expires_to` 和 `limit` 字段，例如：
+
+```json
+{
+  "keyword": "发布窗口",
+  "tag": "工作",
+  "source": "example.com",
+  "expires_from": "2026-12-01",
+  "expires_to": "2027-01-31",
+  "limit": 20
+}
+```
+
+可用 `--load-config PATH` 载入条件，显式提供的筛选参数会覆盖配置中的对应值；`--save-config PATH` 保存本次条件。`--format markdown|json` 选择导出格式，`--out PATH` 写入文件，省略时输出到标准输出。没有匹配项时，Markdown 会显示中文提示；JSON 标准输出仍保持有效的空数组 `[]`，并在标准错误中显示中文提示。也可使用 `memory-hub pack` 简写。可选地，启动服务后可通过 `GET /api/memory-pack` 使用相同筛选参数，并以 `format=markdown` 或 `format=json` 选择返回格式。
+
+筛选和导出只读取已有记忆，不会新增、编辑或删除记录。筛选文件只保存条件，不是记忆快照；每次载入都会根据当前数据库重新匹配。Markdown 和 JSON 文件仅包含匹配结果，不是完整备份；完整备份请保留 SQLite 数据库或使用便携备份功能。分享导出文件前，请检查其中是否包含不宜公开的内容。
 
 ### 临时记忆到期管理
 

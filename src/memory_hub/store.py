@@ -731,6 +731,8 @@ class MemoryStore:
         date_basis: str = "capture",
         ids: Iterable[int | str] | None = None,
         timezone_name: str | None = None,
+        expires_after: str | date | None = None,
+        expires_before: str | date | None = None,
     ) -> list[dict[str, object]]:
         """Find memory records with relevance ranking and optional metadata filters."""
         if not 1 <= limit <= 500:
@@ -758,6 +760,14 @@ class MemoryStore:
                 return []
         after_text = self._date_filter(after)
         before_text = self._date_filter(before)
+        expires_after_text = self._expiry_date_filter(expires_after)
+        expires_before_text = self._expiry_date_filter(expires_before)
+        if (
+            expires_after_text is not None
+            and expires_before_text is not None
+            and expires_after_text > expires_before_text
+        ):
+            raise ValueError("expiry start date cannot be later than end date")
         date_filter_ids: list[int] | None = None
         if after_text or before_text:
             with self._connection() as connection:
@@ -795,6 +805,14 @@ class MemoryStore:
                 "notes.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))"
             )
             filter_parameters.append(json.dumps(selected_ids))
+        if expires_after_text is not None or expires_before_text is not None:
+            filters.append("notes.expires_on IS NOT NULL")
+            if expires_after_text is not None:
+                filters.append("notes.expires_on >= ?")
+                filter_parameters.append(expires_after_text)
+            if expires_before_text is not None:
+                filters.append("notes.expires_on <= ?")
+                filter_parameters.append(expires_before_text)
         if date_filter_ids is not None:
             filters.append("notes.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))")
             filter_parameters.append(json.dumps(date_filter_ids))

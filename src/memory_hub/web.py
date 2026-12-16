@@ -39,6 +39,7 @@ from memory_hub.export import (
 )
 from memory_hub.inbox import InboxStore
 from memory_hub.markdown_bundle import render_bundle
+from memory_hub.memory_context_pack import build_memory_context_pack
 from memory_hub.memory_map.store import MemoryMapStore
 from memory_hub.on_this_day import on_this_day_review
 from memory_hub.people import PeopleStore
@@ -5578,6 +5579,97 @@ def create_handler(
                     self._json(200, {"results": results})
                 except (ValueError, TypeError, OverflowError, sqlite3.Error) as error:
                     self._json(400, {"error": str(error) or "无效的到期筛选请求"})
+                return
+            if parsed.path == "/api/memory-pack":
+                try:
+                    if len(parsed.query) > 32_768 or re.search(
+                        r"%(?![0-9A-Fa-f]{2})", parsed.query
+                    ):
+                        raise ValueError("记忆包筛选参数格式无效")
+                    values = parse_qs(
+                        parsed.query,
+                        keep_blank_values=True,
+                        strict_parsing=True,
+                        max_num_fields=100,
+                    )
+                    allowed = {
+                        "keyword", "q", "tag", "source", "expires_from", "expires_to",
+                        "limit", "format",
+                    }
+                    if set(values) - allowed:
+                        raise ValueError("包含不支持的记忆包筛选参数")
+
+                    def scalar(names: tuple[str, ...], default: str | None = None) -> str | None:
+                        supplied = [name for name in names if name in values]
+                        if len(supplied) > 1:
+                            raise ValueError("关键词参数不能同时使用多个别名")
+                        if not supplied:
+                            return default
+                        items = values[supplied[0]]
+                        if len(items) != 1:
+                            raise ValueError(f"{supplied[0]} 参数只能指定一次")
+                        return items[0]
+
+                    keyword = scalar(("keyword", "q"), "") or ""
+                    tag = scalar(("tag",))
+                    source = scalar(("source",))
+                    if tag is not None and not tag.strip():
+                        raise ValueError("tag 参数不能为空")
+                    if source is not None and not source.strip():
+                        raise ValueError("source 参数不能为空")
+
+                    def optional_date(name: str) -> str | None:
+                        value = scalar((name,))
+                        if value is None:
+                            return None
+                        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) is None:
+                            raise ValueError(f"{name} 日期必须使用 YYYY-MM-DD 格式")
+                        try:
+                            return date.fromisoformat(value).isoformat()
+                        except ValueError as error:
+                            raise ValueError(f"{name} 日期无效") from error
+
+                    expires_from = optional_date("expires_from")
+                    expires_to = optional_date("expires_to")
+                    raw_limit = scalar(("limit",), "20")
+                    if raw_limit is None or not raw_limit.isascii() or not raw_limit.isdigit():
+                        raise ValueError("limit 必须是 1 到 500 之间的整数")
+                    limit = int(raw_limit)
+                    if not 1 <= limit <= 500:
+                        raise ValueError("limit 必须是 1 到 500 之间的整数")
+                    output_format = (scalar(("format",), "markdown") or "").casefold()
+                    if output_format not in {"markdown", "json"}:
+                        raise ValueError("format 必须是 markdown 或 json")
+
+                    output = build_memory_context_pack(
+                        store,
+                        keyword=keyword,
+                        tag=tag.strip() if tag is not None else None,
+                        source=source.strip() if source is not None else None,
+                        expires_from=expires_from,
+                        expires_to=expires_to,
+                        limit=limit,
+                        output_format=output_format,
+                    )
+                    body = output.encode("utf-8")
+                    if output_format == "json":
+                        content_type = "application/json; charset=utf-8"
+                        filename = "memory-context-pack.json"
+                    else:
+                        content_type = "text/markdown; charset=utf-8"
+                        filename = "memory-context-pack.md"
+                    self.send_response(200)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header(
+                        "Content-Disposition",
+                        f'attachment; filename="{filename}"; filename*=UTF-8\'\'{filename}',
+                    )
+                    self.end_headers()
+                    self.wfile.write(body)
+                except (ValueError, TypeError, sqlite3.Error) as error:
+                    self._json(400, {"error": str(error) or "记忆包筛选参数无效"})
                 return
             if parsed.path == "/api/export":
                 try:
