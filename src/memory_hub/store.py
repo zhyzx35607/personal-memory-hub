@@ -423,6 +423,69 @@ class MemoryStore:
                 "INSERT INTO note_tags(note_id, tag_id) VALUES (?, ?)", (note_id, tag_id)
             )
 
+    def add_tags(
+        self, note_id: int | str, tags: Iterable[str] | str | None
+    ) -> dict[str, object] | None:
+        """Add tags to a note and return its updated record."""
+        try:
+            identifier = int(note_id)
+        except (TypeError, ValueError):
+            return None
+        selected_tags = _clean_tags(tags)
+        with self._connection() as connection:
+            row = connection.execute("SELECT id FROM notes WHERE id = ?", (identifier,)).fetchone()
+            if row is None:
+                return None
+            existing_tags = [
+                item["name"]
+                for item in connection.execute(
+                    "SELECT tags.name FROM tags JOIN note_tags ON note_tags.tag_id = tags.id "
+                    "WHERE note_tags.note_id = ?",
+                    (identifier,),
+                ).fetchall()
+            ]
+            self._save_tags(connection, identifier, [*existing_tags, *selected_tags])
+            connection.execute(
+                "UPDATE notes SET updated_at = ? WHERE id = ?", (_timestamp(), identifier)
+            )
+            updated_row = connection.execute(
+                "SELECT * FROM notes WHERE id = ?", (identifier,)
+            ).fetchone()
+            return self._note(updated_row, connection)
+
+    def remove_tags(
+        self, note_id: int | str, tags: Iterable[str] | str | None
+    ) -> dict[str, object] | None:
+        """Remove selected tags from a note and return its updated record."""
+        try:
+            identifier = int(note_id)
+        except (TypeError, ValueError):
+            return None
+        selected_tags = set(_clean_tags(tags))
+        with self._connection() as connection:
+            row = connection.execute("SELECT id FROM notes WHERE id = ?", (identifier,)).fetchone()
+            if row is None:
+                return None
+            existing_tags = [
+                item["name"]
+                for item in connection.execute(
+                    "SELECT tags.name FROM tags JOIN note_tags ON note_tags.tag_id = tags.id "
+                    "WHERE note_tags.note_id = ?",
+                    (identifier,),
+                ).fetchall()
+            ]
+            remaining_tags = [
+                tag for tag in _clean_tags(existing_tags) if tag not in selected_tags
+            ]
+            self._save_tags(connection, identifier, remaining_tags)
+            connection.execute(
+                "UPDATE notes SET updated_at = ? WHERE id = ?", (_timestamp(), identifier)
+            )
+            updated_row = connection.execute(
+                "SELECT * FROM notes WHERE id = ?", (identifier,)
+            ).fetchone()
+            return self._note(updated_row, connection)
+
     def add(
         self,
         content: str,

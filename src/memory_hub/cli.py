@@ -178,6 +178,17 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("--limit", type=int, default=20, help="最多返回数量（默认：20）")
     _add_common_options(search)
 
+    tag = commands.add_parser("tag", help="为已有记忆添加或移除标签")
+    tag_actions = tag.add_subparsers(dest="tag_action", required=True)
+    tag_add = tag_actions.add_parser("add", help="为记忆添加一个或多个标签")
+    tag_add.add_argument("id", type=_parse_positive_id, metavar="ID", help="记忆编号")
+    tag_add.add_argument("tags", nargs="+", metavar="标签", help="要添加的一个或多个标签")
+    _add_common_options(tag_add)
+    tag_remove = tag_actions.add_parser("remove", help="从记忆移除一个或多个标签")
+    tag_remove.add_argument("id", type=_parse_positive_id, metavar="ID", help="记忆编号")
+    tag_remove.add_argument("tags", nargs="+", metavar="标签", help="要移除的一个或多个标签")
+    _add_common_options(tag_remove)
+
     export = commands.add_parser(
         "export", help="按关键词、标签、人物、项目、来源、文件夹、日期或编号导出记忆",
         description="筛选记忆并导出为 Markdown 或 JSON；省略 --out 时输出到标准输出。",
@@ -1300,14 +1311,21 @@ def _run_source_context(args: argparse.Namespace, store: MemoryStore) -> int:
     return 0
 
 
-def _print_search_result(value: object, json_output: bool, timeline: bool) -> None:
+def _print_search_result(
+    value: object, json_output: bool, timeline: bool, tags: list[str] | None = None
+) -> None:
     if json_output:
         _print_json(value)
         return
+    empty_message = (
+        "没有找到符合所选标签及其他搜索条件的记忆。"
+        if tags
+        else "没有找到符合当前搜索条件的记忆。"
+    )
     if timeline and isinstance(value, dict) and isinstance(value.get("groups"), list):
         groups = value["groups"]
         if not groups:
-            print("没有找到记忆。")
+            print(empty_message)
             return
         sections = []
         for group in groups:
@@ -1319,7 +1337,7 @@ def _print_search_result(value: object, json_output: bool, timeline: bool) -> No
         return
     if isinstance(value, list):
         if not value:
-            print("没有找到记忆。")
+            print(empty_message)
             return
         print("\n\n".join(_format_search_card(card) for card in value))
         return
@@ -3020,7 +3038,14 @@ def main(argv: list[str] | None = None) -> int:
             if args.folder:
                 filters["folder"] = args.folder
             result = search_method(args.query, **filters)
-            _print_search_result(result, args.json_output, args.timeline)
+            _print_search_result(result, args.json_output, args.timeline, args.tag)
+        elif args.command == "tag":
+            update_tags = store.add_tags if args.tag_action == "add" else store.remove_tags
+            result = update_tags(args.id, args.tags)
+            if result is None:
+                print(f"未找到记忆 #{args.id}。", file=sys.stderr)
+                return 1
+            _print_result(result, args.json_output)
         elif args.command == "source-context":
             return _run_source_context(args, store)
         elif args.command == "duplicates":
