@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import json
 import os
 import sqlite3
 import sys
 import tempfile
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -90,9 +93,34 @@ def _parse_export_date(value: str) -> str:
 
 
 def _parse_export_format(value: str) -> str:
-    if value not in {"markdown", "json"}:
-        raise argparse.ArgumentTypeError("格式必须是 markdown 或 json")
+    if value not in {"markdown", "json", "csv"}:
+        raise argparse.ArgumentTypeError("格式必须是 markdown、json 或 csv")
     return value
+
+
+_EXPORT_CSV_FIELDS = (
+    "id",
+    "title",
+    "content",
+    "tags",
+    "source",
+    "source_url",
+    "source_file",
+    "source_conversation_id",
+    "source_conversation_branch",
+    "created_at",
+)
+
+
+def _render_export_csv(records: Iterable[Mapping[str, object]]) -> str:
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(output, fieldnames=_EXPORT_CSV_FIELDS, lineterminator="\n")
+    writer.writeheader()
+    for record in records:
+        row = dict(record)
+        row["tags"] = json.dumps(row.get("tags") or [], ensure_ascii=False)
+        writer.writerow(row)
+    return output.getvalue()
 
 
 def _export_destination_is_database(destination: Path, db_path: str | Path) -> bool:
@@ -191,7 +219,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     export = commands.add_parser(
         "export", help="按关键词、标签、人物、项目、来源、文件夹、日期或编号导出记忆",
-        description="筛选记忆并导出为 Markdown 或 JSON；省略 --out 时输出到标准输出。",
+        description="筛选记忆并导出为 Markdown、JSON 或 CSV，省略 --out 时输出到标准输出。",
     )
     export.add_argument("query", nargs="?", default=None, help="可选关键词")
     export.add_argument("--query", dest="query_option", help="可选关键词（与位置参数二选一）")
@@ -208,9 +236,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="包含此日期及之后的记忆（YYYY-MM-DD）")
     export.add_argument("--before", type=_parse_export_date,
                         help="包含此日期及之前的记忆（YYYY-MM-DD）")
-    export.add_argument("--format", type=_parse_export_format, choices=("markdown", "json"),
+    export.add_argument("--format", type=_parse_export_format, choices=("markdown", "json", "csv"),
                         default="markdown",
-                        help="导出格式（默认：markdown）")
+                        help="导出格式可选 markdown、json 或 csv，默认使用 markdown")
     export.add_argument("--out", type=Path, help="导出文件路径；省略时输出到标准输出")
     export.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite 数据库路径")
 
@@ -2945,7 +2973,14 @@ def main(argv: list[str] | None = None) -> int:
                 folder=args.folder,
                 ids=ids or None,
             )
-            rendered = render_json(records) if args.format == "json" else render_markdown(records)
+            if args.format == "json":
+                rendered = render_json(records)
+            elif args.format == "csv":
+                rendered = _render_export_csv(records)
+            else:
+                rendered = render_markdown(records)
+            if not records:
+                print("没有找到符合条件的记忆。", file=sys.stderr)
             if args.out:
                 destination = args.out.expanduser()
                 destination.parent.mkdir(parents=True, exist_ok=True)

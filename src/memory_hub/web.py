@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import calendar
+import csv
 import html
+import io
 import json
 import mimetypes
 import re
@@ -5399,6 +5401,32 @@ def _add_source_context_action(memory: dict[str, object]) -> None:
         }
 
 
+def _render_export_csv(records: list[dict[str, object]]) -> str:
+    fields = (
+        "id",
+        "title",
+        "content",
+        "tags",
+        "source",
+        "source_url",
+        "source_file",
+        "source_conversation_id",
+        "source_conversation_branch",
+        "created_at",
+    )
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(output, fieldnames=fields, lineterminator="\r\n")
+    writer.writeheader()
+    for record in records:
+        writer.writerow(
+            {
+                **record,
+                "tags": json.dumps(record.get("tags") or [], ensure_ascii=False),
+            }
+        )
+    return output.getvalue()
+
+
 def create_handler(
     store: MemoryStore,
     profile_store: object | None = None,
@@ -5711,8 +5739,8 @@ def create_handler(
 
                     query = scalar(("q", "query"), "") or ""
                     output_format = (scalar(("format",), "markdown") or "").casefold()
-                    if output_format not in {"markdown", "md", "json"}:
-                        raise ValueError("导出格式必须是 markdown 或 json")
+                    if output_format not in {"markdown", "md", "json", "csv"}:
+                        raise ValueError("导出格式必须是 markdown、json 或 csv")
                     if output_format == "md":
                         output_format = "markdown"
 
@@ -5818,6 +5846,10 @@ def create_handler(
                         output = render_export_json(records)
                         content_type = "application/json; charset=utf-8"
                         filename = "memory-export.json"
+                    elif output_format == "csv":
+                        output = _render_export_csv(records)
+                        content_type = "text/csv; charset=utf-8"
+                        filename = "memory-export.csv"
                     else:
                         output = render_export_markdown(records)
                         content_type = "text/markdown; charset=utf-8"
@@ -5826,6 +5858,7 @@ def create_handler(
                     self.send_response(200)
                     self.send_header("Content-Type", content_type)
                     self.send_header("Content-Length", str(len(body)))
+                    self.send_header("X-Memory-Export-Count", str(len(records)))
                     self.send_header("Cache-Control", "no-store")
                     self.send_header(
                         "Content-Disposition",
@@ -6375,16 +6408,24 @@ def create_handler(
                         for group in timeline["groups"]:
                             for record in group["results"]:
                                 _add_source_context_action(record)
-                        if options["tags"] and not timeline["groups"]:
-                            timeline["message"] = "没有找到符合所选标签及其他搜索条件的记忆。"
+                        if not timeline["groups"]:
+                            timeline["message"] = (
+                                "没有找到符合所选标签及其他搜索条件的记忆。"
+                                if options["tags"]
+                                else "没有找到符合搜索条件的记忆。"
+                            )
                         self._json(200, timeline)
                     else:
                         results = store.search(query, **options)
                         for record in results:
                             _add_source_context_action(record)
                         response = {"query": query, "results": results}
-                        if options["tags"] and not results:
-                            response["message"] = "没有找到符合所选标签及其他搜索条件的记忆。"
+                        if not results:
+                            response["message"] = (
+                                "没有找到符合所选标签及其他搜索条件的记忆。"
+                                if options["tags"]
+                                else "没有找到符合搜索条件的记忆。"
+                            )
                         self._json(200, response)
                 except (ValueError, TypeError) as error:
                     self._json(400, {"error": str(error)})
