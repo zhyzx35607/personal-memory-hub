@@ -686,12 +686,23 @@ def _print_backup_preview(preview: object) -> None:
         counts = {}
     if not isinstance(records, list):
         records = []
+    format_errors = preview.get("format_errors", [])
+    if not isinstance(format_errors, list):
+        format_errors = []
+    invalid_count = preview.get("format_error_count", len(format_errors))
+    if isinstance(invalid_count, bool) or not isinstance(invalid_count, int):
+        invalid_count = len(format_errors)
     print(
         "备份预览："
         + "，".join(
             f"{label} {counts.get(key, 0)} 条"
-            for key, label in (("new", "新增"), ("duplicates", "重复"), ("conflicts", "冲突"))
+            for key, label in (
+                ("new", "新增"),
+                ("duplicates", "重复"),
+                ("conflicts", "冲突"),
+            )
         )
+        + f"，无效 {invalid_count} 条"
     )
     for key, label in categories:
         items = [

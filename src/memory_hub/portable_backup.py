@@ -33,9 +33,13 @@ _RECORD_FIELDS = (
     "bookmark_note",
     "created_at",
     "updated_at",
+    "pinned_at",
+    "expires_on",
     "occurrence_date",
 )
-_SEMANTIC_FIELDS = tuple(field for field in _RECORD_FIELDS if field != "updated_at")
+_SEMANTIC_FIELDS = tuple(
+    field for field in _RECORD_FIELDS if field not in {"updated_at", "pinned_at", "expires_on"}
+)
 
 
 def _iso_timestamp(value: object, name: str) -> str:
@@ -92,6 +96,17 @@ def _normalize_record(value: object) -> dict[str, Any]:
     record_type = value.get("record_type", "note")
     if not isinstance(record_type, str) or record_type not in _RECORD_TYPES:
         raise ValueError("record_type is not supported")
+    pinned_at = _optional_text(value.get("pinned_at"), "pinned_at")
+    if pinned_at is not None:
+        pinned_at = _iso_timestamp(pinned_at, "pinned_at")
+    expires_on = _optional_text(value.get("expires_on"), "expires_on")
+    if expires_on is not None:
+        try:
+            parsed_expiry = date.fromisoformat(expires_on)
+        except ValueError as error:
+            raise ValueError("expires_on must be a YYYY-MM-DD date or null") from error
+        if parsed_expiry.isoformat() != expires_on:
+            raise ValueError("expires_on must be a YYYY-MM-DD date or null")
 
     normalized: dict[str, Any] = {
         "origin_id": origin_id,
@@ -120,6 +135,8 @@ def _normalize_record(value: object) -> dict[str, Any]:
         "bookmark_note": value.get("bookmark_note", ""),
         "created_at": _iso_timestamp(value.get("created_at"), "created_at"),
         "updated_at": _iso_timestamp(value.get("updated_at"), "updated_at"),
+        "pinned_at": pinned_at,
+        "expires_on": expires_on,
         "occurrence_date": value.get("occurrence_date"),
         "conversation_messages": value.get("conversation_messages", []),
     }
@@ -374,6 +391,8 @@ def _insert_record(
         "bookmark_folders_json",
         "bookmark_titles_json",
         "bookmark_note",
+        "pinned_at",
+        "expires_on",
     )
     values: tuple[object, ...] = (
         record["title"],
@@ -394,6 +413,8 @@ def _insert_record(
         json.dumps(record["bookmark_folders"], ensure_ascii=False),
         json.dumps(record["bookmark_titles"], ensure_ascii=False),
         record["bookmark_note"],
+        record["pinned_at"],
+        record["expires_on"],
     )
     columns = ", ".join(fields)
     placeholders = ", ".join("?" for _ in fields)

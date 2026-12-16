@@ -78,7 +78,7 @@ def test_cli_add_search_edit_delete_persist_between_processes(tmp_path: Path) ->
 def test_cli_portable_backup_preview_and_restore(tmp_path: Path) -> None:
     source_database = tmp_path / "source.sqlite3"
     target_database = tmp_path / "target.sqlite3"
-    backup_file = tmp_path / "backup.json"
+    backup_file = tmp_path / "backup.jsonl"
 
     source = MemoryStore(source_database)
     source.add("Source record that will conflict", title="Source conflict")
@@ -92,12 +92,14 @@ def test_cli_portable_backup_preview_and_restore(tmp_path: Path) -> None:
     exported = run_cli(source_database, "backup", "export", "--out", str(backup_file))
     assert exported.returncode == 0, exported.stderr
     assert backup_file.exists()
+    backup_file.write_text(backup_file.read_text(encoding="utf-8") + "{bad json}\n", encoding="utf-8")
 
     previewed = run_cli(target_database, "backup", "preview", str(backup_file))
     assert previewed.returncode == 0, previewed.stderr
     assert "新增 1 条" in previewed.stdout
     assert "重复 0 条" in previewed.stdout
     assert "冲突 1 条" in previewed.stdout
+    assert "无效 1 条" in previewed.stdout
     assert "Source conflict" in previewed.stdout
 
     restored = run_cli(

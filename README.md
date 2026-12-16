@@ -431,7 +431,14 @@ python -m json.tool ./backup/六月旅行记忆.json > ./backup/六月旅行记�
 
 ### JSONL 逐行备份与恢复
 
-JSONL 备份首行为格式标识，之后每行保存一条完整记忆，适合逐条检查、传输和恢复。下面从指定的源数据库导出，再预览并恢复到另一数据库；将 `--db` 后的路径替换为自己的 SQLite 文件路径：
+JSONL 文件采用 UTF-8 编码，首行为版本标识，之后每行是一条记忆对象。`origin_id` 必须是正整数，`content` 必须是非空文本，`created_at` 和 `updated_at` 必须是 ISO-8601 时间；标题、标签、人物、来源、类型、固定时间 `pinned_at`、到期日 `expires_on` 等字段可按需提供。下面是文件头和最小记录示例：
+
+```jsonl
+{"format":"memory-hub-jsonl","version":1}
+{"origin_id":1,"title":"出门提醒","content":"雨天带折叠伞","created_at":"2026-06-13T09:30:00+08:00","updated_at":"2026-06-13T09:30:00+08:00","tags":["生活","出行"],"pinned_at":null,"expires_on":null}
+```
+
+下面从指定源数据库导出，再预览并恢复到另一数据库；将 `--db` 后的路径替换为自己的 SQLite 文件路径：
 
 ```sh
 memory-hub --db ./memory.db backup export --format jsonl --out ./memory-backup.jsonl
@@ -439,9 +446,9 @@ memory-hub --db ./restored-memory.db backup preview ./memory-backup.jsonl
 memory-hub --db ./restored-memory.db backup restore ./memory-backup.jsonl --duplicates skip --conflicts skip
 ```
 
-空行会被忽略且不计入格式错误；无法解析的 JSON 行和不符合记录格式的行会记录错误行号与原因，其余有效记录仍可继续处理。预览命令加上 `--json` 可查看格式错误详情。预览先列出新增、重复和冲突项。对重复项或冲突项必须明确指定 `--duplicates skip|keep-both` 或 `--conflicts skip|keep-both`：`skip` 保留目标库原有记录，`keep-both` 则把备份记录作为另一条记忆加入，不覆盖原记录。将两项都设为 `skip` 可安全地重复运行恢复命令。
+预览是只读操作，会报告新增、重复、冲突和无效记录数量；加上 `--json` 可查看格式错误详情。确认预览结果后，运行 `backup restore` 才会写入目标库。对重复项或冲突项必须明确指定 `--duplicates skip|keep-both` 或 `--conflicts skip|keep-both`：`skip` 保留目标库原有记录，`keep-both` 则把备份记录作为另一条记忆加入，不覆盖原记录。无效行会报告行号和原因，其余有效记录仍可继续处理。导入会保留记录中的固定及到期设置；空行会被忽略。将重复项和冲突项都设为 `skip` 可安全地重复运行恢复命令。
 
-运行 `python scripts/smoke_memory_jsonl_backup.py` 可通过真实 CLI 和临时 SQLite 数据库验证导出、恢复、重复跳过、格式错误统计及恢复后查询；脚本会自动清理临时文件。
+运行 `python scripts/smoke_memory_import_preview.py` 可通过真实 CLI 和隔离 SQLite 数据库验证首次预览、确认写入、重复预览、格式错误统计及新进程中的持久化查询；脚本会自动清理临时文件。
 
 ### 可移植完整备份与恢复
 

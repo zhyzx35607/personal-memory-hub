@@ -81,6 +81,8 @@ def test_backup_round_trip_preserves_memory_metadata(tmp_path: Path) -> None:
         ],
     )
     source.set_occurrence_date(original["id"], "2019-04-05")
+    source.pin_memory(original["id"])
+    source.set_expiry(original["id"], "2026-12-31")
     expected = source.get(original["id"])
     assert expected is not None
 
@@ -111,6 +113,8 @@ def test_backup_round_trip_preserves_memory_metadata(tmp_path: Path) -> None:
     assert result["folder_path"] == expected["folder_path"]
     assert result["created_at"] == expected["created_at"]
     assert result["updated_at"] == expected["updated_at"]
+    assert result["pinned_at"] == expected["pinned_at"]
+    assert result["expires_on"] == expected["expires_on"] == "2026-12-31"
     assert result["occurrence_date"] == "2019-04-05"
 
 
@@ -230,6 +234,22 @@ def test_repeated_restore_can_safely_skip_already_imported_record(
     assert second["restored"] == []
     assert target.get(original["id"]) == original
     assert len(export_backup(target)["records"]) == 1
+
+
+def test_preview_duplicate_ignores_pin_and_expiry_settings(tmp_path: Path) -> None:
+    created_at = "2024-01-02T03:04:05+00:00"
+    source = MemoryStore(tmp_path / "metadata-source.sqlite3")
+    imported = source.add("Same memory", created_at=created_at)
+    source.pin_memory(imported["id"])
+    source.set_expiry(imported["id"], "2026-12-31")
+    payload = export_backup(source)
+
+    target = MemoryStore(tmp_path / "metadata-target.sqlite3")
+    target.add("Same memory", created_at=created_at)
+
+    preview = preview_backup(target, payload)
+
+    assert preview["counts"] == {"new": 0, "duplicates": 1, "conflicts": 0}
 
 
 def test_restore_keep_both_keeps_duplicate_and_conflicting_records(
