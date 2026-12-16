@@ -282,6 +282,17 @@ def build_parser() -> argparse.ArgumentParser:
     show.add_argument("id", help="记忆编号")
     _add_common_options(show)
 
+    pin = commands.add_parser("pin", help="固定一条记忆")
+    pin.add_argument("id", type=_parse_positive_id, metavar="ID", help="记忆编号")
+    _add_common_options(pin)
+
+    unpin = commands.add_parser("unpin", help="取消固定一条记忆")
+    unpin.add_argument("id", type=_parse_positive_id, metavar="ID", help="记忆编号")
+    _add_common_options(unpin)
+
+    pinned = commands.add_parser("pinned", help="列出已固定的记忆")
+    _add_common_options(pinned)
+
     source_context = commands.add_parser(
         "source-context", help="按编号查看记忆的来源上下文"
     )
@@ -2688,6 +2699,25 @@ def main(argv: list[str] | None = None) -> int:
             _print_result(result, args.json_output)
             if not args.json_output:
                 _print_merged_sources(result.get("merged_sources"))
+        elif args.command in {"pin", "unpin"}:
+            update = store.pin_memory if args.command == "pin" else store.unpin_memory
+            result = update(args.id)
+            if result is None:
+                print(f"未找到记忆 #{args.id}。", file=sys.stderr)
+                return 1
+            _print_result(result, args.json_output)
+            if not args.json_output:
+                action = "已固定" if args.command == "pin" else "已取消固定"
+                print(f"{action}记忆 #{result['id']}。")
+        elif args.command == "pinned":
+            records = store.list_pinned_memories()
+            if args.json_output:
+                _print_json(records)
+            elif not records:
+                print("暂无已固定的记忆。")
+            else:
+                for record in records:
+                    print(f"#{record['id']} {record['content']}")
         elif args.command == "edit":
             if args.content is not None and args.text is not None:
                 parser.error("provide replacement text either positionally or with --text, not both")

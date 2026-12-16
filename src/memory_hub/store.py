@@ -103,7 +103,8 @@ class MemoryStore:
                     bookmark_folder TEXT,
                     bookmark_folders_json TEXT NOT NULL DEFAULT '[]',
                     bookmark_titles_json TEXT NOT NULL DEFAULT '[]',
-                    bookmark_note TEXT NOT NULL DEFAULT ''
+                    bookmark_note TEXT NOT NULL DEFAULT '',
+                    pinned_at TEXT
                 );
                 CREATE TABLE IF NOT EXISTS tags (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -150,6 +151,7 @@ class MemoryStore:
                 ("bookmark_folders_json", "TEXT NOT NULL DEFAULT '[]'"),
                 ("bookmark_titles_json", "TEXT NOT NULL DEFAULT '[]'"),
                 ("bookmark_note", "TEXT NOT NULL DEFAULT ''"),
+                ("pinned_at", "TEXT"),
             ):
                 if name not in columns:
                     connection.execute(f"ALTER TABLE notes ADD COLUMN {name} {declaration}")
@@ -400,6 +402,8 @@ class MemoryStore:
             "bookmark_folders": folder_paths,
             "bookmark_titles": bookmark_titles,
             "bookmark_note": row["bookmark_note"] or "",
+            "pinned": row["pinned_at"] is not None,
+            "pinned_at": row["pinned_at"],
             "merged_sources": merged_sources,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -1267,6 +1271,45 @@ class MemoryStore:
         with self._connection() as connection:
             row = connection.execute("SELECT * FROM notes WHERE id = ?", (identifier,)).fetchone()
             return self._note(row, connection) if row is not None else None
+
+    def pin_memory(self, memory_id: int | str) -> dict[str, object] | None:
+        """Pin a memory and return its serialized record, or None when missing."""
+        try:
+            identifier = int(memory_id)
+        except (TypeError, ValueError):
+            return None
+        with self._connection() as connection:
+            cursor = connection.execute(
+                "UPDATE notes SET pinned_at = COALESCE(pinned_at, ?) WHERE id = ?",
+                (_timestamp(), identifier),
+            )
+            if cursor.rowcount == 0:
+                return None
+            row = connection.execute("SELECT * FROM notes WHERE id = ?", (identifier,)).fetchone()
+            return self._note(row, connection) if row is not None else None
+
+    def unpin_memory(self, memory_id: int | str) -> dict[str, object] | None:
+        """Unpin a memory and return its serialized record, or None when missing."""
+        try:
+            identifier = int(memory_id)
+        except (TypeError, ValueError):
+            return None
+        with self._connection() as connection:
+            cursor = connection.execute(
+                "UPDATE notes SET pinned_at = NULL WHERE id = ?", (identifier,)
+            )
+            if cursor.rowcount == 0:
+                return None
+            row = connection.execute("SELECT * FROM notes WHERE id = ?", (identifier,)).fetchone()
+            return self._note(row, connection) if row is not None else None
+
+    def list_pinned_memories(self) -> list[dict[str, object]]:
+        """Return pinned memories in the order they were first pinned."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM notes WHERE pinned_at IS NOT NULL ORDER BY pinned_at, id"
+            ).fetchall()
+            return [self._note(row, connection) for row in rows]
 
     def source_context(self, memory_id: int | str) -> dict[str, object] | None:
         """Return a memory and records with the same nonempty source identifier."""

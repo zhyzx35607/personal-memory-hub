@@ -5512,6 +5512,9 @@ def create_handler(
                 self.send_response(204)
                 self.end_headers()
                 return
+            if parsed.path == "/api/pinned-memories":
+                self._json(200, store.list_pinned_memories())
+                return
             if parsed.path == "/api/export":
                 try:
                     if len(parsed.query) > 32_768 or re.search(
@@ -6268,6 +6271,12 @@ def create_handler(
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            parts = parsed.path.strip("/").split("/")
+            if len(parts) == 4 and parts[:2] == ["api", "records"] and parts[3] == "pin":
+                memory = store.pin_memory(unquote(parts[2]))
+                self._json(200 if memory is not None else 404,
+                           memory if memory is not None else {"error": "找不到记忆"})
+                return
             if parsed.path in {"/api/context-cards/preview", "/api/context-cards/export"}:
                 try:
                     payload = self._body_json()
@@ -7247,6 +7256,12 @@ def create_handler(
 
         def do_DELETE(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            parts = parsed.path.strip("/").split("/")
+            if len(parts) == 4 and parts[:2] == ["api", "records"] and parts[3] == "pin":
+                memory = store.unpin_memory(unquote(parts[2]))
+                self._json(200 if memory is not None else 404,
+                           memory if memory is not None else {"error": "找不到记忆"})
+                return
             collection_prefix = "/api/smart-collections/"
             collection_id = parsed.path.removeprefix(collection_prefix)
             if parsed.path.startswith(collection_prefix) and collection_id.isdigit():
