@@ -467,6 +467,31 @@ def build_parser() -> argparse.ArgumentParser:
 
     commands.add_parser("demo", help="在临时数据库中运行交互示例")
 
+    def add_memory_pack_arguments(memory_pack: argparse.ArgumentParser) -> None:
+        memory_pack.description = "只读筛选已有记忆，可导出为 Markdown 或 JSON。"
+        memory_pack.add_argument("--keyword", help="按关键词筛选")
+        memory_pack.add_argument("--tag", help="按标签筛选")
+        memory_pack.add_argument("--source", help="按来源筛选")
+        memory_pack.add_argument("--expires-from", type=_parse_export_date,
+                                 help="包含此到期日期及之后的记忆（YYYY-MM-DD）")
+        memory_pack.add_argument("--expires-to", type=_parse_export_date,
+                                 help="包含此到期日期及之前的记忆（YYYY-MM-DD）")
+        memory_pack.add_argument("--limit", type=int, help="最多返回数量（1 到 500；默认：20）")
+        memory_pack.add_argument("--format", dest="output_format", type=_parse_export_format,
+                                 choices=("markdown", "json"), help="输出格式（默认：markdown）")
+        memory_pack.add_argument("--out", type=Path, help="输出文件路径；省略时输出到标准输出")
+        memory_pack.add_argument("--load-config", type=Path, help="从 JSON 文件载入筛选条件")
+        memory_pack.add_argument("--save-config", type=Path, help="将当前筛选条件保存为 JSON 文件")
+        _add_common_options(memory_pack)
+
+    memory_pack = commands.add_parser("pack", help="按条件生成记忆上下文包")
+    add_memory_pack_arguments(memory_pack)
+
+    memory = commands.add_parser("memory", help="筛选和导出已有记忆")
+    memory_commands = memory.add_subparsers(dest="memory_action", required=True)
+    memory_pack = memory_commands.add_parser("pack", help="按条件生成记忆上下文包")
+    add_memory_pack_arguments(memory_pack)
+
     people = commands.add_parser("people", help="管理人物笔记和后续事项")
     people.add_argument("people_args", nargs=argparse.REMAINDER)
 
@@ -1994,6 +2019,148 @@ def _run_context_pack(args: argparse.Namespace, db_path: str | Path, parser: arg
         return 2
 
 
+_MEMORY_PACK_CONFIG_FIELDS = {
+    "keyword", "tag", "source", "expires_from", "expires_to", "limit",
+}
+
+
+def _read_memory_pack_config(path: Path) -> dict[str, object]:
+    try:
+        contents = path.expanduser().read_text(encoding="utf-8")
+    except OSError as error:
+        raise ValueError(f"无法读取筛选条件文件：{path}") from error
+    except UnicodeError as error:
+        raise ValueError("筛选条件文件必须使用 UTF-8 编码") from error
+    try:
+        value = json.loads(contents)
+    except json.JSONDecodeError as error:
+        raise ValueError(
+            f"筛选条件文件不是有效的 JSON（第 {error.lineno} 行，第 {error.colno} 列）"
+        ) from error
+    if not isinstance(value, dict):
+        raise ValueError("筛选条件文件必须是 JSON 对象")
+    unknown = set(value) - _MEMORY_PACK_CONFIG_FIELDS
+    if unknown:
+        raise ValueError("筛选条件文件包含不支持的字段：" + "、".join(sorted(unknown)))
+
+    validated: dict[str, object] = {}
+    for field in ("keyword", "tag", "source"):
+        if field not in value:
+            continue
+        item = value[field]
+        if field == "keyword":
+            if not isinstance(item, str):
+                raise ValueError("筛选条件 keyword 必须是字符串")
+            validated[field] = item
+        elif item is None:
+            validated[field] = None
+        elif isinstance(item, str) and item.strip():
+            validated[field] = item.strip()
+        else:
+            raise ValueError(f"筛选条件 {field} 必须是非空字符串或 null")
+
+    for field in ("expires_from", "expires_to"):
+        if field not in value:
+            continue
+        item = value[field]
+        if item is None:
+            validated[field] = None
+            continue
+        if not isinstance(item, str):
+            raise ValueError(f"筛选条件 {field} 必须是 YYYY-MM-DD 字符串或 null")
+        try:
+            validated[field] = _parse_export_date(item)
+        except argparse.ArgumentTypeError as error:
+            raise ValueError(f"筛选条件 {field} {error}") from error
+
+    if "limit" in value:
+        limit = value["limit"]
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+            raise ValueError("筛选条件 limit 必须是 1 到 500 之间的整数")
+        validated["limit"] = limit
+    return validated
+
+
+def _run_memory_pack(args: argparse.Namespace, store: MemoryStore, db_path: str | Path) -> int:
+    from memory_hub.memory_context_pack import build_memory_context_pack
+
+    try:
+        config = _read_memory_pack_config(args.load_config) if args.load_config else {}
+        filters: dict[str, object] = {
+            "keyword": config.get("keyword", ""),
+            "tag": config.get("tag"),
+            "source": config.get("source"),
+            "expires_from": config.get("expires_from"),
+            "expires_to": config.get("expires_to"),
+            "limit": config.get("limit", 20),
+        }
+        for field in ("keyword", "tag", "source", "limit"):
+            argument = getattr(args, field)
+            if argument is not None:
+                filters[field] = argument
+        if args.expires_from is not None:
+            filters["expires_from"] = args.expires_from
+        if args.expires_to is not None:
+            filters["expires_to"] = args.expires_to
+
+        for field in ("tag", "source"):
+            value = filters[field]
+            if value is not None:
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(f"{field} 筛选条件不能为空")
+                filters[field] = value.strip()
+        keyword = filters["keyword"]
+        if not isinstance(keyword, str):
+            raise ValueError("keyword 筛选条件必须是字符串")
+        filters["keyword"] = keyword.strip()
+        limit = filters["limit"]
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+            raise ValueError("结果数量必须在 1 到 500 之间")
+
+        output_format = args.output_format or ("json" if args.json_output else "markdown")
+        if args.out and _export_destination_is_database(args.out, db_path):
+            raise ValueError("输出文件不能与 SQLite 数据库相同")
+        if args.out:
+            output_path = args.out.expanduser().resolve()
+            for config_path in (args.load_config, args.save_config):
+                if config_path and output_path == config_path.expanduser().resolve():
+                    raise ValueError("输出文件不能与筛选条件文件相同")
+
+        rendered = build_memory_context_pack(
+            store,
+            keyword=str(filters["keyword"]),
+            tag=filters["tag"],
+            source=filters["source"],
+            expires_from=filters["expires_from"],
+            expires_to=filters["expires_to"],
+            limit=limit,
+            output_format=output_format,
+        )
+        if output_format == "json" and rendered == "[]\n":
+            print("没有找到符合条件的记忆。", file=sys.stderr)
+        if args.save_config:
+            destination = args.save_config.expanduser()
+            if _export_destination_is_database(destination, db_path):
+                raise ValueError("筛选条件文件不能与 SQLite 数据库相同")
+            saved_config = {field: filters[field] for field in sorted(_MEMORY_PACK_CONFIG_FIELDS)}
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(
+                json.dumps(saved_config, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        if args.out:
+            destination = args.out.expanduser()
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(rendered, encoding="utf-8")
+            print(f"已导出记忆上下文包到：{destination}")
+        else:
+            print(rendered, end="" if rendered.endswith("\n") else "\n")
+        return 0
+    except (OSError, sqlite3.Error, ValueError, TypeError) as error:
+        print(f"错误：{error}", file=sys.stderr)
+        return 2
+
+
 def _run_context_card(args: argparse.Namespace, db_path: str | Path) -> int:
     from memory_hub.context_cards import build_context_card
 
@@ -2624,6 +2791,8 @@ def main(argv: list[str] | None = None) -> int:
 
     store = MemoryStore(db_path)
     try:
+        if args.command == "pack" or (args.command == "memory" and args.memory_action == "pack"):
+            return _run_memory_pack(args, store, db_path)
         if args.command == "export":
             from memory_hub.export import export_memories, render_json, render_markdown
 
