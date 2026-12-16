@@ -70,6 +70,15 @@ def _parse_positive_id(value: str) -> int:
     return memory_id
 
 
+def _parse_non_negative_days(value: str) -> int:
+    if not value.isascii() or not value.isdigit():
+        raise argparse.ArgumentTypeError("天数必须是非负整数")
+    days = int(value)
+    if days < 0:
+        raise argparse.ArgumentTypeError("天数必须是非负整数")
+    return days
+
+
 def _parse_export_date(value: str) -> str:
     try:
         parsed = datetime.strptime(value, "%Y-%m-%d").date()
@@ -125,6 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--inbox", action="store_true", help="保存为待整理事项")
     add.add_argument("--source-url", help="来源网址")
     add.add_argument("--created-at", help="记忆记录时间（ISO-8601；省略时使用当前时间）")
+    add.add_argument("--expires-on", type=_parse_export_date, help="记忆到期日期（YYYY-MM-DD）")
     _add_common_options(add)
 
     capture = commands.add_parser("capture", help="快速记录想法到收件箱")
@@ -282,6 +292,27 @@ def build_parser() -> argparse.ArgumentParser:
     show.add_argument("id", help="记忆编号")
     _add_common_options(show)
 
+    expiry = commands.add_parser("expiry", help="查看和管理记忆到期日期")
+    expiry_actions = expiry.add_subparsers(dest="expiry_action", required=True)
+    expiry_list = expiry_actions.add_parser("list", help="按到期日期列出记忆")
+    expiry_list.add_argument(
+        "--status", choices=("all", "upcoming", "expired"), default="all",
+        help="到期状态：all（全部）、upcoming（未到期）、expired（已到期；默认：all）",
+    )
+    expiry_list.add_argument(
+        "--from", dest="after", type=_parse_export_date,
+        help="包含此到期日期及之后的记忆（YYYY-MM-DD）",
+    )
+    expiry_list.add_argument(
+        "--to", dest="before", type=_parse_export_date,
+        help="包含此到期日期及之前的记忆（YYYY-MM-DD）",
+    )
+    expiry_list.add_argument(
+        "--within", type=_parse_non_negative_days, metavar="天数",
+        help="只显示未来指定天数内到期的记忆",
+    )
+    _add_common_options(expiry_list)
+
     pin = commands.add_parser("pin", help="固定一条记忆")
     pin.add_argument("id", type=_parse_positive_id, metavar="ID", help="记忆编号")
     _add_common_options(pin)
@@ -339,6 +370,11 @@ def build_parser() -> argparse.ArgumentParser:
     occurrence_date.add_argument("--occurrence-date", help="事件发生日期（YYYY-MM-DD）")
     occurrence_date.add_argument("--clear-occurrence-date", action="store_true",
                                  help="清除已保存的事件日期")
+    expiry_date = edit.add_mutually_exclusive_group()
+    expiry_date.add_argument("--expires-on", type=_parse_export_date,
+                             help="设置记忆到期日期（YYYY-MM-DD）")
+    expiry_date.add_argument("--clear-expires-on", action="store_true",
+                             help="清除已保存的到期日期")
     edit.add_argument("--tag", "-t", action="append", default=None,
                       help="替换标签，可重复指定")
     edit.add_argument("--clear-tags", action="store_true", help="清除所有标签")
@@ -2667,6 +2703,7 @@ def main(argv: list[str] | None = None) -> int:
                 record_type="inbox" if args.inbox else "note",
                 source_url=args.source_url,
                 created_at=args.created_at,
+                expires_on=args.expires_on,
             )
             _print_result(result, args.json_output)
         elif args.command == "search":
@@ -2699,6 +2736,24 @@ def main(argv: list[str] | None = None) -> int:
             _print_result(result, args.json_output)
             if not args.json_output:
                 _print_merged_sources(result.get("merged_sources"))
+        elif args.command == "expiry":
+            records = store.list_by_expiry(
+                status=args.status,
+                after=args.after,
+                before=args.before,
+                within=args.within,
+            )
+            if args.json_output:
+                _print_json(records)
+            elif not records:
+                print("暂无符合条件的记忆。")
+            else:
+                print("\n\n".join(
+                    f"#{record['id']}  到期日：{record['expires_on']}\n"
+                    f"标题：{record.get('title') or '（无标题）'}\n"
+                    f"正文：{record['content']}"
+                    for record in records
+                ))
         elif args.command in {"pin", "unpin"}:
             update = store.pin_memory if args.command == "pin" else store.unpin_memory
             result = update(args.id)
@@ -2726,12 +2781,15 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error("use either --tag or --clear-tags")
             tags = [] if args.clear_tags else args.tag
             if (content is None and args.title is None and not args.clear_title and tags is None
-                    and args.occurrence_date is None and not args.clear_occurrence_date):
-                parser.error("provide content, --title, --tag, --clear-tags, --clear-title, or an occurrence-date option")
+                    and args.occurrence_date is None and not args.clear_occurrence_date
+                    and args.expires_on is None and not args.clear_expires_on):
+                parser.error("请提供正文、标题、标签或要修改的日期选项")
             result = store.edit(args.id, content=content, tags=tags, title=args.title,
                                 clear_title=args.clear_title,
                                 occurrence_date=args.occurrence_date,
-                                clear_occurrence_date=args.clear_occurrence_date)
+                                clear_occurrence_date=args.clear_occurrence_date,
+                                expires_on=args.expires_on,
+                                clear_expires_on=args.clear_expires_on)
             if result is None:
                 print(f"Note #{args.id} was not found.", file=sys.stderr)
                 return 1

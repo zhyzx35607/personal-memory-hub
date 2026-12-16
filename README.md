@@ -140,6 +140,26 @@ memory-hub delete <记录编号>
 
 搜索支持 `--tag`、`--person`、`--project`、`--after YYYY-MM-DD`、`--before YYYY-MM-DD` 和 `--timeline`。加上 `--json` 可输出 JSON。通过 `--db PATH` 或 `MEMORY_HUB_DB` 环境变量可以选择数据库。默认数据库位于 `${XDG_DATA_HOME:-$HOME/.local/share}/memory-hub/memory.db`。
 
+### 临时记忆到期管理
+
+可以为有时效的记忆设置到期日期，日期格式为 `YYYY-MM-DD`。新增时传入 `--expires-on`，之后可用 `edit` 修改日期，或清除到期日期：
+
+```sh
+memory-hub add "临时访客 Wi-Fi 密码将在月底失效" --expires-on 2027-01-31
+memory-hub edit 12 --expires-on 2027-02-15
+memory-hub edit 12 --clear-expires-on
+```
+
+用 `expiry list` 查看即将到期或已经过期的记忆；`--within` 指定即将到期的天数，`--from` 和 `--to` 可按到期日期范围筛选。加上 `--json` 可输出 JSON：
+
+```sh
+memory-hub expiry list --status upcoming --within 30
+memory-hub expiry list --status expired
+memory-hub expiry list --status expired --from 2026-01-01 --to 2026-12-31 --json
+```
+
+到期只用于标记和筛选记忆，不会自动删除数据；即使记忆已过期，仍可照常查看和编辑。
+
 ### 固定、取消固定与查看固定列表
 
 固定记忆后，可通过 `pinned` 单独查看固定列表；取消固定只会移除固定状态，不会删除或修改记忆正文、标签或来源。先从新增或搜索结果中找到记忆编号，再执行：
