@@ -5,6 +5,7 @@
 ## 功能亮点
 
 - 搜索笔记、收件箱和导入的对话，可按标签、人物、项目和日期筛选；结果会显示关联人物，可直接打开人物页。
+- 从带来源信息的搜索命中查看同一来源的其他记忆，找回未命中关键词的上下文；无来源记录不会被合并到一起。
 - 在首页快速保存一句话或网页链接，稍后在收集箱补标签、编辑内容并转为正式记忆。
 - 上传语音备忘，在网页中校对转写稿后保存为记忆；详情页保留原音频回放，转写稿可搜索和按标签筛选。
 - 将常用关键词、标签和日期筛选保存为智能集合，从侧栏快速打开；集合会重新搜索记忆，新加入的匹配内容会自动出现。
@@ -77,6 +78,7 @@ uv run python scripts/smoke_ci_memory_recovery.py
 uv run python scripts/smoke_memory_recovery.py
 uv run python scripts/smoke-memory-export.py
 uv run python scripts/smoke_correct_memory.py
+uv run python scripts/smoke_source_context.py
 ```
 
 `smoke_ci_memory_recovery.py` 会新建临时 SQLite 数据库，通过真实的本机 Web/API 服务写入中文记忆、按关键词搜索并读取完整正文，停止并重新启动服务进程后再次核对正文；成功时仅输出脱敏的通过信息，不打印记忆正文。
@@ -84,6 +86,8 @@ uv run python scripts/smoke_correct_memory.py
 `smoke_memory_recovery.py` 还验证筛选后 JSON 导出；`smoke-memory-export.py` 验证 Markdown 和 JSON 导出。三个脚本结束时都会自动清理临时数据，不修改 `quickstart.sqlite3` 或默认个人数据库，也不需要安装浏览器。
 
 `smoke_correct_memory.py` 使用两个互相隔离的临时 SQLite 数据库，通过真实 CLI 验证按搜索结果编号选择、更正预览、确认保存、跨进程读取、按新正文再次搜索，以及取消后数据库快照不变；同时核对未选中的记忆、标签、来源和另一个数据库均未被更改。脚本仅输出通过信息，不打印记忆正文。
+
+`smoke_source_context.py` 通过真实 CLI 和本机 HTTP API，在两个独立的临时 SQLite 数据库中写入分散笔记、执行关键词搜索，再按返回编号展开同源记录；它会检查未命中关键词的同源正文、异源与跨库隔离、无来源提示、详情入口，以及展开前后数据库记录不变。脚本结束后会清理临时数据库。
 
 也可以将命令行安装为全局工具：
 
@@ -134,6 +138,32 @@ memory-hub delete <记录编号>
 ```
 
 搜索支持 `--tag`、`--person`、`--project`、`--after YYYY-MM-DD`、`--before YYYY-MM-DD` 和 `--timeline`。加上 `--json` 可输出 JSON。通过 `--db PATH` 或 `MEMORY_HUB_DB` 环境变量可以选择数据库。默认数据库位于 `${XDG_DATA_HOME:-$HOME/.local/share}/memory-hub/memory.db`。
+
+### 按编号查看同源上下文
+
+关键词搜索只会列出匹配到的记忆。若同一来源还保存了其他未命中关键词的记录，可把搜索结果中的记忆编号交给 `source-context`，查看来自该来源的相关记录。下面的流程在临时 SQLite 数据库中添加两条带有相同来源链接的记忆，关键词只命中第一条，再按它的编号查找同源上下文：
+
+```sh
+source_context_dir="$(mktemp -d)"
+source_context_db="$source_context_dir/memory.db"
+trap 'rm -rf "$source_context_dir"' EXIT
+
+memory-hub --db "$source_context_db" add \
+  "步道通知：东门开放时间为早上八点。" \
+  --title "步道开放时间" \
+  --tag 出行 \
+  --source-url https://example.org/trail-notice
+memory-hub --db "$source_context_db" add \
+  "步道通知：停车场入口在南侧，建议提前十分钟到达。" \
+  --title "步道停车安排" \
+  --tag 出行 \
+  --source-url https://example.org/trail-notice
+
+memory-hub --db "$source_context_db" search "开放时间"
+memory-hub --db "$source_context_db" source-context 1
+```
+
+新建临时数据库时，这两条记忆的编号依次为 `1` 和 `2`。关键词搜索只命中编号 `1`；`source-context 1` 根据该记录的来源找回同一来源下未命中关键词的编号 `2`。如果所选记忆没有来源信息，命令会提示无法按来源查找上下文。此命令只读取记录，不会新增或修改记忆。换用已有数据库时，请传入搜索结果中实际显示的记忆编号，并确保搜索与上下文查询使用同一个数据库。
 
 ### 从搜索结果更正记忆
 
