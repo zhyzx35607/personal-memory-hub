@@ -180,7 +180,24 @@ memory-hub memory pack --load-config ./memory-pack-filters.json \
 }
 ```
 
-可用 `--load-config PATH` 载入条件，显式提供的筛选参数会覆盖配置中的对应值；`--save-config PATH` 保存本次条件。`--format markdown|json` 选择导出格式，`--out PATH` 写入文件，省略时输出到标准输出。没有匹配项时，Markdown 会显示中文提示；JSON 标准输出仍保持有效的空数组 `[]`，并在标准错误中显示中文提示。也可使用 `memory-hub pack` 简写。可选地，启动服务后可通过 `GET /api/memory-pack` 使用相同筛选参数，并以 `format=markdown` 或 `format=json` 选择返回格式。
+可用 `--load-config PATH` 载入条件，显式提供的筛选参数会覆盖配置中的对应值；`--save-config PATH` 保存本次条件。`--format markdown|json` 选择导出格式，`--out PATH` 写入文件，省略时输出到标准输出。`--source` 是可选筛选条件；省略时不按来源限制结果。也可使用 `memory-hub pack` 简写。
+
+启动 `memory-hub serve` 后，`GET /api/memory-pack` 可用相同条件返回 Markdown 或 JSON。CLI 与 API 的精确参数分别是 `--keyword` / `keyword`（API 也接受 `q`）、`--tag` / `tag`、`--source` / `source`、`--expires-from` / `expires_from`、`--expires-to` / `expires_to`、`--limit` / `limit` 和 `--format` / `format`；来源参数可以省略。以下示例省略来源筛选：
+
+```sh
+memory-hub memory pack --keyword "发布窗口" --tag 工作 --format markdown
+curl --get 'http://127.0.0.1:8000/api/memory-pack' \
+  --data-urlencode 'keyword=发布窗口' --data-urlencode 'tag=工作' \
+  --data-urlencode 'format=markdown'
+```
+
+没有匹配项时，CLI 的 Markdown 会显示“没有找到符合条件的记忆。”；JSON 输出仍是有效空数组 `[]`，CLI 同时在标准错误中提示。API 返回 HTTP 200，Markdown 正文包含相同提示，JSON 正文为 `[]`。例如：
+
+```sh
+memory-hub memory pack --keyword "不存在的测试关键词" --format markdown
+curl --get 'http://127.0.0.1:8000/api/memory-pack' \
+  --data-urlencode 'keyword=不存在的测试关键词' --data-urlencode 'format=json'
+```
 
 筛选和导出只读取已有记忆，不会新增、编辑或删除记录。筛选文件只保存条件，不是记忆快照；每次载入都会根据当前数据库重新匹配。Markdown 和 JSON 文件仅包含匹配结果，不是完整备份；完整备份请保留 SQLite 数据库或使用便携备份功能。分享导出文件前，请检查其中是否包含不宜公开的内容。
 

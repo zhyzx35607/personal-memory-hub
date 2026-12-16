@@ -188,10 +188,20 @@ def test_context_pack_rendering_preserves_json_metadata_and_markdown_content() -
 
     markdown = render_memory_context_pack([record])
     assert r"## Roadmap \[draft\] \| \#1" in markdown
+    assert r"**更新时间：** 2025\-05\-02T10:00:00\+00:00" in markdown
+    assert r"**到期日期：** 2025\-06\-01" in markdown
     assert "Roadmap details with **emphasis**." in markdown
     assert "meeting\\-notes\\.md" in markdown
     assert json.loads(render_memory_context_pack([], "json")) == []
     assert "没有找到符合条件的记忆。" in render_memory_context_pack([])
+
+
+def test_context_pack_markdown_labels_missing_source_in_chinese() -> None:
+    markdown = render_memory_context_pack(
+        [{"id": 8, "title": "Unattributed note", "content": "Keep this context."}]
+    )
+
+    assert "- **来源：** 未记录" in markdown
 
 
 def test_cli_saves_and_reuses_filters_as_read_only_json(tmp_path: Path) -> None:

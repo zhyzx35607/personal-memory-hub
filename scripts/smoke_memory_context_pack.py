@@ -49,7 +49,7 @@ def add_memory(
     title: str,
     content: str,
     tags: tuple[str, ...],
-    source_url: str,
+    source_url: str | None,
     expires_on: str,
 ) -> int:
     arguments = [
@@ -57,12 +57,12 @@ def add_memory(
         content,
         "--title",
         title,
-        "--source-url",
-        source_url,
         "--expires-on",
         expires_on,
         "--json",
     ]
+    if source_url is not None:
+        arguments.extend(("--source-url", source_url))
     for tag in tags:
         arguments.extend(("--tag", tag))
     result = run_cli(database, *arguments)
@@ -149,6 +149,14 @@ def main() -> int:
             source_url="https://source.test/fieldguide",
             expires_on="2035-05-01",
         )
+        add_memory(
+            database,
+            title="Missing source guide",
+            content=target_content + "; source-less metadata smoke marker",
+            tags=("contextpacksmoke",),
+            source_url=None,
+            expires_on="2035-04-15",
+        )
 
         filters = (
             "--keyword",
@@ -193,6 +201,7 @@ def main() -> int:
             "Wrong tag guide",
             "Wrong keyword guide",
             "Wrong expiry guide",
+            "Missing source guide",
         ):
             if excluded_title in markdown:
                 raise AssertionError(f"Markdown pack unexpectedly included {excluded_title!r}")
@@ -258,6 +267,29 @@ def main() -> int:
             raise AssertionError("Empty JSON pack unexpectedly returned memories")
         if "没有找到符合条件的记忆。" not in empty_json_result.stderr:
             raise AssertionError("Empty JSON result omitted the Chinese notice")
+
+        missing_source_result = run_cli(
+            database,
+            "memory",
+            "pack",
+            "--keyword",
+            "source-less metadata smoke marker",
+            "--out",
+            str(markdown_path),
+        )
+        missing_source_markdown = markdown_path.read_text(encoding="utf-8")
+        if "## Missing source guide" not in missing_source_markdown:
+            raise AssertionError(
+                f"Source-less memory was not exported: {missing_source_markdown!r}"
+            )
+        if "- **来源（" in missing_source_markdown:
+            raise AssertionError(
+                f"Markdown included an empty source field: {missing_source_markdown!r}"
+            )
+        if "已导出记忆上下文包" not in missing_source_result.stdout:
+            raise AssertionError(
+                f"CLI did not confirm source-less Markdown output: {missing_source_result.stdout!r}"
+            )
 
         invalid_result = run_cli(
             database,
