@@ -792,7 +792,7 @@ class MemoryStore:
         self,
         query: str = "",
         tag: str | None = None,
-        limit: int = 10,
+        limit: int | None = 10,
         *,
         tags: Iterable[str] | None = None,
         after: str | date | None = None,
@@ -808,7 +808,7 @@ class MemoryStore:
         expires_before: str | date | None = None,
     ) -> list[dict[str, object]]:
         """Find memory records with relevance ranking and optional metadata filters."""
-        if not 1 <= limit <= 500:
+        if limit is not None and not 1 <= limit <= 500:
             raise ValueError("每页数量必须在 1 到 500 之间")
         normalized_date_basis = date_basis.strip().casefold()
         if normalized_date_basis not in {"capture", "occurrence"}:
@@ -997,7 +997,16 @@ class MemoryStore:
             filter_parameters.extend(selected_tags)
             filter_parameters.append(len(selected_tags))
         filter_where = f"WHERE {' AND '.join(filters)}" if filters else ""
-        result_limit = max(limit, len(selected_ids)) if selected_ids is not None else limit
+        if selected_ids is not None:
+            result_limit = (
+                max(limit, len(selected_ids)) if limit is not None else len(selected_ids)
+            )
+        else:
+            result_limit = limit
+        limit_clause = " LIMIT ?" if result_limit is not None else ""
+        limit_parameters: tuple[int, ...] = (
+            (result_limit,) if result_limit is not None else ()
+        )
 
         related_clauses: list[str] = []
         related_parameters: list[object] = []
@@ -1078,30 +1087,43 @@ class MemoryStore:
                     WHERE notes_fts MATCH ?
                     {' AND ' + ' AND '.join(filters) if filters else ''}
                     ORDER BY bm25(notes_fts, 8.0, 1.0, 3.0, 5.0, 4.0, 2.0), notes.created_at DESC, notes.id DESC
-                    LIMIT ?
+                    {limit_clause}
                     """,
-                    (match, *filter_parameters, result_limit),
+                    (match, *filter_parameters, *limit_parameters),
                 ).fetchall()
                 notes = [self._note(row, connection) for row in direct_rows]
-                if related_clauses and len(notes) < result_limit:
+                if related_clauses and (
+                    result_limit is None or len(notes) < result_limit
+                ):
                     excluded_ids = [int(note["id"]) for note in notes]
                     exclusion = ""
                     exclusion_parameters: list[object] = []
                     if excluded_ids:
-                        placeholders = ", ".join("?" for _ in excluded_ids)
-                        exclusion = f" AND notes.id NOT IN ({placeholders})"
-                        exclusion_parameters.extend(excluded_ids)
+                        exclusion = (
+                            " AND notes.id NOT IN "
+                            "(SELECT CAST(value AS INTEGER) FROM json_each(?))"
+                        )
+                        exclusion_parameters.append(json.dumps(excluded_ids))
+                    related_limit = (
+                        result_limit - len(notes) if result_limit is not None else None
+                    )
+                    related_limit_clause = (
+                        " LIMIT ?" if related_limit is not None else ""
+                    )
+                    related_limit_parameters = (
+                        (related_limit,) if related_limit is not None else ()
+                    )
                     related_rows = connection.execute(
                         f"""SELECT notes.* FROM notes
                             WHERE ({' OR '.join(related_clauses)})
                             {' AND ' + ' AND '.join(filters) if filters else ''}
                             {exclusion}
-                            ORDER BY notes.created_at DESC, notes.id DESC LIMIT ?""",
+                            ORDER BY notes.created_at DESC, notes.id DESC{related_limit_clause}""",
                         (
                             *related_parameters,
                             *filter_parameters,
                             *exclusion_parameters,
-                            result_limit - len(notes),
+                            *related_limit_parameters,
                         ),
                     ).fetchall()
                     related_notes = [self._note(row, connection) for row in related_rows]
@@ -1117,8 +1139,8 @@ class MemoryStore:
             else:
                 rows = connection.execute(
                     f"SELECT notes.* FROM notes {filter_where} "
-                    "ORDER BY notes.created_at DESC, notes.id DESC LIMIT ?",
-                    (*filter_parameters, result_limit),
+                    f"ORDER BY notes.created_at DESC, notes.id DESC{limit_clause}",
+                    (*filter_parameters, *limit_parameters),
                 ).fetchall()
                 notes = [self._note(row, connection) for row in rows]
             results = [self._search_card(note, query) for note in notes]

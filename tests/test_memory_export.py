@@ -103,6 +103,36 @@ def test_export_refuses_to_overwrite_database(tmp_path: Path) -> None:
     assert memory_snapshot(database) == before_export
 
 
+def test_markdown_file_export_without_filters_or_with_one_tag_exceeds_search_limit(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "large-markdown-export.sqlite3"
+    store = MemoryStore(database)
+    for index in range(501):
+        store.add(
+            f"Archive memory content {index}",
+            title=f"Archive memory {index}",
+            tags=["archive"],
+        )
+    store.close()
+
+    for filters in ((), ("--tag", "archive")):
+        destination = tmp_path / f"archive-{len(filters)}.md"
+        exported = run_cli(
+            database,
+            "export",
+            *filters,
+            "--out",
+            str(destination),
+        )
+
+        assert exported.returncode == 0, exported.stderr
+        assert "已导出 501 条记忆" in exported.stdout
+        markdown = destination.read_text(encoding="utf-8")
+        assert markdown.count("\n## Archive memory ") == 501
+        assert "## Archive memory 500" in markdown
+
+
 def test_export_by_id_person_filter_matches_linked_display_names_and_aliases(
     tmp_path: Path,
 ) -> None:

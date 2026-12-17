@@ -60,11 +60,13 @@ def export_memories(
     folder: str | None = None,
     ids: Iterable[int | str] | None = None,
     date_basis: str = "capture",
+    limit: int | None = 500,
 ) -> list[dict[str, object]]:
     """Return normalized memories matching search, metadata, date, and ID filters.
 
     Dates are inclusive and use the requested date basis. When IDs are supplied,
-    their order is retained; otherwise store search order is retained.
+    their order is retained; otherwise store search order is retained. The default
+    limit is 500, and ``None`` returns all matching records.
     """
     selected_tags = [str(tag).strip() for tag in tags if str(tag).strip()]
     search_text = str(query or "")
@@ -79,7 +81,7 @@ def export_memories(
         folder=folder,
         date_basis=date_basis,
         ids=ids,
-        limit=500,
+        limit=limit,
     )
     return [_normalize_record(record) for record in records]
 
