@@ -614,18 +614,30 @@ memory-hub --db ./restored-memory.db backup restore ./memory-backup.json
 
 例如，先分别保存一条项目背景和一条决策记录，再从其中一条的详情关联另一条，并说明“这项决定依据了项目背景中的时间安排”。之后从任一条记忆打开详情，都能顺着关联找到另一条；不需要复制原文。
 
-也可用命令行创建、查看、修改说明和移除关联；列表会显示两端的关联内容：
+也可用命令行创建、从两端查看、修改说明和移除关联：
 
 ```sh
 memory-hub links add <记忆编号> <关联记忆编号> --description "这项决定依据了项目背景中的时间安排"
 memory-hub links list <记忆编号>
+memory-hub links list <关联记忆编号>
 memory-hub links edit <记忆编号> <关联记忆编号> --description "补充后的关联说明"
 memory-hub links remove <记忆编号> <关联记忆编号>
 ```
 
-`links list` 从任一端都能查看同一项关联；修改或移除时，两端使用相同的两个记忆编号即可。关联只保存记忆之间的关系和简短说明，不会复制或改写记忆正文。
+网页 API 也可创建、从任一端查看并移除关联：
 
-安装项目依赖后，运行 `python scripts/smoke-knowledge-links.py` 可启动真实网页服务，用临时数据库创建两条记忆并关联，重启服务后检查双向浏览、修改说明和移除关联。
+```sh
+curl -X POST http://127.0.0.1:8000/api/records/12/knowledge-links \
+  -H 'Content-Type: application/json' \
+  -d '{"related_id":18,"description":"这项决定依据了项目背景中的时间安排"}'
+curl http://127.0.0.1:8000/api/records/12/knowledge-links
+curl http://127.0.0.1:8000/api/records/18/knowledge-links
+curl -X DELETE http://127.0.0.1:8000/api/records/12/knowledge-links/18
+```
+
+两端查看会显示同一项关联说明；修改或移除时，两个编号可按任一顺序填写。创建关联时，两条记忆都必须存在；重复创建会被拒绝（CLI 报错，API 返回 HTTP 409），可改用 `links edit` 或 API 的 `PATCH` 更新说明。创建时若记忆不存在，CLI 会提示找不到记忆，API 返回 HTTP 404；移除不存在的关联也会报错（API 返回 HTTP 404）。关联只保存记忆之间的关系和简短说明，不会复制或改写记忆正文。
+
+安装项目依赖后，运行 `python scripts/smoke_memory_links.py` 可启动真实网页服务，用临时数据库创建两条记忆并关联，重启服务后检查双向浏览、移除关联及数据状态。
 
 ## 自动发现相关记忆
 

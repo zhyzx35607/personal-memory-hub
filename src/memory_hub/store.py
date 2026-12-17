@@ -1610,13 +1610,14 @@ class MemoryStore:
             ).fetchone()[0]
             if count != 2:
                 return None
-            connection.execute(
+            cursor = connection.execute(
                 """INSERT INTO knowledge_links(first_note_id, second_note_id, description,
                        created_at, updated_at) VALUES (?, ?, ?, ?, ?)
-                   ON CONFLICT(first_note_id, second_note_id) DO UPDATE SET
-                       description = excluded.description, updated_at = excluded.updated_at""",
+                   ON CONFLICT(first_note_id, second_note_id) DO NOTHING""",
                 (first, second, cleaned, now, now),
             )
+            if not cursor.rowcount:
+                raise ValueError("这两条记忆已经关联")
             row = connection.execute(
                 self._knowledge_link_select(), (int(memory_id), int(memory_id), int(memory_id))
             )

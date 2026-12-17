@@ -7214,14 +7214,39 @@ def create_handler(
                             raise ValueError("related_id 必须是整数")
                         if not isinstance(description, str):
                             raise ValueError("关联说明必须是文本")
+                        memory_id = unquote(parts[2])
+                        missing_ids = [
+                            identifier
+                            for identifier in (memory_id, related_id)
+                            if store.get(identifier) is None
+                        ]
+                        if missing_ids:
+                            missing_id_text = "、".join(str(identifier) for identifier in missing_ids)
+                            self._json(404, {"error": f"找不到记忆：{missing_id_text}"})
+                            return
                         link = store.add_knowledge_link(
-                            unquote(parts[2]), related_id, description
+                            memory_id, related_id, description
                         )
+                        if link is None:
+                            missing_ids = [
+                                identifier
+                                for identifier in (memory_id, related_id)
+                                if store.get(identifier) is None
+                            ]
+                            missing_id_text = "、".join(str(identifier) for identifier in missing_ids)
+                            self._json(
+                                404,
+                                {"error": f"找不到记忆：{missing_id_text or memory_id}"},
+                            )
+                            return
                         self._json(
-                            201 if link is not None else 404,
-                            link if link is not None else {"error": "找不到记忆"},
+                            201,
+                            link,
                         )
-                    except (ValueError, TypeError, sqlite3.Error, json.JSONDecodeError) as error:
+                    except ValueError as error:
+                        status = 409 if str(error) == "这两条记忆已经关联" else 400
+                        self._json(status, {"error": str(error) or "无效的关联请求"})
+                    except (TypeError, sqlite3.Error, json.JSONDecodeError) as error:
                         self._json(400, {"error": str(error) or "无效的关联请求"})
                     return
                 if len(parts) == 4 and parts[1] == "records" and parts[3] == "bookmark-note":

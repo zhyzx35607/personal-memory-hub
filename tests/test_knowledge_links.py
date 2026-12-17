@@ -6,6 +6,7 @@ import json
 from http.server import HTTPServer
 from pathlib import Path
 from threading import Thread
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from memory_hub.store import MemoryStore
@@ -39,6 +40,32 @@ def test_knowledge_links_are_shared_editable_and_browsable(tmp_path: Path) -> No
             {"related_id": second["id"], "description": "Read the concept first."},
         )
         assert created["description"] == "Read the concept first."
+
+        try:
+            request(
+                f"/api/records/{first['id']}/knowledge-links",
+                "POST",
+                {"related_id": second["id"], "description": "Do not replace the original."},
+            )
+        except HTTPError as error:
+            assert error.code == 409
+            assert json.load(error)["error"] == "这两条记忆已经关联"
+        else:
+            raise AssertionError("duplicate knowledge link POST should return HTTP 409")
+        original_link = request(f"/api/records/{first['id']}/knowledge-links")["links"][0]
+        assert original_link["description"] == "Read the concept first."
+
+        try:
+            request(
+                f"/api/records/{first['id']}/knowledge-links",
+                "POST",
+                {"related_id": 999999, "description": "Missing target."},
+            )
+        except HTTPError as error:
+            assert error.code == 404
+            assert json.load(error)["error"] == "找不到记忆：999999"
+        else:
+            raise AssertionError("knowledge link POST with a missing memory should return HTTP 404")
 
         edited = request(
             f"/api/records/{second['id']}/knowledge-links/{first['id']}",
