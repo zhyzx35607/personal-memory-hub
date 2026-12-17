@@ -199,8 +199,11 @@ def test_cli_search_finds_chinese_substring_in_memory_content(tmp_path: Path) ->
 def test_cli_search_matches_body_and_tags_and_reports_no_hits(tmp_path: Path) -> None:
     database = tmp_path / "body-and-tag-search.sqlite3"
     store = MemoryStore(database)
+    body_content = "The marigold planting schedule is ready."
     body_match = store.add(
-        "The marigold planting schedule is ready.", tags=["garden-notes"]
+        body_content,
+        tags=["garden-notes"],
+        created_at="2024-03-15T09:30:00",
     )
     tag_match = store.add("Water the south bed before noon.", tags=["marigold"])
     store.close()
@@ -210,9 +213,10 @@ def test_cli_search_matches_body_and_tags_and_reports_no_hits(tmp_path: Path) ->
     assert searched.returncode == 0, searched.stderr
     assert f"#{body_match['id']}" in searched.stdout
     assert f"#{tag_match['id']}" in searched.stdout
-    assert "命中片段：The marigold planting schedule is ready." in searched.stdout
+    assert body_content in searched.stdout
     assert "标签：garden-notes" in searched.stdout
     assert "标签：marigold" in searched.stdout
+    assert "2024-03-15 09:30" in searched.stdout
 
     no_hits = run_cli(database, "search", "absent-keyword")
 
@@ -258,7 +262,7 @@ def test_cli_search_combines_repeated_tags_and_inclusive_date_filters(tmp_path: 
     assert f"#{target['id']}" in searched.stdout
     assert f"#{missing_tag['id']}" not in searched.stdout
     assert f"#{outside_date['id']}" not in searched.stdout
-    assert "命中片段：周五对象存储迁移方案已由李明确认。" in searched.stdout
+    assert "周五对象存储迁移方案已由李明确认。" in searched.stdout
 
     no_hits = run_cli(
         database,
@@ -278,39 +282,38 @@ def test_cli_search_combines_repeated_tags_and_inclusive_date_filters(tmp_path: 
     assert "没有找到符合所选标签及其他搜索条件的记忆。" in no_hits.stdout
 
 
-def test_cli_search_help_explains_snippets_and_full_record_command(tmp_path: Path) -> None:
+def test_cli_search_help_explains_full_text_and_search_scope(tmp_path: Path) -> None:
     help_text = run_cli(tmp_path / "search-help.sqlite3", "search", "--help")
 
     assert help_text.returncode == 0, help_text.stderr
     assert "标题、正文和标签" in help_text.stdout
-    assert "显示命中片段" in help_text.stdout
-    assert "使用 show ID 查看全文" in help_text.stdout
+    assert "完整正文" in help_text.stdout
 
 
-def test_cli_search_text_prioritizes_chinese_hit_snippet_and_full_record_hint(
+def test_cli_search_text_displays_full_chinese_body_with_tags_and_fixed_time(
     tmp_path: Path,
 ) -> None:
     database = tmp_path / "chinese-search-snippet.sqlite3"
     content = "周五备份演练已经完成。" * 12 + "对象存储" + "恢复结果由陈静复核。" * 24
     store = MemoryStore(database)
-    record = store.add(content, title="对象存储恢复演练")
+    record = store.add(
+        content,
+        title="对象存储恢复演练",
+        tags=["备份", "复核"],
+        created_at="2024-03-15T09:30:00",
+    )
     store.close()
 
     searched = run_cli(database, "search", "对象存储")
 
     assert searched.returncode == 0, searched.stderr
     assert f"#{record['id']}" in searched.stdout
-    assert "命中词：对象存储" in searched.stdout
-    snippet_line = next(
-        line for line in searched.stdout.splitlines() if line.startswith("命中片段：")
-    )
-    assert snippet_line.startswith("命中片段：…")
-    assert snippet_line.endswith("…")
-    assert "查看全文：memory-hub show 1" in searched.stdout
-    assert content not in searched.stdout
+    assert content in searched.stdout
+    assert "标签：备份、复核" in searched.stdout
+    assert "2024-03-15 09:30" in searched.stdout
 
 
-def test_cli_search_text_preserves_multiline_hit_snippet(tmp_path: Path) -> None:
+def test_cli_search_text_displays_full_multiline_body(tmp_path: Path) -> None:
     database = tmp_path / "multiline-search-snippet.sqlite3"
     content = (
         "前置会议记录和背景说明。" * 8
@@ -324,12 +327,10 @@ def test_cli_search_text_preserves_multiline_hit_snippet(tmp_path: Path) -> None
     searched = run_cli(database, "search", "对象存储")
 
     assert searched.returncode == 0, searched.stderr
-    assert "命中片段：…" in searched.stdout
-    assert "\n  第二段继续记录对象存储切换方案。" in searched.stdout
-    assert content not in searched.stdout
+    assert content in searched.stdout
 
 
-def test_cli_search_text_hit_at_body_end_has_no_trailing_ellipsis(tmp_path: Path) -> None:
+def test_cli_search_text_displays_full_body_when_hit_is_at_end(tmp_path: Path) -> None:
     database = tmp_path / "search-body-end.sqlite3"
     content = "历史背景和执行记录。" * 20 + "\n最后一段的命中词终点词"
     store = MemoryStore(database)
@@ -340,11 +341,7 @@ def test_cli_search_text_hit_at_body_end_has_no_trailing_ellipsis(tmp_path: Path
 
     assert searched.returncode == 0, searched.stderr
     assert f"#{record['id']}" in searched.stdout
-    snippet = searched.stdout.split("命中片段：", maxsplit=1)[1].split("\n查看全文：", maxsplit=1)[0]
-    snippet_lines = snippet.splitlines()
-    assert snippet_lines[0].startswith("…")
-    assert snippet_lines[-1].strip() == "最后一段的命中词终点词"
-    assert not snippet_lines[-1].rstrip().endswith("…")
+    assert content in searched.stdout
 
 
 def test_cli_correct_updates_selected_record_and_researches(tmp_path: Path) -> None:

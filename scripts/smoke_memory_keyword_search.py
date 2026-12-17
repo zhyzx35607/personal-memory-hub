@@ -165,7 +165,7 @@ def run_smoke() -> None:
         check_context(cli_results, memory_ids[0], matching_content)
         text_results = run_cli(database, *filtered_arguments)
         assert "标题：雪松关键词上下文" in text_results, text_results
-        assert "命中片段：" in text_results and KEYWORD in text_results, text_results
+        assert f"命中前标记 {KEYWORD} 命中后标记。" in text_results, text_results
         assert "2025-04-12 12:30 UTC" in text_results, text_results
         assert f"标签：{TAG}" in text_results, text_results
         keyword_results = json.loads(run_cli(database, "search", KEYWORD, "--json"))
@@ -179,7 +179,7 @@ def run_smoke() -> None:
         tag_only_output = run_cli(database, "search", KEYWORD)
         assert f"#{memory_ids[-1]}" in tag_only_output, tag_only_output
         assert f"标签：{KEYWORD}" in tag_only_output, tag_only_output
-        assert f"命中片段：标签：{KEYWORD}" in tag_only_output, tag_only_output
+        assert "这条记录仅通过标签命中检索词。" in tag_only_output, tag_only_output
         no_results = run_cli(database, "search", "missingkeyword-smoke-token")
         assert "没有找到符合当前搜索条件的记忆。" in no_results, no_results
 

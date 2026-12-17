@@ -92,8 +92,8 @@ def run_smoke() -> None:
         assert isinstance(cli_results, list)
         check_results(cli_results, content_by_id, marker_by_id)
         rendered = run_cli(database, "search", QUERY)
-        assert rendered.count("命中片段：") == len(contents)
-        assert QUERY in rendered and all(content not in rendered for content in contents.values())
+        assert all(content in rendered for content in contents.values())
+        assert "命中片段：" not in rendered
 
         store = MemoryStore(database)
         server = HTTPServer(("127.0.0.1", 0), create_handler(store))

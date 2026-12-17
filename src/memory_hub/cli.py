@@ -205,13 +205,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     search = commands.add_parser(
         "search",
-        help="搜索标题、正文和标签并显示命中片段；使用 show ID 查看全文",
-        description="在记忆标题、正文和标签中搜索，并显示命中片段；使用 show ID 查看全文。",
+        help="搜索标题、正文和标签，结果展示完整正文；可组合多个标签筛选",
+        description=(
+            "在记忆标题、正文和标签中搜索，文本结果卡片展示完整正文；"
+            "可重复指定 --tag 组合筛选，结果须同时包含全部指定标签。"
+        ),
     )
     search.add_argument(
         "query", nargs="?", default="", help="要在标题、正文和标签中查找的短语或关键词"
     )
-    search.add_argument("--tag", "-t", action="append", default=[], help="按标签筛选，可重复指定")
+    search.add_argument(
+        "--tag", "-t", action="append", default=[],
+        help="按标签筛选；可重复指定多个标签，结果须同时包含全部标签",
+    )
     search.add_argument("--person", help="按关联人物筛选")
     search.add_argument("--project", help="按关联项目筛选")
     search.add_argument("--source", help="按来源筛选")
@@ -1467,16 +1473,11 @@ def _print_result(value: object, json_output: bool) -> None:
 
 def _format_search_card(card: dict[str, object]) -> str:
     """Render an enriched search result while retaining the familiar note layout."""
-    note = {**card, "content": ""}
+    note = dict(card)
     rendered = [_format_note(note).rstrip()]
     matched_terms = card.get("matched_terms")
     if matched_terms:
         rendered.append(f"命中词：{'、'.join(str(term) for term in matched_terms)}")
-    snippet = str(card.get("snippet") or "")
-    if snippet:
-        snippet_lines = snippet.splitlines()
-        rendered.append(f"命中片段：{snippet_lines[0]}")
-        rendered.extend(f"  {line}" for line in snippet_lines[1:])
     rendered.append(f"查看全文：memory-hub show {card.get('id')}")
     if any(card.get(field) for field in (
         "source_url", "source_file", "source_conversation_id"
