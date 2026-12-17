@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""通过真实 CLI 验证 Markdown 全量、标签和空结果导出。"""
+"""通过真实 CLI 验证 Markdown 导出的内容、标签和日期筛选。"""
 
 from __future__ import annotations
 
@@ -15,6 +15,10 @@ ROOT = Path(__file__).resolve().parents[1]
 TAGGED_RECORD_COUNT = 502
 UNTAGGED_RECORD_COUNT = 2
 ARCHIVE_TAG = "archive"
+DATE_FROM = "2024-06-10"
+DATE_TO = "2024-06-15"
+NO_MATCH_NOTICE = "没有找到符合条件的记忆。"
+NO_MATCH_MARKDOWN = "未找到符合条件的记忆。"
 
 
 def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
@@ -100,6 +104,11 @@ def exported_ids(markdown: str) -> list[int]:
     return [int(line[len(prefix) :]) for line in markdown.splitlines() if line.startswith(prefix)]
 
 
+def created_date(note: tuple[object, ...]) -> str:
+    """Return the date portion of a row from ``notes``."""
+    return str(note[3])[:10]
+
+
 def verify_export(
     database: Path,
     destination: Path,
@@ -139,8 +148,16 @@ def main() -> int:
         before_export = memory_snapshot(database)
         all_ids = {int(note[0]) for note in before_export[0]}
         tagged_ids = {int(note_id) for note_id, tag in before_export[2] if tag == ARCHIVE_TAG}
+        date_ids = {
+            int(note[0])
+            for note in before_export[0]
+            if DATE_FROM <= created_date(note) <= DATE_TO
+        }
+        tagged_date_ids = tagged_ids & date_ids
         if len(all_ids) <= 500 or len(tagged_ids) <= 500:
             raise AssertionError("测试数据应让全量和标签导出都超过 500 条")
+        if not tagged_date_ids or tagged_date_ids == tagged_ids:
+            raise AssertionError("测试数据应包含日期范围内外的标签记录")
 
         all_destination = temporary_path / "exports" / "full" / "all.md"
         all_markdown = verify_export(database, all_destination, all_ids)
@@ -176,10 +193,49 @@ def main() -> int:
             raise AssertionError("标签 Markdown 包含标签范围外的记录")
         print(f"Single-tag Markdown: verified {len(tagged_ids)} records")
 
+        dated_destination = temporary_path / "exports" / "tagged-date.md"
+        dated_markdown = verify_export(
+            database,
+            dated_destination,
+            tagged_date_ids,
+            "--tag",
+            ARCHIVE_TAG,
+            "--after",
+            DATE_FROM,
+            "--before",
+            DATE_TO,
+        )
+        if "## 河岸步道周末路线" not in dated_markdown:
+            raise AssertionError("标签和日期筛选 Markdown 缺少边界日期记录")
+        if "## 批量归档记忆 0009" not in dated_markdown:
+            raise AssertionError("标签和日期筛选 Markdown 缺少日期范围内记录")
+        if "## 批量归档记忆 0015" in dated_markdown:
+            raise AssertionError("标签和日期筛选 Markdown 包含日期范围外记录")
+        if "## 未归档记忆 1" in dated_markdown:
+            raise AssertionError("标签和日期筛选 Markdown 包含标签范围外记录")
+        print(
+            f"Tag/date Markdown: verified {len(tagged_date_ids)} records "
+            f"from {DATE_FROM} through {DATE_TO}"
+        )
+
         empty_destination = temporary_path / "exports" / "empty.md"
         empty_markdown = verify_export(database, empty_destination, set(), "--tag", "missing")
-        if "未找到符合条件的记忆。" not in empty_markdown:
+        if NO_MATCH_MARKDOWN not in empty_markdown:
             raise AssertionError("空结果 Markdown 缺少提示")
+        empty_result = run_cli(
+            database,
+            "export",
+            "--tag",
+            "missing",
+            "--after",
+            DATE_FROM,
+            "--before",
+            DATE_TO,
+            "--format",
+            "markdown",
+        )
+        if NO_MATCH_NOTICE not in empty_result.stderr:
+            raise AssertionError(f"空结果 CLI 缺少中文提示：{empty_result.stderr!r}")
         print("Empty Markdown export: verified")
 
         if memory_snapshot(database) != before_export:

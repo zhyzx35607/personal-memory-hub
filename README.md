@@ -53,7 +53,7 @@ Windows PowerShell 可这样安装：
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
 ```
 
-安装后重新打开终端，依次克隆项目、进入项目目录、安装锁定依赖，并用独立的示例数据库完成首次保存、检索和导出：
+安装后重新打开终端，依次克隆项目、进入项目目录并安装锁定依赖。下面的命令会使用独立的示例数据库完成首次保存、检索和 Markdown 导出：
 
 ```sh
 git clone https://github.com/zhyzx35607/personal-memory-hub.git
@@ -62,16 +62,31 @@ uv sync --locked --group dev
 uv run memory-hub --help
 uv run memory-hub --db ./quickstart.sqlite3 add "发布后检查备份任务是否完成" --title "备份检查" --tag 快速开始
 uv run memory-hub --db ./quickstart.sqlite3 search "备份任务" --tag 快速开始
-uv run memory-hub --db ./quickstart.sqlite3 export --tag 快速开始 --out ./quickstart-export.md
+uv run memory-hub --db ./quickstart.sqlite3 export --tag 快速开始 --format markdown --out ./quickstart-export.md
 ```
 
-上述保存、检索和导出命令都使用项目目录下的 `quickstart.sqlite3`，不会写入默认个人数据库；导出文件为 `quickstart-export.md`。同一文件会在下次运行时继续使用。启动浏览器页面并打开这份示例数据：
+上述命令都使用项目目录下的 `quickstart.sqlite3`，不会写入默认个人数据库；`--format markdown` 生成的文件为 `quickstart-export.md`。同一数据库会在下次运行时继续使用。导出命令也可以省略 `--format markdown`，因为 Markdown 是默认格式。启动浏览器页面并打开这份示例数据：
 
 ```sh
 uv run memory-hub serve --db ./quickstart.sqlite3
 ```
 
 等终端显示服务地址后，在浏览器打开 `http://127.0.0.1:8000`。服务会持续占用当前终端；按 `Ctrl+C` 可正常停止。
+
+### 一键验证 Markdown 导出
+
+安装开发依赖后，可以用一条命令在临时 SQLite 数据库中验证全量导出、标签与日期组合筛选和空结果文件。脚本结束后会自动清理临时数据：
+
+```sh
+uv run python scripts/smoke_memory_markdown_export.py
+```
+
+只想快速生成自己的 Markdown 文件时，可复制下面的命令。它会新增一条带标签的记忆并将匹配内容写入 `quickstart-export.md`：
+
+```sh
+uv run memory-hub --db ./quickstart.sqlite3 add "记录一次 Markdown 导出" --title "导出示例" --tag 导出
+uv run memory-hub --db ./quickstart.sqlite3 export --tag 导出 --format markdown --out ./quickstart-export.md
+```
 
 ### 使用临时 SQLite 数据库验证
 
@@ -1089,7 +1104,7 @@ uv run python scripts/smoke-contact-context.py
 uv run python scripts/smoke-reading-queue.py
 ```
 
-记忆 Markdown 导出冒烟脚本会在临时 SQLite 数据库中通过真实 CLI 验证全量导出、单标签筛选和空结果文件，核对 Markdown 中的标题、正文、来源、标签和记录时间，并确认导出前后的 SQLite 记录快照完全一致。脚本不会改动默认数据库。
+记忆 Markdown 导出冒烟脚本会在临时 SQLite 数据库中通过真实 CLI 验证全量导出、单标签筛选、标签与日期组合筛选和空结果文件，核对 Markdown 中的标题、正文、来源、标签和记录时间，并确认导出前后的 SQLite 记录快照完全一致。脚本不会改动默认数据库。
 
 `smoke_memory_markdown_import.py` 通过真实 CLI 导出并导入 Markdown 归档，再从隔离 SQLite 数据库核对导入内容、标签、来源和时间，同时验证已有记录保持不变及空归档提示；脚本会自动清理临时文件。
 
