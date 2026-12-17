@@ -75,6 +75,37 @@ def test_cli_add_search_edit_delete_persist_between_processes(tmp_path: Path) ->
     assert json.loads(run_cli(database, "search", "deploy", "--json").stdout) == []
 
 
+def test_cli_knowledge_links_report_missing_memories_and_duplicates(tmp_path: Path) -> None:
+    database = tmp_path / "knowledge-links.sqlite3"
+    store = MemoryStore(database)
+    first = store.add("Start with the core concept.")
+    second = store.add("Apply the concept to an example.")
+    store.close()
+
+    missing_first = run_cli(database, "links", "add", "999999", str(second["id"]))
+    assert missing_first.returncode == 1
+    assert "错误：没有找到记忆 #999999。" in missing_first.stderr
+
+    missing_related = run_cli(database, "links", "add", str(first["id"]), "999999")
+    assert missing_related.returncode == 1
+    assert "错误：没有找到记忆 #999999。" in missing_related.stderr
+
+    added = run_cli(
+        database,
+        "links",
+        "add",
+        str(first["id"]),
+        str(second["id"]),
+        "--description",
+        "Read the concept first.",
+    )
+    assert added.returncode == 0, added.stderr
+
+    duplicate = run_cli(database, "links", "add", str(first["id"]), str(second["id"]))
+    assert duplicate.returncode == 2
+    assert "错误：这两条记忆已经关联" in duplicate.stderr
+
+
 def test_cli_portable_backup_preview_and_restore(tmp_path: Path) -> None:
     source_database = tmp_path / "source.sqlite3"
     target_database = tmp_path / "target.sqlite3"

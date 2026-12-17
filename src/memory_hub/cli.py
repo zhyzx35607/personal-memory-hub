@@ -978,6 +978,12 @@ def _run_links_command(args: argparse.Namespace, db_path: str | Path) -> int:
     try:
         action = args.links_command
         if action == "add":
+            if store.get(args.memory_id) is None:
+                print(f"错误：没有找到记忆 #{args.memory_id}。", file=sys.stderr)
+                return 1
+            if store.get(args.related_id) is None:
+                print(f"错误：没有找到记忆 #{args.related_id}。", file=sys.stderr)
+                return 1
             result = store.add_knowledge_link(args.memory_id, args.related_id, args.description)
             if result is None:
                 print("错误：请确认两条记忆都存在。", file=sys.stderr)
