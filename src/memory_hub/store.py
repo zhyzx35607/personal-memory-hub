@@ -105,7 +105,8 @@ class MemoryStore:
                     bookmark_titles_json TEXT NOT NULL DEFAULT '[]',
                     bookmark_note TEXT NOT NULL DEFAULT '',
                     pinned_at TEXT,
-                    expires_on TEXT
+                    expires_on TEXT,
+                    reviewed_at TEXT
                 );
                 CREATE TABLE IF NOT EXISTS tags (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -154,6 +155,7 @@ class MemoryStore:
                 ("bookmark_note", "TEXT NOT NULL DEFAULT ''"),
                 ("pinned_at", "TEXT"),
                 ("expires_on", "TEXT"),
+                ("reviewed_at", "TEXT"),
             ):
                 if name not in columns:
                     connection.execute(f"ALTER TABLE notes ADD COLUMN {name} {declaration}")
@@ -408,6 +410,7 @@ class MemoryStore:
             "pinned": row["pinned_at"] is not None,
             "pinned_at": row["pinned_at"],
             "expires_on": row["expires_on"],
+            "reviewed_at": row["reviewed_at"],
             "merged_sources": merged_sources,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -1458,6 +1461,39 @@ class MemoryStore:
         except (TypeError, ValueError):
             return None
         with self._connection() as connection:
+            row = connection.execute("SELECT * FROM notes WHERE id = ?", (identifier,)).fetchone()
+            return self._note(row, connection) if row is not None else None
+
+    def list_unreviewed_memories(
+        self, limit: int | None = None
+    ) -> list[dict[str, object]]:
+        """Return pending memories in insertion order, with their normal record data."""
+        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int)):
+            raise TypeError("limit must be an integer or None")
+        if limit is not None and limit < 0:
+            raise ValueError("limit must be non-negative")
+        limit_clause = " LIMIT ?" if limit is not None else ""
+        parameters = (limit,) if limit is not None else ()
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM notes WHERE reviewed_at IS NULL ORDER BY id ASC" + limit_clause,
+                parameters,
+            ).fetchall()
+            return [self._note(row, connection) for row in rows]
+
+    def mark_memory_reviewed(self, memory_id: int | str) -> dict[str, object] | None:
+        """Mark a memory reviewed and return its record, or None when missing."""
+        try:
+            identifier = int(memory_id)
+        except (TypeError, ValueError):
+            return None
+        with self._connection() as connection:
+            cursor = connection.execute(
+                "UPDATE notes SET reviewed_at = COALESCE(reviewed_at, ?) WHERE id = ?",
+                (_timestamp(), identifier),
+            )
+            if cursor.rowcount == 0:
+                return None
             row = connection.execute("SELECT * FROM notes WHERE id = ?", (identifier,)).fetchone()
             return self._note(row, connection) if row is not None else None
 

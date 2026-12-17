@@ -75,6 +75,16 @@ def _parse_positive_id(value: str) -> int:
     return memory_id
 
 
+def _parse_positive_limit(value: str) -> int:
+    try:
+        limit = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("数量必须是正整数") from error
+    if limit < 1:
+        raise argparse.ArgumentTypeError("数量必须是正整数")
+    return limit
+
+
 def _parse_non_negative_days(value: str) -> int:
     if not value.isascii() or not value.isdigit():
         raise argparse.ArgumentTypeError("天数必须是非负整数")
@@ -184,6 +194,14 @@ def build_parser() -> argparse.ArgumentParser:
     actions.add_argument("--tag", nargs="+", metavar="ID/TAG",
                          help="替换标签：先提供事项编号，再提供一个或多个标签")
     _add_common_options(review)
+
+    review_queue = commands.add_parser(
+        "review-queue", help="整理尚未确认的记忆"
+    )
+    review_queue.add_argument(
+        "--limit", type=_parse_positive_limit, help="最多显示数量；默认显示全部"
+    )
+    _add_common_options(review_queue)
 
     search = commands.add_parser(
         "search",
@@ -2190,6 +2208,54 @@ def _run_interactive_review(inbox, items: list[dict[str, object]], json_output: 
             print(f"{result[0].capitalize()} inbox item #{item['id']}.")
 
 
+def _run_memory_review_queue(args: argparse.Namespace, store: MemoryStore) -> int:
+    memories = store.list_unreviewed_memories(limit=args.limit)
+    if args.json_output:
+        _print_json(memories)
+        return 0
+    if not memories:
+        print("没有待整理的记忆。")
+        return 0
+
+    def display(memory: Mapping[str, object]) -> None:
+        tags = memory.get("tags") or []
+        tag_text = ", ".join(str(tag) for tag in tags) if tags else "（无）"
+        print(f"记忆 #{memory['id']}")
+        print(f"正文：{memory.get('content') or ''}")
+        print(f"标签：{tag_text}")
+        print(f"创建时间：{memory.get('created_at') or '（未知）'}")
+
+    if not sys.stdin.isatty():
+        for memory in memories:
+            display(memory)
+            print()
+        return 0
+
+    for memory in memories:
+        display(memory)
+        try:
+            answer = input("操作：[k]保留并标记已复核，[r]删除，回车跳过： ")
+        except EOFError:
+            break
+        action = answer.strip().casefold()
+        memory_id = memory["id"]
+        if action in {"k", "keep", "保留"}:
+            result = store.mark_memory_reviewed(memory_id)
+            if result is None or result is False:
+                print(f"未能标记记忆 #{memory_id}，它可能已不存在。", file=sys.stderr)
+            else:
+                print(f"已保留记忆 #{memory_id}，并标记为已复核。")
+        elif action in {"r", "remove", "删除"}:
+            if store.delete(memory_id):
+                print(f"已删除记忆 #{memory_id}。")
+            else:
+                print(f"未能删除记忆 #{memory_id}，它可能已不存在。", file=sys.stderr)
+        else:
+            print(f"已跳过记忆 #{memory_id}。")
+        print()
+    return 0
+
+
 def _run_inbox_command(args: argparse.Namespace, db_path: str) -> int:
     from memory_hub.inbox import InboxStore
 
@@ -3136,6 +3202,8 @@ def main(argv: list[str] | None = None) -> int:
 
     store = MemoryStore(db_path)
     try:
+        if args.command == "review-queue":
+            return _run_memory_review_queue(args, store)
         if args.command == "pack" or (args.command == "memory" and args.memory_action == "pack"):
             return _run_memory_pack(args, store, db_path)
         if args.command == "export":
