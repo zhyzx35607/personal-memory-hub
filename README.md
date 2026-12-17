@@ -15,6 +15,7 @@
 - 从任意记忆打开关系图，查看已有的人物、标签和显式记忆关联，也可展开根据本地内容匹配的相关记忆推荐。
 - 打开记忆详情时，根据标题、正文和标签在本地 SQLite 记录中查找相关旧记忆，并可隐藏当前不需要的推荐。
 - 导入浏览器书签 HTML，按标题和文件夹找回收藏网页，添加备注并打开原网址。
+- 预览并导入单个 Markdown 文件或目录中的本地笔记，逐文件报告导入结果；来源文件只记录文件名。
 - 按周回看新增记忆、常用标签和关联人物，选择条目编写可编辑、可继续查看的周报；每条内容都能跳回原记忆。
 - 按日期范围汇总新收藏的网页和笔记，按类型与标签筛选，并导出保留原始链接的 Markdown 周报。
 - 从搜索结果选择多条记忆，逐条补充个人备注，并下载保留标题、标签和原始链接的 Markdown 知识包。
@@ -83,6 +84,7 @@ uv run python scripts/smoke_correct_memory.py
 uv run python scripts/smoke_source_context.py
 python scripts/smoke_memory_keyword_search.py
 python scripts/smoke_memory_tagged_organization.py
+python scripts/smoke_markdown_note_import.py
 ```
 
 `smoke_ci_memory_recovery.py` 会新建临时 SQLite 数据库，通过真实的本机 Web/API 服务写入中文记忆、按关键词搜索并读取完整正文，停止并重新启动服务进程后再次核对正文；成功时仅输出脱敏的通过信息，不打印记忆正文。
@@ -96,6 +98,8 @@ python scripts/smoke_memory_tagged_organization.py
 `smoke_memory_keyword_search.py` 使用临时 SQLite 数据验证真实 CLI 与 HTTP API 的关键词检索、标签和日期组合筛选、命中片段及时间标签展示、同源上下文入口和无结果提示；结束时自动停止服务并清理数据。
 
 `smoke_memory_tagged_organization.py` 使用临时 SQLite 数据验证真实 CLI 和 HTTP API 的标签添加、多个标签同时筛选、匹配记忆及标签展示、无匹配提示和移除标签后的结果；结束时自动停止服务并清理数据。
+
+`smoke_markdown_note_import.py` 通过真实 CLI 验证单文件和递归目录导入、中文一级标题、无一级标题时使用文件名、空目录和无法按 UTF-8 读取的文件；核对预览不写入记忆、部分失败逐文件报告、新增编号及全新查询进程中的持久化正文。只使用临时 SQLite 数据库并自动清理，不接触已有记忆库，也无需模型服务或外部网络。
 
 也可以将命令行安装为全局工具：
 
@@ -778,6 +782,22 @@ memory-hub import-chatgpt examples/conversation_import/conversations.json --appl
 ```
 
 导入格式和分支结构见 [`examples/CONVERSATION_IMPORT.md`](examples/CONVERSATION_IMPORT.md)。
+
+## 导入本地 Markdown 笔记
+
+可以导入单个 `.md` 文件，或递归导入目录中的 Markdown 笔记（扩展名不区分大小写）。每个文件生成一条记忆：标题优先使用首个一级标题，否则使用文件名（不含扩展名）；保留正文，并合并原有 front matter 标签与 `--tag` 指定的标签。记录的 `source_file` 仅保存文件名，不包含目录路径。
+
+先用 `--preview-only` 查看文件名、标题、正文和读取失败项，不写入记忆；省略该选项时，命令会显示预览，输入“是”或 `y` 才确认写入，其他输入取消。也可在核对预览后用 `--yes` 明确确认写入；非交互运行必须使用该选项。结果逐文件列出成功后的记忆编号或失败原因，单个文件失败不阻止其他文件导入，但命令会以退出码 `1` 提示部分失败；空目录只提示没有可导入文件。整个导入和查询过程均在本地完成，无需模型服务或外部网络。
+
+```sh
+uv run memory-hub import-markdown ./notes/meeting.md --preview-only
+uv run memory-hub import-markdown ./notes/meeting.md --yes
+uv run memory-hub import-markdown ./notes --preview-only
+uv run memory-hub import-markdown ./notes --yes
+uv run memory-hub search "备份计划"
+```
+
+上述命令使用当前记忆库；若要先试用，可在每条命令的 `memory-hub` 后加 `--db ./试用.sqlite3`，并在导入和查询时使用同一路径。安装后也可在仓库根目录直接运行 `python scripts/smoke_markdown_note_import.py`，用隔离的临时数据库验证完整流程。
 
 ## 导入浏览器书签
 
