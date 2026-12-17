@@ -246,7 +246,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     backup = commands.add_parser("backup", help="导出、预览或恢复便携备份")
     backup_actions = backup.add_subparsers(dest="backup_action", required=True)
-    backup_export = backup_actions.add_parser("export", help="导出便携备份到 JSONL 文件")
+    backup_export = backup_actions.add_parser("export", help="导出便携备份到 JSON 或 JSONL 文件")
     backup_export.add_argument("--out", type=Path, required=True, help="备份文件保存路径")
     backup_export.add_argument(
         "--format", choices=("jsonl", "json"), default="jsonl",
