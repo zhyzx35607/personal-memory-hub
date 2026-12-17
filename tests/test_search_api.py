@@ -56,6 +56,30 @@ def test_phrase_ranking_date_range_and_linked_filters(tmp_path: Path) -> None:
     assert card["neighbors"][0]["id"] == broad["id"]
 
 
+def test_api_search_keeps_expired_records_and_returns_expiry_date(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path / "expired-search.sqlite3")
+    record = store.add(
+        "The archived migration decision remains searchable.",
+        title="Archived migration",
+        expires_on="2001-02-03",
+    )
+    server = HTTPServer(("127.0.0.1", 0), create_handler(store))
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with urlopen(
+            f"http://127.0.0.1:{server.server_port}/api/search?q=archived+migration"
+        ) as response:
+            results = json.load(response)["results"]
+
+        assert [result["id"] for result in results] == [record["id"]]
+        assert results[0]["expires_on"] == "2001-02-03"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
 def test_browser_api_and_source_record_navigation(tmp_path: Path) -> None:
     store = MemoryStore(tmp_path / "browser.sqlite3")
     record = store.add(
