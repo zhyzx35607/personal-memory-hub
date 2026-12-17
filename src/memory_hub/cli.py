@@ -3100,6 +3100,24 @@ def main(argv: list[str] | None = None) -> int:
 
             query = args.query if args.query is not None else args.query_option or ""
             ids = tuple(memory_id for group in (args.ids or []) for memory_id in group)
+            unique_tags = {tag.strip() for tag in args.tag if tag.strip()}
+            unlimited_markdown_archive = (
+                args.format == "markdown"
+                and args.out is not None
+                and not query.strip()
+                and not ids
+                and len(unique_tags) <= 1
+                and not any(
+                    (
+                        args.person,
+                        args.project,
+                        args.source,
+                        args.folder,
+                        args.after,
+                        args.before,
+                    )
+                )
+            )
             records = export_memories(
                 store,
                 query=query,
@@ -3111,6 +3129,7 @@ def main(argv: list[str] | None = None) -> int:
                 source=args.source,
                 folder=args.folder,
                 ids=ids or None,
+                limit=None if unlimited_markdown_archive else 500,
             )
             if args.format == "json":
                 rendered = render_json(records)

@@ -126,7 +126,7 @@ uv sync --locked --group dev
 uv run memory-hub demo
 ```
 
-示例会使用临时 SQLite 数据库，不会更改个人数据库。也可以直接启动浏览器页面：
+该交互示例依次演示保存、搜索、更正和删除记忆，使用独立的临时 SQLite 数据库，并在结束时自动清理。也可以直接启动浏览器页面：
 
 ```sh
 memory-hub serve
@@ -504,6 +504,8 @@ memory-hub --db ./memory.sqlite3 export-markdown 12 18 --out 河岸步道.md
 命令行可按编号或筛选条件导出 Markdown、JSON 或 CSV。编号可从 `memory-hub search` 的结果中查找；`--out` 指定保存路径，必要的上级目录会自动创建。省略 `--format` 时默认为 Markdown：
 
 ```sh
+memory-hub export --format markdown --out ./backup/全部记忆.md
+memory-hub export --tag 旅行 --format markdown --out ./backup/旅行记忆.md
 memory-hub export --id 12 --out ./backup/记忆-12.md
 memory-hub export --id 12 18 --format markdown --out ./backup/河岸步道.md
 ```
@@ -514,7 +516,7 @@ memory-hub export --id 12 18 --format markdown --out ./backup/河岸步道.md
 memory-hub export "河岸步道" --tag 旅行 --source example.com --after 2026-06-01 --before 2026-06-30 --format markdown --out ./backup/六月旅行记忆.md
 ```
 
-Markdown 会保留记忆正文、记录时间、来源和标签；没有匹配项时，文件会显示“未找到符合条件的记忆”。`--out` 仅将导出内容写入目标文件，不会更改源数据库，也不能覆盖 SQLite 数据库文件。也可以将相同筛选条件导出为 JSON：
+Markdown 会保留记忆正文、记录时间、来源和标签；没有匹配项时，文件会显示“未找到符合条件的记忆”。未指定筛选条件时导出全部记忆，或只指定一个标签时导出该标签下的全部记忆。`--out` 仅将导出内容写入目标文件，不会更改源数据库，也不能覆盖 SQLite 数据库文件。也可以将相同筛选条件导出为 JSON：
 
 ```sh
 memory-hub export "河岸步道" --tag 旅行 --after 2026-06-01 --before 2026-06-30 --format json --out ./backup/六月旅行记忆.json
@@ -522,7 +524,7 @@ memory-hub export "河岸步道" --tag 旅行 --after 2026-06-01 --before 2026-0
 
 运行 `python scripts/smoke_memory_source_time_export.py` 可使用临时 SQLite 数据库，通过真实 CLI 和 HTTP API 验证关键词、来源和日期组合筛选、JSON/CSV 导出、无匹配提示以及原始记忆不变；脚本结束后会清理临时数据库，不会改动你的记忆库。
 
-不按编号导出时最多返回 500 条记忆；若结果达到上限，请缩小筛选范围后分批保存。JSON 文件可用 Python 重新读取、格式化并验证语法：
+指定 `--id` 时会导出所列编号的记忆。未指定筛选条件的 Markdown 导出和只按一个标签筛选的 Markdown 导出不受搜索结果数量上限限制；其他筛选条件下的 Markdown 导出，以及 JSON 和 CSV 导出，最多返回 500 条记忆。若结果达到上限，请缩小筛选范围后分批保存。JSON 文件可用 Python 重新读取、格式化并验证语法：
 
 ```sh
 python -m json.tool ./backup/六月旅行记忆.json > ./backup/六月旅行记忆-格式化.json
@@ -1062,7 +1064,7 @@ uv run python scripts/smoke-contact-context.py
 uv run python scripts/smoke-reading-queue.py
 ```
 
-记忆 Markdown 导出冒烟脚本会在临时 SQLite 数据库中通过真实 CLI 创建记忆、执行关键词/标签/日期筛选查询，再导出并核对 Markdown 的标题、正文、来源、标签和创建时间；同时启动本地 HTTP 服务验证 `/api/export` 的筛选导出、响应类型、结果数量和空结果提示，并确认源数据未变。脚本不会改动默认数据库。
+记忆 Markdown 导出冒烟脚本会在临时 SQLite 数据库中通过真实 CLI 验证全量导出、单标签筛选和空结果文件，核对 Markdown 中的标题、正文、来源、标签和记录时间，并确认导出前后的 SQLite 记录快照完全一致。脚本不会改动默认数据库。
 
 联系人真实应用冒烟脚本使用虚构联系人和原创沟通笔记，并在临时数据库中检查关联、回顾及持久化流程，不会写入默认个人数据库。
 
