@@ -289,6 +289,56 @@ def test_cli_saves_and_reuses_filters_as_read_only_json(tmp_path: Path) -> None:
     assert json.loads(config_path.read_text(encoding="utf-8")) == expected_config
 
 
+def test_cli_previews_and_exports_copyable_markdown_with_source_and_empty_hint(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "markdown-context-pack.sqlite3"
+    store = MemoryStore(database)
+    memory = store.add(
+        "Calibration notes for the river sensor.",
+        title="River sensor notes",
+        source_url="https://source.test/river-sensor",
+    )
+    before = memory_snapshot(database)
+    store.close()
+
+    preview = run_cli(database, "memory", "pack", "--keyword", "river sensor")
+
+    assert preview.returncode == 0, preview.stderr
+    assert f"- **ID：** {memory['id']}" in preview.stdout
+    assert "- **来源（网址）：** https://source\\.test/river\\-sensor" in preview.stdout
+    assert "Calibration notes for the river sensor." in preview.stdout
+
+    output_path = tmp_path / "river-sensor-context.md"
+    exported = run_cli(
+        database,
+        "memory",
+        "pack",
+        "--keyword",
+        "river sensor",
+        "--out",
+        str(output_path),
+    )
+
+    assert exported.returncode == 0, exported.stderr
+    markdown = output_path.read_text(encoding="utf-8")
+    assert f"- **ID：** {memory['id']}" in markdown
+    assert "- **来源（网址）：** https://source\\.test/river\\-sensor" in markdown
+    assert "Calibration notes for the river sensor." in markdown
+    assert memory_snapshot(database) == before
+
+    empty = run_cli(
+        database,
+        "memory",
+        "pack",
+        "--keyword",
+        "missing-river-context",
+    )
+
+    assert empty.returncode == 0, empty.stderr
+    assert "没有找到符合条件的记忆。" in empty.stdout
+
+
 @pytest.mark.parametrize(
     "config_text",
     [

@@ -546,7 +546,10 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("demo", help="在临时数据库中运行交互示例")
 
     def add_memory_pack_arguments(memory_pack: argparse.ArgumentParser) -> None:
-        memory_pack.description = "只读筛选已有记忆，可导出为 Markdown 或 JSON。"
+        memory_pack.description = (
+            "只读搜索已有记忆；默认在终端预览可复制的 Markdown，"
+            "也可用 --out 保存为 Markdown 或 JSON。"
+        )
         memory_pack.add_argument("--keyword", help="按关键词筛选")
         memory_pack.add_argument("--tag", help="按标签筛选")
         memory_pack.add_argument("--source", help="按来源筛选")
