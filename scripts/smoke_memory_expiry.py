@@ -15,7 +15,11 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run_json(database: Path, *arguments: str) -> Any:
+def run_cli(
+    database: Path,
+    *arguments: str,
+    input_text: str | None = None,
+) -> subprocess.CompletedProcess[str]:
     command = [
         sys.executable,
         "-m",
@@ -23,7 +27,6 @@ def run_json(database: Path, *arguments: str) -> Any:
         "--db",
         str(database),
         *arguments,
-        "--json",
     ]
     environment = os.environ.copy()
     environment["PYTHONPATH"] = os.pathsep.join(
@@ -36,8 +39,23 @@ def run_json(database: Path, *arguments: str) -> Any:
         capture_output=True,
         check=False,
         text=True,
+        input=input_text,
         timeout=30,
     )
+    return result
+
+
+def run_json(database: Path, *arguments: str) -> Any:
+    command = [
+        sys.executable,
+        "-m",
+        "memory_hub",
+        "--db",
+        str(database),
+        *arguments,
+        "--json",
+    ]
+    result = run_cli(database, *arguments, "--json")
     if result.returncode != 0:
         raise RuntimeError(
             f"CLI command failed ({result.returncode}): {' '.join(command)}\n"
@@ -87,6 +105,15 @@ def main() -> int:
         assert upcoming["content"] == upcoming_content and upcoming["expires_on"] == tomorrow
         assert expired["content"] == expired_content and expired["expires_on"] == yesterday
 
+        upcoming_display = run_cli(database, "show", str(upcoming_id))
+        assert upcoming_display.returncode == 0, upcoming_display.stderr
+        assert f"到期状态：即将到期（到期日：{tomorrow}）" in upcoming_display.stdout
+
+        expired_search = run_cli(database, "search", "Expired expiry smoke")
+        assert expired_search.returncode == 0, expired_search.stderr
+        assert expired_content in expired_search.stdout
+        assert f"到期状态：已过期（到期日：{yesterday}）" in expired_search.stdout
+
         upcoming_records = run_json(database, "expiry", "list", "--status", "upcoming")
         expired_records = run_json(database, "expiry", "list", "--status", "expired")
         assert _ids(upcoming_records, "upcoming expiry list") == [upcoming_id]
@@ -107,6 +134,10 @@ def main() -> int:
             upcoming_id,
             expired_id,
         }
+        upcoming_cleared = run_json(
+            database, "edit", str(upcoming_id), "--clear-expires-on"
+        )
+        assert upcoming_cleared["expires_on"] is None
 
         still_stored = run_json(database, "show", str(expired_id))
         assert still_stored["id"] == expired_id
@@ -119,6 +150,27 @@ def main() -> int:
         after_clear = run_json(database, "show", str(expired_id))
         assert after_clear["id"] == expired_id and after_clear["content"] == expired_content
         assert after_clear["expires_on"] is None
+
+        # Reapply expiry to exercise the explicit, per-record deletion flow.
+        expired_again = run_json(
+            database, "edit", str(expired_id), "--expires-on", yesterday
+        )
+        assert expired_again["expires_on"] == yesterday
+        reviewed = run_cli(
+            database,
+            "expiry",
+            "review",
+            "--status",
+            "expired",
+            input_text="删除\n",
+        )
+        assert reviewed.returncode == 0, reviewed.stderr
+        assert f"已删除记忆 #{expired_id}" in reviewed.stdout, (
+            f"stdout:\n{reviewed.stdout}\nstderr:\n{reviewed.stderr}"
+        )
+        deleted = run_cli(database, "show", str(expired_id), "--json")
+        assert deleted.returncode == 1
+        assert "not found" in deleted.stderr
 
     print("Memory expiry smoke passed against the CLI and temporary SQLite database.")
     return 0

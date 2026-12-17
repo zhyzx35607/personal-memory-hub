@@ -110,6 +110,7 @@ def test_cli_expiry_list_json_human_and_filters(capsys, tmp_path):
     assert human == 0, error
     assert "#1" in output
     assert "到期日：2001-02-03" in output
+    assert "已过期" in output
     assert "标题：历史事项" in output
     assert old_content in output
 

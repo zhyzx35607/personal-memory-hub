@@ -12,7 +12,7 @@ import sys
 import tempfile
 import textwrap
 from collections.abc import Iterable, Mapping
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import TextIO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -1202,6 +1202,17 @@ def _run_bookmark_apply(file: str, store: MemoryStore, json_output: bool) -> int
     return 0
 
 
+def _expiry_status(expires_on: str) -> str:
+    days_until_expiry = (date.fromisoformat(expires_on) - date.today()).days
+    if days_until_expiry < 0:
+        return "已过期"
+    if days_until_expiry == 0:
+        return "今日到期"
+    if days_until_expiry <= 30:
+        return "即将到期"
+    return "未到期"
+
+
 def _format_note(note: dict[str, object]) -> str:
     tags = note["tags"]
     created = str(note["created_at"])
@@ -1234,6 +1245,11 @@ def _format_note(note: dict[str, object]) -> str:
         lines.append(f"项目：{'、'.join(str(project) for project in projects)}")
     if note.get("source_url"):
         lines.append(f"原始来源：{note['source_url']}")
+    expires_on = note.get("expires_on")
+    if expires_on:
+        lines.append(
+            f"到期状态：{_expiry_status(str(expires_on))}（到期日：{expires_on}）"
+        )
     lines.append("")
     lines.append(str(note["content"]))
     return "\n".join(lines)
@@ -3229,7 +3245,8 @@ def main(argv: list[str] | None = None) -> int:
                 print("暂无符合条件的记忆。")
             else:
                 print("\n\n".join(
-                    f"#{record['id']}  到期日：{record['expires_on']}\n"
+                    f"#{record['id']}  {_expiry_status(record['expires_on'])}  "
+                    f"到期日：{record['expires_on']}\n"
                     f"标题：{record.get('title') or '（无标题）'}\n"
                     f"正文：{record['content']}"
                     for record in records

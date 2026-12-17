@@ -85,6 +85,7 @@ uv run python scripts/smoke_source_context.py
 python scripts/smoke_memory_keyword_search.py
 python scripts/smoke_memory_tagged_organization.py
 python scripts/smoke_markdown_note_import.py
+python scripts/smoke_memory_expiry.py
 ```
 
 `smoke_ci_memory_recovery.py` 会新建临时 SQLite 数据库，通过真实的本机 Web/API 服务写入中文记忆、按关键词搜索并读取完整正文，停止并重新启动服务进程后再次核对正文；成功时仅输出脱敏的通过信息，不打印记忆正文。
@@ -100,6 +101,8 @@ python scripts/smoke_markdown_note_import.py
 `smoke_memory_tagged_organization.py` 使用临时 SQLite 数据验证真实 CLI 和 HTTP API 的标签添加、多个标签同时筛选、匹配记忆及标签展示、无匹配提示和移除标签后的结果；结束时自动停止服务并清理数据。
 
 `smoke_markdown_note_import.py` 通过真实 CLI 验证单文件和递归目录导入、中文一级标题、无一级标题时使用文件名、空目录和无法按 UTF-8 读取的文件；核对预览不写入记忆、部分失败逐文件报告、新增编号及全新查询进程中的持久化正文。只使用临时 SQLite 数据库并自动清理，不接触已有记忆库，也无需模型服务或外部网络。
+
+`smoke_memory_expiry.py` 通过真实 CLI 和隔离的临时 SQLite 数据库验证添加到期日期、普通查询展示到期状态、即将到期与已过期筛选、清除到期日期，以及逐条确认后删除已过期记忆；脚本结束时自动清理数据。
 
 也可以将命令行安装为全局工具：
 
@@ -235,15 +238,19 @@ curl --get 'http://127.0.0.1:8000/api/memory-pack' \
 
 ### 临时记忆到期管理
 
-可以为有时效的记忆设置到期日期，日期格式为 `YYYY-MM-DD`。新增时传入 `--expires-on`，之后可用 `edit` 修改日期，或清除到期日期。下面用不含敏感信息的临时测试事项作示例：
+可以为有时效的记忆设置到期日期，日期格式为 `YYYY-MM-DD`。新增时传入 `--expires-on`，之后可用 `edit` 修改日期，或清除到期日期。以下示例把数据库放在独立临时目录中，退出 shell 时自动清理，不会改动默认个人记忆库：
 
 ```sh
-memory-hub add "临时测试事项：检查会议室投影仪" --expires-on 2027-01-05
-memory-hub edit <记录编号> --expires-on 2027-01-15
-memory-hub edit <记录编号> --clear-expires-on
+expiry_dir="$(mktemp -d)"
+trap 'rm -rf "$expiry_dir"' EXIT
+expiry_db="$expiry_dir/memory.sqlite3"
+record_id="$(memory-hub --db "$expiry_db" add "临时测试事项：检查会议室投影仪" --expires-on 2027-01-05 --json | python -c 'import json, sys; print(json.load(sys.stdin)["id"])')"
+memory-hub --db "$expiry_db" edit "$record_id" --expires-on 2027-01-15
+memory-hub --db "$expiry_db" expiry list --status upcoming --within 30
+memory-hub --db "$expiry_db" edit "$record_id" --clear-expires-on
 ```
 
-用 `expiry list` 查看即将到期或已经过期的记忆；`--within` 指定即将到期的天数，`--from` 和 `--to` 可按到期日期范围筛选。加上 `--json` 可输出 JSON：
+普通 `show` 和 `search` 结果会显示到期状态及日期：已过期、今日到期、即将到期（未来 30 天内）或未到期。用 `expiry list` 查看即将到期或已经过期的记忆；`--within` 指定即将到期的天数，`--from` 和 `--to` 可按到期日期范围筛选。加上 `--json` 可输出 JSON，并保留 `expires_on` 日期字段：
 
 ```sh
 memory-hub expiry list --status upcoming --within 30
@@ -258,7 +265,7 @@ memory-hub expiry review
 memory-hub expiry review --status all --from 2026-12-16 --to 2027-01-15
 ```
 
-选择保留会清除该条记忆的到期日期，但保留其正文及其他信息；也可继续用 `memory-hub edit <记录编号> --clear-expires-on` 手动清除日期。只有确认当前这条记忆不再需要时才选择删除：删除会永久移除该记忆，无法撤销。到期只用于标记和筛选记忆，不会自动删除数据；即使记忆已过期，仍可照常查看和编辑。
+选择保留会清除该条记忆的到期日期，但保留其正文及其他信息；也可继续用 `memory-hub edit <记录编号> --clear-expires-on` 手动清除日期。选择 `d`（删除）或输入“删除”就是对当前这条记忆的明确确认，之后会立即永久删除且无法撤销。到期只用于标记和筛选记忆，不会自动删除数据；即使记忆已过期，仍可照常查询、查看和编辑。
 
 ### 固定、取消固定与查看固定列表
 

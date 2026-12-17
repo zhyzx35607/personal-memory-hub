@@ -75,6 +75,29 @@ def test_cli_add_search_edit_delete_persist_between_processes(tmp_path: Path) ->
     assert json.loads(run_cli(database, "search", "deploy", "--json").stdout) == []
 
 
+def test_cli_search_keeps_expired_records_and_returns_expiry_date(tmp_path: Path) -> None:
+    database = tmp_path / "expired-search.sqlite3"
+    store = MemoryStore(database)
+    record = store.add(
+        "The archived migration decision remains searchable.",
+        title="Archived migration",
+        expires_on="2001-02-03",
+    )
+    store.close()
+
+    searched = run_cli(database, "search", "archived migration", "--json")
+
+    assert searched.returncode == 0, searched.stderr
+    results = json.loads(searched.stdout)
+    assert [result["id"] for result in results] == [record["id"]]
+    assert results[0]["expires_on"] == "2001-02-03"
+
+    displayed = run_cli(database, "search", "archived migration")
+
+    assert displayed.returncode == 0, displayed.stderr
+    assert "到期状态：已过期（到期日：2001-02-03）" in displayed.stdout
+
+
 def test_cli_knowledge_links_report_missing_memories_and_duplicates(tmp_path: Path) -> None:
     database = tmp_path / "knowledge-links.sqlite3"
     store = MemoryStore(database)
