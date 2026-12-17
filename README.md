@@ -84,6 +84,7 @@ uv run python scripts/smoke-memory-export.py
 uv run python scripts/smoke_correct_memory.py
 uv run python scripts/smoke_source_context.py
 python scripts/smoke_memory_keyword_search.py
+python scripts/smoke_memory_filtered_search.py
 python scripts/smoke_memory_tagged_organization.py
 python scripts/smoke_memory_tag_filter.py
 python scripts/smoke_memory_tag_groups.py
@@ -100,6 +101,8 @@ python scripts/smoke_memory_expiry.py
 `smoke_source_context.py` 通过真实 CLI 和本机 HTTP API，在两个独立的临时 SQLite 数据库中写入分散笔记、执行关键词搜索，再按返回编号展开同源记录；它会检查未命中关键词的同源正文、异源与跨库隔离、无来源提示、详情入口，以及展开前后数据库记录不变。脚本结束后会清理临时数据库。
 
 `smoke_memory_keyword_search.py` 使用临时 SQLite 数据验证真实 CLI 与 HTTP API 的关键词检索、标签和日期组合筛选、命中片段及时间标签展示、同源上下文入口和无结果提示；结束时自动停止服务并清理数据。
+
+`smoke_memory_filtered_search.py` 使用临时 SQLite 数据验证真实 CLI 按标签和起止日期组合筛选记忆；脚本结束时自动清理数据。
 
 `smoke_memory_tagged_organization.py` 使用临时 SQLite 数据验证真实 CLI 和 HTTP API 的标签添加、多个标签同时筛选、匹配记忆及标签展示、无匹配提示和移除标签后的结果；结束时自动停止服务并清理数据。
 
@@ -190,12 +193,13 @@ curl -X DELETE 'http://127.0.0.1:8000/api/records/123/tags' \
 
 ### 命令行关键词搜索
 
-搜索词会在记忆标题、正文和标签中查找。结果会显示记录编号、相关标签、命中词和正文或标签命中片段，并附上 `memory-hub show <记录编号>` 查看全文的命令；也可省略关键词，只按标签筛选。关键词可与来源、一个或多个标签及记录日期范围组合筛选；重复传入 `--tag` 时，结果须同时包含所有指定标签。`--after` 与 `--before` 均包含边界日期。无匹配时，未指定标签会提示“没有找到符合当前搜索条件的记忆。”，指定标签时会提示“没有找到符合所选标签及其他搜索条件的记忆。”。运行 `python scripts/smoke_memory_keyword_search.py` 可验证真实 CLI 和 API 的关键词检索、标签与日期筛选、命中片段及无结果提示。例如：
+搜索词会在记忆标题、正文和标签中查找。结果会显示记录编号、相关标签、命中词和正文或标签命中片段，并附上 `memory-hub show <记录编号>` 查看全文的命令；也可省略关键词，只按标签筛选。关键词可与来源、一个或多个标签及记录日期范围组合筛选；重复传入 `--tag` 时，结果须同时包含所有指定标签。`--after` 和 `--before` 分别指定记录日期的起始和结束边界，二者均包含在结果中。无匹配时，未指定标签会提示“没有找到符合当前搜索条件的记忆。”，指定标签时会提示“没有找到符合所选标签及其他搜索条件的记忆。”。运行 `python scripts/smoke_memory_filtered_search.py` 可验证 CLI 的标签与日期组合筛选；`python scripts/smoke_memory_keyword_search.py` 则验证 CLI 和 API 的关键词检索、标签与日期筛选、命中片段及无结果提示。例如：
 
 ```sh
 memory-hub search "发布窗口"
 memory-hub search --tag 工作
 memory-hub search "发布窗口" --tag 工作 --after 2026-06-01 --before 2026-06-30
+memory-hub search "发布窗口" --tag 工作 --tag 发布 --after 2026-06-01 --before 2026-06-30
 memory-hub search "发布窗口" --source example.com --after 2026-06-01 --before 2026-06-30
 memory-hub search "发布窗口" --tag 工作 --tag 发布
 curl --get 'http://127.0.0.1:8000/api/search' \
