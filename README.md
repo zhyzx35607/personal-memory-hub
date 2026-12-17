@@ -187,7 +187,7 @@ API 查询需先运行 `memory-hub serve`；成功时返回包含 `query` 和 `r
 
 ### 按筛选条件生成记忆包
 
-`memory-hub memory pack` 可按关键词、标签、来源、到期日期范围和结果数量筛选已有记忆，默认将 Markdown 输出到终端。下面的命令导出 Markdown 并保存筛选条件，之后可载入同一条件导出 JSON：
+`memory-hub memory pack` 可按关键词、标签、来源、到期日期范围和结果数量筛选已有记忆。默认在终端生成可复制的 Markdown 上下文预览，每条结果保留记忆编号和来源信息；也可将结果保存为 Markdown 或 JSON。下面的命令导出 Markdown 并保存筛选条件，之后可载入同一条件导出 JSON：
 
 ```sh
 memory-hub memory pack --keyword "发布窗口" --tag 工作 --source example.com \
@@ -228,6 +228,8 @@ memory-hub memory pack --keyword "不存在的测试关键词" --format markdown
 curl --get 'http://127.0.0.1:8000/api/memory-pack' \
   --data-urlencode 'keyword=不存在的测试关键词' --data-urlencode 'format=json'
 ```
+
+可以运行 `python scripts/smoke_context_pack.py`，使用临时 SQLite 数据库通过真实 CLI 验证关键词检索、终端预览、Markdown 文件导出及无匹配提示；脚本结束后会自动清理临时数据。
 
 筛选和导出只读取已有记忆，不会新增、编辑或删除记录。筛选文件只保存条件，不是记忆快照；每次载入都会根据当前数据库重新匹配。Markdown 和 JSON 文件仅包含匹配结果，不是完整备份；完整备份请保留 SQLite 数据库或使用便携备份功能。分享导出文件前，请检查其中是否包含不宜公开的内容。
 
