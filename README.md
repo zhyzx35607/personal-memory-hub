@@ -84,6 +84,7 @@ uv run python scripts/smoke_correct_memory.py
 uv run python scripts/smoke_source_context.py
 python scripts/smoke_memory_keyword_search.py
 python scripts/smoke_memory_tagged_organization.py
+python scripts/smoke_memory_tag_filter.py
 python scripts/smoke_markdown_note_import.py
 python scripts/smoke_memory_expiry.py
 ```
@@ -103,6 +104,8 @@ python scripts/smoke_memory_expiry.py
 `smoke_markdown_note_import.py` 通过真实 CLI 验证单文件和递归目录导入、中文一级标题、无一级标题时使用文件名、空目录和无法按 UTF-8 读取的文件；核对预览不写入记忆、部分失败逐文件报告、新增编号及全新查询进程中的持久化正文。只使用临时 SQLite 数据库并自动清理，不接触已有记忆库，也无需模型服务或外部网络。
 
 `smoke_memory_expiry.py` 通过真实 CLI 和隔离的临时 SQLite 数据库验证添加到期日期、普通查询展示到期状态、即将到期与已过期筛选、清除到期日期，以及逐条确认后删除已过期记忆；脚本结束时自动清理数据。
+
+`smoke_memory_tag_filter.py` 通过真实 CLI 和临时 SQLite 数据库验证新建记忆、追加与移除标签、按标签筛选、从查询结果打开完整详情，以及升级前无标签旧记录的读取与补标签；脚本结束时自动清理数据库。
 
 也可以将命令行安装为全局工具：
 
@@ -160,6 +163,8 @@ memory-hub delete <记录编号>
 memory-hub tag add <记录编号> 工作 发布
 memory-hub tag remove <记录编号> 发布
 ```
+
+旧版 SQLite 数据库中的记忆无需预先迁移即可读取，查询结果会显示“标签：无”；之后可直接用 `tag add` 为其补充标签。
 
 也可通过 API 管理标签：`POST /api/records/{id}/tags` 追加，`DELETE /api/records/{id}/tags` 移除，请求 JSON 使用 `tags` 数组，例如：
 
