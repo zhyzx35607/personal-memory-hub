@@ -1011,7 +1011,7 @@ uv run python scripts/smoke-contact-context.py
 uv run python scripts/smoke-reading-queue.py
 ```
 
-记忆 Markdown 导出冒烟脚本会在临时 SQLite 数据库中通过真实 CLI 创建记忆、执行关键词/标签/日期筛选查询，再导出并核对 Markdown 的标题、正文、来源、标签和创建时间，同时验证空结果提示及源数据未变；不会改动默认数据库。
+记忆 Markdown 导出冒烟脚本会在临时 SQLite 数据库中通过真实 CLI 创建记忆、执行关键词/标签/日期筛选查询，再导出并核对 Markdown 的标题、正文、来源、标签和创建时间；同时启动本地 HTTP 服务验证 `/api/export` 的筛选导出、响应类型、结果数量和空结果提示，并确认源数据未变。脚本不会改动默认数据库。
 
 联系人真实应用冒烟脚本使用虚构联系人和原创沟通笔记，并在临时数据库中检查关联、回顾及持久化流程，不会写入默认个人数据库。
 

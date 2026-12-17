@@ -105,3 +105,65 @@ def test_export_api_source_filter_renders_markdown_and_no_match_message(tmp_path
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+def test_export_api_markdown_applies_search_and_metadata_filters_without_ids(tmp_path) -> None:
+    store = MemoryStore(tmp_path / "memory-export-filter-api.sqlite3")
+    matching_fields = {
+        "tags": ["shared"],
+        "people": ["Ada Lovelace"],
+        "project": "Memory Hub",
+        "record_type": "bookmark",
+        "folder_path": "Work/Reading/Archive",
+    }
+    included = store.add(
+        "needle archive item",
+        title="Matching note",
+        created_at="2021-06-01T00:00:00+00:00",
+        **matching_fields,
+    )
+    decoys = [
+        ("Different search text", "unrelated item", "2021-06-01T00:00:00+00:00", {}),
+        ("Different tag", "needle archive item", "2021-06-01T00:00:00+00:00", {"tags": ["other"]}),
+        ("Different person", "needle archive item", "2021-06-01T00:00:00+00:00", {"people": ["Grace Hopper"]}),
+        ("Different project", "needle archive item", "2021-06-01T00:00:00+00:00", {"project": "Other Project"}),
+        ("Different folder", "needle archive item", "2021-06-01T00:00:00+00:00", {"folder_path": "Other/Archive"}),
+        ("Before date range", "needle archive item", "2020-12-31T00:00:00+00:00", {}),
+        ("After date range", "needle archive item", "2022-01-02T00:00:00+00:00", {}),
+    ]
+    for title, content, created_at, field_overrides in decoys:
+        store.add(
+            content,
+            title=title,
+            created_at=created_at,
+            **{**matching_fields, **field_overrides},
+        )
+
+    server = HTTPServer(("127.0.0.1", 0), create_handler(store))
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        parameters = urlencode(
+            {
+                "format": "markdown",
+                "q": "needle archive item",
+                "tag": "shared",
+                "person": "Ada Lovelace",
+                "project": "Memory Hub",
+                "folder": "Work/Reading",
+                "after": "2021-01-01",
+                "before": "2022-01-01",
+            }
+        )
+        with urlopen(f"http://127.0.0.1:{server.server_port}/api/export?{parameters}") as response:
+            assert response.headers.get_content_type() == "text/markdown"
+            assert response.headers["X-Memory-Export-Count"] == "1"
+            markdown = response.read().decode("utf-8")
+
+        assert f"## {included['title']}" in markdown
+        assert included["content"] in markdown
+        assert all(title not in markdown for title, _, _, _ in decoys)
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
