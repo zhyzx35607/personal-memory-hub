@@ -624,6 +624,14 @@ memory-hub links edit <记忆编号> <关联记忆编号> --description "补充�
 memory-hub links remove <记忆编号> <关联记忆编号>
 ```
 
+若要从一条记忆开始，按层级浏览已明确建立的关联，可使用 `browse`。默认最多浏览两层；也可显式指定深度：
+
+```sh
+memory-hub links browse <起点编号> --depth 2
+```
+
+命令行会显示每条可达记忆的编号、标题、所在层级和从起点到该记忆的关联路径。添加 `--json` 可查看结构化结果：每项包含 `id`（记忆编号）、`title`（标题）、`depth`（距起点的层数）和 `path`（从起点到该记忆的编号序列）。遍历按最短路径逐层进行；同一记忆只返回一次。
+
 网页 API 也可创建、从任一端查看并移除关联：
 
 ```sh
@@ -634,6 +642,14 @@ curl http://127.0.0.1:8000/api/records/12/knowledge-links
 curl http://127.0.0.1:8000/api/records/18/knowledge-links
 curl -X DELETE http://127.0.0.1:8000/api/records/12/knowledge-links/18
 ```
+
+也可通过 HTTP API 查询从指定记忆出发的关联路径。`depth` 为可选参数，默认值为 `2`：
+
+```sh
+curl 'http://127.0.0.1:8000/api/records/12/knowledge-graph?depth=2'
+```
+
+响应为 JSON 对象，包含 `start`（起点记忆的 `id` 和 `title`）、`depth`（本次查询的最大层数）和 `memories`（关联记忆数组）。数组中的每项包含 `id`、`title`、`depth` 和 `path`，分别表示关联记忆编号、标题、距起点的层数，以及从起点编号到该记忆编号的最短关联路径；同一记忆只返回一次。深度必须是正整数，`depth=0` 会被拒绝并返回 HTTP 400。
 
 两端查看会显示同一项关联说明；修改或移除时，两个编号可按任一顺序填写。创建关联时，两条记忆都必须存在；重复创建会被拒绝（CLI 报错，API 返回 HTTP 409），可改用 `links edit` 或 API 的 `PATCH` 更新说明。创建时若记忆不存在，CLI 会提示找不到记忆，API 返回 HTTP 404；移除不存在的关联也会报错（API 返回 HTTP 404）。关联只保存记忆之间的关系和简短说明，不会复制或改写记忆正文。
 
