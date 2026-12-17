@@ -16,6 +16,7 @@
 - 打开记忆详情时，根据标题、正文和标签在本地 SQLite 记录中查找相关旧记忆，并可隐藏当前不需要的推荐。
 - 导入浏览器书签 HTML，按标题和文件夹找回收藏网页，添加备注并打开原网址。
 - 预览并导入单个 Markdown 文件或目录中的本地笔记，逐文件报告导入结果；来源文件只记录文件名。
+- 将 `memory-hub export` 生成的 Markdown 记忆归档导入另一 SQLite 数据库，保留原有记忆并显示新增数量。
 - 按周回看新增记忆、常用标签和关联人物，选择条目编写可编辑、可继续查看的周报；每条内容都能跳回原记忆。
 - 按日期范围汇总新收藏的网页和笔记，按类型与标签筛选，并导出保留原始链接的 Markdown 周报。
 - 从搜索结果选择多条记忆，逐条补充个人备注，并下载保留标题、标签和原始链接的 Markdown 知识包。
@@ -500,6 +501,15 @@ memory-hub --db ./memory.sqlite3 export-markdown 12 18 --out 河岸步道.md
 ## 导出与备份
 
 普通导出适合分享或后续处理；可移植备份则包含全部记忆记录，可预览并恢复到另一 SQLite 数据库。普通 Markdown、JSON、CSV 导出只包含选中的记录，不提供还原数据库的功能。
+
+需要迁移设备或恢复 Markdown 归档时，可将导出文件导入目标数据库。导入会为归档中的每条有效记忆新建记录，不覆盖目标库中已有的记忆；重复导入会再次新增这些记录。空归档不会修改数据库，并会提示没有可导入的有效记忆：
+
+```sh
+memory-hub --db ./旧设备.sqlite3 export --format markdown --out ./全部记忆.md
+memory-hub --db ./新设备.sqlite3 import-markdown-archive ./全部记忆.md
+```
+
+命令会显示新增记忆数量和记录编号。归档应使用 `memory-hub export` 生成的 Markdown 格式；完整备份仍建议保留原 SQLite 数据库。
 
 ### 普通导出
 
@@ -1062,6 +1072,7 @@ uv run pytest
 uv run python scripts/smoke-inbox.py
 uv run python scripts/smoke-markdown-bundle.py
 uv run python scripts/smoke_memory_markdown_export.py
+uv run python scripts/smoke_memory_markdown_import.py
 python scripts/smoke_memory_timeline.py
 uv run python scripts/smoke_review_cards.py
 uv run python scripts/smoke-contact-context.py
@@ -1069,6 +1080,8 @@ uv run python scripts/smoke-reading-queue.py
 ```
 
 记忆 Markdown 导出冒烟脚本会在临时 SQLite 数据库中通过真实 CLI 验证全量导出、单标签筛选和空结果文件，核对 Markdown 中的标题、正文、来源、标签和记录时间，并确认导出前后的 SQLite 记录快照完全一致。脚本不会改动默认数据库。
+
+`smoke_memory_markdown_import.py` 通过真实 CLI 导出并导入 Markdown 归档，再从隔离 SQLite 数据库核对导入内容、标签、来源和时间，同时验证已有记录保持不变及空归档提示；脚本会自动清理临时文件。
 
 联系人真实应用冒烟脚本使用虚构联系人和原创沟通笔记，并在临时数据库中检查关联、回顾及持久化流程，不会写入默认个人数据库。
 
