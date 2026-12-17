@@ -575,6 +575,14 @@ memory-hub export --id 12 --out ./backup/记忆-12.md
 memory-hub export --id 12 18 --format markdown --out ./backup/河岸步道.md
 ```
 
+可以重复指定 `--tag`，导出结果必须同时带有全部指定标签（AND 筛选），适合整理多个主题的交集。例如，下面的命令只导出同时标记为“旅行”和“亲子”的记忆：
+
+```sh
+memory-hub export --tag 旅行 --tag 亲子 --format markdown --out ./backup/亲子旅行记忆.md
+```
+
+运行 `python scripts/smoke_memory_tagged_export.py` 可使用隔离的临时 SQLite 数据库，通过真实 CLI 验证多标签 Markdown 导出、无匹配结果提示、导出文件可读取，以及源记忆数据保持不变。
+
 `export` 支持可选的位置关键词或 `--query`（二者只能选一种）、可重复的 `--id ID` 和 `--tag`、`--person`、`--project`、`--source`、`--folder`、`--after`、`--before`、`--format markdown|json|csv` 与 `--out`；指定其他数据库时，可在子命令前加 `--db PATH`。关键词、编号、标签、人物、项目、来源、书签文件夹和日期条件可以组合使用；来源会匹配网址、来源文件名、会话标识或会话分支，日期范围的起止日期均包含在内，并按记忆的记录日期筛选。省略 `--out` 时，内容会输出到终端。下面的例子将筛选结果保存为 Markdown 文件：
 
 ```sh
