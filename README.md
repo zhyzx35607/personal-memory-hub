@@ -789,15 +789,18 @@ memory-hub import-chatgpt examples/conversation_import/conversations.json --appl
 
 先用 `--preview-only` 查看文件名、标题、正文和读取失败项，不写入记忆；省略该选项时，命令会显示预览，输入“是”或 `y` 才确认写入，其他输入取消。也可在核对预览后用 `--yes` 明确确认写入；非交互运行必须使用该选项。结果逐文件列出成功后的记忆编号或失败原因，单个文件失败不阻止其他文件导入，但命令会以退出码 `1` 提示部分失败；空目录只提示没有可导入文件。整个导入和查询过程均在本地完成，无需模型服务或外部网络。
 
+在仓库根目录安装依赖后，可使用新建的临时数据库预览、导入并查询；以下命令不会写入默认个人数据库：
+
 ```sh
-uv run memory-hub import-markdown ./notes/meeting.md --preview-only
-uv run memory-hub import-markdown ./notes/meeting.md --yes
-uv run memory-hub import-markdown ./notes --preview-only
-uv run memory-hub import-markdown ./notes --yes
-uv run memory-hub search "备份计划"
+uv sync --locked --group dev
+markdown_tmp="$(mktemp -d)"
+markdown_db="$markdown_tmp/memory.sqlite3"
+uv run memory-hub --db "$markdown_db" import-markdown ./notes/meeting.md --preview-only
+uv run memory-hub --db "$markdown_db" import-markdown ./notes/meeting.md --yes
+uv run memory-hub --db "$markdown_db" search "备份计划"
 ```
 
-上述命令使用当前记忆库；若要先试用，可在每条命令的 `memory-hub` 后加 `--db ./试用.sqlite3`，并在导入和查询时使用同一路径。安装后也可在仓库根目录直接运行 `python scripts/smoke_markdown_note_import.py`，用隔离的临时数据库验证完整流程。
+要递归导入目录，请在预览和导入命令中都将 `./notes/meeting.md` 替换为 `./notes`；不要先导入文件再导入包含该文件的目录，以免重复导入。预览和导入须使用同一个数据库路径。用完后可删除 `$markdown_tmp` 临时目录。安装依赖后，也可在仓库根目录运行 `python scripts/smoke_markdown_note_import.py`，用自动清理的临时数据库验证完整流程。
 
 ## 导入浏览器书签
 
