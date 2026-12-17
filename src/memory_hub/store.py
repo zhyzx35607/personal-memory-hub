@@ -1012,6 +1012,14 @@ class MemoryStore:
         related_parameters: list[object] = []
         if match:
             like_terms = [f"%{term.casefold()}%" for term in _search_terms(query)]
+            tag_match = " AND ".join(
+                "EXISTS (SELECT 1 FROM note_tags "
+                "JOIN tags ON tags.id = note_tags.tag_id "
+                "WHERE note_tags.note_id = notes.id AND lower(tags.name) LIKE ?)"
+                for _ in like_terms
+            )
+            related_clauses.append(f"({tag_match})")
+            related_parameters.extend(like_terms)
             if any("\u3400" <= character <= "\u9fff" for character in query):
                 note_text_match = " AND ".join(
                     "(lower(coalesce(notes.title, '')) LIKE ? OR lower(notes.content) LIKE ?)"
@@ -1160,6 +1168,7 @@ class MemoryStore:
             "people": ", ".join(str(value) for value in note["people"]),
             "project": str(note["project"] or ""),
             "projects": ", ".join(str(value) for value in note["projects"]),
+            "tags": ", ".join(str(value) for value in note["tags"]),
             "linked_context": "\n".join(str(value) for value in note["linked_context"]),
             "record_type": str(note["record_type"] or ""),
         }
@@ -1196,7 +1205,8 @@ class MemoryStore:
             field = next(
                 (
                     name for name in (
-                        "title", "people", "projects", "project", "folder_path", "record_type",
+                        "title", "tags", "people", "projects", "project", "folder_path",
+                        "record_type",
                     )
                     if name in matched_fields
                 ),
@@ -1206,7 +1216,7 @@ class MemoryStore:
                 snippet = ""
             else:
                 prefix = {
-                    "title": "标题", "people": "人物", "projects": "项目",
+                    "title": "标题", "tags": "标签", "people": "人物", "projects": "项目",
                     "project": "项目", "folder_path": "文件夹", "record_type": "类型",
                 }[field]
                 snippet = f"{prefix}：{fields[field]}"

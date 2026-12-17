@@ -187,10 +187,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     search = commands.add_parser(
         "search",
-        help="搜索记忆并显示命中片段；使用 show ID 查看全文",
-        description="搜索记忆并显示命中片段；使用 show ID 查看全文。",
+        help="搜索标题、正文和标签并显示命中片段；使用 show ID 查看全文",
+        description="在记忆标题、正文和标签中搜索，并显示命中片段；使用 show ID 查看全文。",
     )
-    search.add_argument("query", nargs="?", default="", help="要查找的短语或关键词")
+    search.add_argument(
+        "query", nargs="?", default="", help="要在标题、正文和标签中查找的短语或关键词"
+    )
     search.add_argument("--tag", "-t", action="append", default=[], help="按标签筛选，可重复指定")
     search.add_argument("--person", help="按关联人物筛选")
     search.add_argument("--project", help="按关联项目筛选")

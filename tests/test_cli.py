@@ -196,10 +196,35 @@ def test_cli_search_finds_chinese_substring_in_memory_content(tmp_path: Path) ->
     assert content in shown.stdout
 
 
+def test_cli_search_matches_body_and_tags_and_reports_no_hits(tmp_path: Path) -> None:
+    database = tmp_path / "body-and-tag-search.sqlite3"
+    store = MemoryStore(database)
+    body_match = store.add(
+        "The marigold planting schedule is ready.", tags=["garden-notes"]
+    )
+    tag_match = store.add("Water the south bed before noon.", tags=["marigold"])
+    store.close()
+
+    searched = run_cli(database, "search", "marigold")
+
+    assert searched.returncode == 0, searched.stderr
+    assert f"#{body_match['id']}" in searched.stdout
+    assert f"#{tag_match['id']}" in searched.stdout
+    assert "命中片段：The marigold planting schedule is ready." in searched.stdout
+    assert "标签：garden-notes" in searched.stdout
+    assert "标签：marigold" in searched.stdout
+
+    no_hits = run_cli(database, "search", "absent-keyword")
+
+    assert no_hits.returncode == 0, no_hits.stderr
+    assert "没有找到符合当前搜索条件的记忆。" in no_hits.stdout
+
+
 def test_cli_search_help_explains_snippets_and_full_record_command(tmp_path: Path) -> None:
     help_text = run_cli(tmp_path / "search-help.sqlite3", "search", "--help")
 
     assert help_text.returncode == 0, help_text.stderr
+    assert "标题、正文和标签" in help_text.stdout
     assert "显示命中片段" in help_text.stdout
     assert "使用 show ID 查看全文" in help_text.stdout
 
