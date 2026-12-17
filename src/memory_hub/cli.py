@@ -10,9 +10,11 @@ import os
 import sqlite3
 import sys
 import tempfile
+import textwrap
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import TextIO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from memory_hub.projects.cli import add_project_parser, run_project
@@ -453,9 +455,21 @@ def build_parser() -> argparse.ArgumentParser:
     delete.add_argument("id", help="记忆编号")
     _add_common_options(delete)
 
-    markdown_import = commands.add_parser("import-markdown", aliases=["import"], help="导入 Markdown 文件")
+    markdown_import = commands.add_parser(
+        "import-markdown",
+        aliases=["import"],
+        help="预览并导入 Markdown 文件",
+        description="先预览 Markdown 文件，再确认导入；也可只预览或使用 --yes 明确确认。",
+    )
     markdown_import.add_argument("path", help="Markdown 文件或目录")
     markdown_import.add_argument("--tag", "-t", action="append", default=[], help="为每条导入记忆添加标签")
+    markdown_import_actions = markdown_import.add_mutually_exclusive_group()
+    markdown_import_actions.add_argument(
+        "--preview-only", action="store_true", help="只显示预览，不写入记忆库"
+    )
+    markdown_import_actions.add_argument(
+        "--yes", action="store_true", help="明确确认导入，无需交互确认"
+    )
     _add_common_options(markdown_import)
 
     bookmark_import = commands.add_parser(
@@ -762,6 +776,81 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _print_json(value: object) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2))
+
+
+def _print_markdown_preview(
+    previews: list[dict[str, object]], *, file: TextIO | None = None
+) -> None:
+    if not previews:
+        print("没有可导入 Markdown。", file=file)
+        return
+
+    print(f"导入预览（{len(previews)} 个 Markdown 文件）：", file=file)
+    for preview in previews:
+        print(f"\n文件：{preview['filename']}", file=file)
+        if preview.get("error"):
+            print(f"  预览失败：{preview['error']}", file=file)
+            continue
+        print(f"  标题：{preview.get('title') or '（无标题）'}", file=file)
+        content = str(preview.get("content") or "（空内容）")
+        print("  正文预览：", file=file)
+        print(textwrap.indent(content, "    "), file=file)
+
+
+def _print_markdown_import_results(results: list[dict[str, object]]) -> None:
+    failures = [result for result in results if result.get("error")]
+    successes = [result for result in results if not result.get("error")]
+    print(f"导入结果：成功 {len(successes)} 个，失败 {len(failures)} 个。")
+    for result in results:
+        filename = result.get("filename", "（未知文件）")
+        if result.get("error"):
+            print(f"- {filename}：导入失败：{result['error']}")
+        else:
+            print(f"- {filename}：已导入为记忆 #{result['id']}。")
+
+
+def _run_markdown_import(args: argparse.Namespace, store: MemoryStore) -> int:
+    previews = store.preview_markdown(args.path)
+    preview_failed = any(preview.get("error") for preview in previews)
+    output = sys.stderr if args.json_output else sys.stdout
+
+    if args.preview_only or not previews:
+        if args.json_output:
+            if not previews:
+                print("没有可导入 Markdown。", file=sys.stderr)
+            _print_json(previews)
+        else:
+            _print_markdown_preview(previews)
+        return 1 if preview_failed else 0
+
+    _print_markdown_preview(previews, file=output)
+
+    if not args.yes:
+        if sys.stdin.isatty():
+            print(
+                "确认导入以上 Markdown？请输入“是”确认；其他输入取消：[y/N] ",
+                end="", file=output, flush=True,
+            )
+            try:
+                answer = input().strip()
+            except (EOFError, KeyboardInterrupt):
+                answer = ""
+            message = "已取消导入。"
+        else:
+            answer = ""
+            message = "非交互模式未确认导入，已取消；如需写入请使用 --yes。"
+        if answer.casefold() not in {"y", "yes", "是"}:
+            print(message, file=output)
+            if args.json_output:
+                _print_json({"cancelled": True, "preview": previews})
+            return 1 if preview_failed else 0
+
+    results = store.import_markdown(args.path, tags=args.tag)
+    if args.json_output:
+        _print_json(results)
+    else:
+        _print_markdown_import_results(results)
+    return 1 if preview_failed or any(result.get("error") for result in results) else 0
 
 
 def _print_backup_preview(preview: object) -> None:
@@ -3193,8 +3282,7 @@ def main(argv: list[str] | None = None) -> int:
             if not args.json_output:
                 print(f"Deleted note #{args.id}.")
         elif args.command in ("import-markdown", "import"):
-            result = store.import_markdown(args.path, tags=args.tag)
-            _print_result(result, args.json_output)
+            return _run_markdown_import(args, store)
         elif args.command == "import-chat":
             return _run_chat_apply(args, store, args.json_output)
         elif args.command == "import-chatgpt":
@@ -3203,10 +3291,13 @@ def main(argv: list[str] | None = None) -> int:
             return _run_bookmark_apply(args.file, store, args.json_output)
         return 0
     except (OSError, sqlite3.Error, ValueError) as error:
-        prefix = "错误：" if args.command in {
-            "export", "export-markdown", "import-bookmarks", "weekly-digest"
-        } else "error: "
-        print(f"{prefix}{error}", file=sys.stderr)
+        if args.command in {"import-markdown", "import"}:
+            print(f"错误：{error}", file=sys.stderr)
+        else:
+            prefix = "错误：" if args.command in {
+                "export", "export-markdown", "import-bookmarks", "weekly-digest"
+            } else "error: "
+            print(f"{prefix}{error}", file=sys.stderr)
         return 2
 
 

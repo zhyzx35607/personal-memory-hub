@@ -21,3 +21,4 @@ jobs:
       - run: uv sync --locked --group dev
       - run: uv run ruff check .
       - run: uv run pytest
+      - run: uv run python scripts/smoke_markdown_note_import.py

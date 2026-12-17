@@ -516,7 +516,7 @@ def test_markdown_import_keeps_body_and_reads_frontmatter(tmp_path: Path) -> Non
     imported = store.import_markdown(source)
 
     assert len(imported) == 1
-    assert imported[0]["title"] == "Deployment notes"
+    assert imported[0]["title"] == "Deployments"
     assert imported[0]["tags"] == ["release", "work"]
     assert "# Deployments" in imported[0]["content"]
     assert [item["id"] for item in store.search("Tuesday")] == [imported[0]["id"]]

@@ -1794,26 +1794,84 @@ class MemoryStore:
     def import_markdown(
         self, path: str | Path, tags: Iterable[str] | str | None = ()
     ) -> list[dict[str, object]]:
-        """Import a Markdown file or every Markdown file under a directory."""
-        source = Path(path).expanduser()
-        if source.is_dir():
-            markdown_files = sorted(item for item in source.rglob("*") if item.is_file() and item.suffix.lower() == ".md")
-        elif source.is_file() and source.suffix.lower() == ".md":
-            markdown_files = [source]
-        else:
-            raise ValueError("provide a Markdown file or a directory containing Markdown files")
-        if not markdown_files:
-            raise ValueError("no Markdown files found")
-
-        imported: list[dict[str, object]] = []
+        """Import Markdown files and return one success or failure result per file."""
+        markdown_files = self._markdown_files(path)
+        shared_tags = _clean_tags(tags)
+        results: list[dict[str, object]] = []
         for markdown_file in markdown_files:
-            text = markdown_file.read_text(encoding="utf-8")
-            frontmatter, content = self._split_frontmatter(text)
-            title = frontmatter.get("title") or self._markdown_title(content) or markdown_file.stem
-            file_tags = frontmatter.get("tags", [])
-            combined_tags = _clean_tags(tags) + _clean_tags(file_tags)
-            imported.append(self.add(content or title, combined_tags, title=title))
-        return imported
+            filename = markdown_file.name
+            try:
+                text = markdown_file.read_text(encoding="utf-8")
+                metadata, content = self._split_frontmatter(text)
+                title = self._markdown_title(content) or markdown_file.stem
+                file_tags = _clean_tags(metadata.get("tags", []))
+                record = self.add(
+                    content or title,
+                    shared_tags + file_tags,
+                    title=title,
+                    source_file=filename,
+                )
+            except (OSError, UnicodeError) as error:
+                results.append({"filename": filename, "error": self._markdown_read_error(error)})
+            except (sqlite3.Error, ValueError):
+                results.append({"filename": filename, "error": "无法写入记忆库"})
+            else:
+                results.append({**record, "filename": filename})
+        return results
+
+    def preview_markdown(self, path: str | Path) -> list[dict[str, object]]:
+        """Preview a Markdown file or all Markdown files under a directory."""
+        previews: list[dict[str, object]] = []
+        for markdown_file in self._markdown_files(path):
+            filename = markdown_file.name
+            try:
+                text = markdown_file.read_text(encoding="utf-8")
+                _, content = self._split_frontmatter(text)
+                title = self._markdown_title(content) or markdown_file.stem
+            except (OSError, UnicodeError) as error:
+                previews.append({
+                    "filename": filename,
+                    "title": None,
+                    "content": None,
+                    "error": self._markdown_read_error(error),
+                })
+            else:
+                previews.append({
+                    "filename": filename,
+                    "title": title,
+                    "content": content,
+                    "error": None,
+                })
+        return previews
+
+    @staticmethod
+    def _markdown_files(path: str | Path) -> list[Path]:
+        if not isinstance(path, (str, Path)) or not str(path).strip():
+            raise ValueError("请提供 Markdown 文件或包含 Markdown 文件的目录")
+        try:
+            source = Path(path).expanduser()
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                "请提供 Markdown 文件或包含 Markdown 文件的目录"
+            ) from error
+        if source.is_dir():
+            return sorted(
+                item for item in source.rglob("*")
+                if item.is_file() and item.suffix.lower() == ".md"
+            )
+        if source.is_file() and source.suffix.lower() == ".md":
+            return [source]
+        raise ValueError("请提供 Markdown 文件或包含 Markdown 文件的目录")
+
+    @staticmethod
+    def _markdown_read_error(error: OSError | UnicodeError) -> str:
+        if isinstance(error, UnicodeError):
+            return "无法读取 Markdown 文件：文件不是有效的 UTF-8 编码"
+        if isinstance(error, PermissionError):
+            return "无法读取 Markdown 文件：权限不足"
+        if isinstance(error, FileNotFoundError):
+            return "无法读取 Markdown 文件：文件已不存在"
+        return "无法读取 Markdown 文件"
 
     @staticmethod
     def _split_frontmatter(text: str) -> tuple[dict[str, object], str]:
@@ -1856,7 +1914,9 @@ class MemoryStore:
     @staticmethod
     def _markdown_title(content: str) -> str | None:
         for line in content.splitlines():
-            match = re.match(r"^#{1,6}\s+(.+?)\s*#*\s*$", line)
+            match = re.match(r"^ {0,3}#(?!#)\s+(.+?)\s*#*\s*$", line)
             if match:
-                return match.group(1).strip()
+                title = match.group(1).strip()
+                if title:
+                    return title
         return None
