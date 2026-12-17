@@ -4,7 +4,7 @@
 
 ## 功能亮点
 
-- 搜索笔记、收件箱和导入的对话，可按来源、标签、人物、项目和日期筛选；结果会显示关联人物，可直接打开人物页。
+- 搜索笔记、收件箱和导入的对话，可按来源、标签、人物、项目和日期筛选；结果会显示关联人物，可直接打开人物页。可集中列出当前使用的标签，按项目或主题浏览相关记忆。
 - 从带来源信息的搜索命中查看同一来源的其他记忆，找回未命中关键词的上下文；无来源记录不会被合并到一起。
 - 在首页快速保存一句话或网页链接，稍后在收集箱补标签、编辑内容并转为正式记忆。
 - 上传语音备忘，在网页中校对转写稿后保存为记忆；详情页保留原音频回放，转写稿可搜索和按标签筛选。
@@ -85,6 +85,7 @@ uv run python scripts/smoke_source_context.py
 python scripts/smoke_memory_keyword_search.py
 python scripts/smoke_memory_tagged_organization.py
 python scripts/smoke_memory_tag_filter.py
+python scripts/smoke_memory_tag_groups.py
 python scripts/smoke_markdown_note_import.py
 python scripts/smoke_memory_expiry.py
 ```
@@ -106,6 +107,8 @@ python scripts/smoke_memory_expiry.py
 `smoke_memory_expiry.py` 通过真实 CLI 和隔离的临时 SQLite 数据库验证添加到期日期、普通查询展示到期状态、即将到期与已过期筛选、清除到期日期，以及逐条确认后删除已过期记忆；脚本结束时自动清理数据。
 
 `smoke_memory_tag_filter.py` 通过真实 CLI 和临时 SQLite 数据库验证新建记忆、追加与移除标签、按标签筛选、从查询结果打开完整详情，以及升级前无标签旧记录的读取与补标签；脚本结束时自动清理数据库。
+
+`smoke_memory_tag_groups.py` 通过真实 CLI 和临时 SQLite 数据库验证标签增删、按标签查看记忆正文与标签、列出当前使用的标签，以及跨进程持久化；脚本结束时自动清理数据库。
 
 也可以将命令行安装为全局工具：
 
@@ -150,6 +153,7 @@ memory-hub serve
 ```sh
 memory-hub add "暂存环境发布窗口是周二 10 点" --tag 工作
 memory-hub search "发布窗口"
+memory-hub search --tag 工作
 memory-hub show <记录编号>
 memory-hub edit <记录编号> "暂存环境发布窗口改为周二 11 点"
 memory-hub delete <记录编号>
@@ -162,6 +166,14 @@ memory-hub delete <记录编号>
 ```sh
 memory-hub tag add <记录编号> 工作 发布
 memory-hub tag remove <记录编号> 发布
+memory-hub tag list
+```
+
+`tag list` 只列出仍关联至少一条记忆的标签。按标签查看记忆时，搜索结果会显示正文片段和标签；加上 `--json` 可取得包含完整正文和标签的记录结果。搜索默认最多返回 20 条，可用 `--limit` 调整：
+
+```sh
+memory-hub search --tag 工作
+memory-hub search --tag 工作 --json
 ```
 
 旧版 SQLite 数据库中的记忆无需预先迁移即可读取，查询结果会显示“标签：无”；之后可直接用 `tag add` 为其补充标签。
