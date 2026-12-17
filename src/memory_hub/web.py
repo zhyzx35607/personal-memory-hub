@@ -6450,6 +6450,49 @@ def create_handler(
                 else:
                     self._json(200, context)
                 return
+            if len(parts) == 4 and parts[:2] == ["api", "records"] and parts[3] == "knowledge-graph":
+                memory_id = unquote(parts[2])
+                record = store.get(memory_id)
+                if record is None:
+                    self._json(404, {"error": "找不到记忆"})
+                    return
+                try:
+                    if len(parsed.query) > 32_768 or re.search(
+                        r"%(?![0-9A-Fa-f]{2})", parsed.query
+                    ):
+                        raise ValueError("图浏览参数格式无效")
+                    values = parse_qs(
+                        parsed.query,
+                        keep_blank_values=True,
+                        strict_parsing=True,
+                        max_num_fields=1,
+                    )
+                    if set(values) - {"depth"}:
+                        raise ValueError("包含不支持的图浏览参数")
+                    depth_values = values.get("depth")
+                    if depth_values is None:
+                        depth = 2
+                    elif len(depth_values) != 1 or not depth_values[0]:
+                        raise ValueError("depth 参数只能指定一次且不能为空")
+                    elif re.fullmatch(r"[0-9]+", depth_values[0]) is None:
+                        raise ValueError("depth 必须是正整数")
+                    else:
+                        depth = int(depth_values[0])
+                    memories = store.browse_knowledge_links(memory_id, depth=depth)
+                    self._json(
+                        200,
+                        {
+                            "start": {
+                                "id": record["id"],
+                                "title": record.get("title"),
+                            },
+                            "depth": depth,
+                            "memories": memories,
+                        },
+                    )
+                except (ValueError, TypeError, sqlite3.Error) as error:
+                    self._json(400, {"error": str(error)})
+                return
             if len(parts) == 4 and parts[:2] == ["api", "records"] and parts[3] == "knowledge-links":
                 memory_id = unquote(parts[2])
                 record = store.get(memory_id)

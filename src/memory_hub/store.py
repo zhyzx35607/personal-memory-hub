@@ -1597,6 +1597,63 @@ class MemoryStore:
             ).fetchall()
             return [self._knowledge_link_row(row, identifier) for row in rows]
 
+    def browse_knowledge_links(
+        self, memory_id: int | str, depth: int = 2
+    ) -> list[dict[str, object]]:
+        """Browse linked memories breadth-first, returning each shortest path once."""
+        if isinstance(depth, bool) or not isinstance(depth, int) or depth < 1:
+            raise ValueError("遍历深度必须是正整数")
+        try:
+            identifier = int(memory_id)
+        except (TypeError, ValueError):
+            return []
+        if identifier < 1:
+            return []
+
+        paths = {identifier: [identifier]}
+        queue = [identifier]
+        results: list[dict[str, object]] = []
+        with self._connection() as connection:
+            if connection.execute(
+                "SELECT 1 FROM notes WHERE id = ?", (identifier,)
+            ).fetchone() is None:
+                return []
+            position = 0
+            while position < len(queue):
+                current_id = queue[position]
+                position += 1
+                current_path = paths[current_id]
+                current_depth = len(current_path) - 1
+                if current_depth >= depth:
+                    continue
+                rows = connection.execute(
+                    """SELECT related.id, related.title
+                       FROM knowledge_links AS links
+                       JOIN notes AS related ON related.id = CASE
+                           WHEN links.first_note_id = ? THEN links.second_note_id
+                           ELSE links.first_note_id END
+                       WHERE links.first_note_id = ? OR links.second_note_id = ?
+                       ORDER BY related.id""",
+                    (current_id, current_id, current_id),
+                ).fetchall()
+                for row in rows:
+                    related_id = int(row["id"])
+                    if related_id in paths:
+                        continue
+                    path = [*current_path, related_id]
+                    paths[related_id] = path
+                    queue.append(related_id)
+                    results.append(
+                        {
+                            "id": related_id,
+                            "title": row["title"],
+                            "depth": current_depth + 1,
+                            "path": path,
+                        }
+                    )
+        results.sort(key=lambda item: (item["depth"], item["id"]))
+        return results
+
     def add_knowledge_link(
         self, memory_id: int | str, related_id: int | str, description: str = ""
     ) -> dict[str, object] | None:

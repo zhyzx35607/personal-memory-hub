@@ -735,6 +735,11 @@ def build_parser() -> argparse.ArgumentParser:
     link_list = link_commands.add_parser("list", help="查看一条记忆的所有双向关联")
     link_list.add_argument("memory_id", type=int, help="记忆编号")
     _add_common_options(link_list)
+    link_browse = link_commands.add_parser("browse", help="按层级浏览关联记忆图")
+    link_browse.add_argument("memory_id", type=_parse_positive_id, metavar="起点编号",
+                             help="图遍历起点记忆编号")
+    link_browse.add_argument("--depth", type=int, default=2, help="最大浏览层级（默认：2）")
+    _add_common_options(link_browse)
     link_edit = link_commands.add_parser("edit", help="修改两条记忆之间的关联说明")
     link_edit.add_argument("memory_id", type=int, help="第一条记忆编号")
     link_edit.add_argument("related_id", type=int, help="已关联的记忆编号")
@@ -973,6 +978,14 @@ def _format_knowledge_link(item: dict[str, object]) -> str:
     return "\n".join(lines)
 
 
+def _format_knowledge_graph_item(item: dict[str, object]) -> str:
+    depth = int(item["depth"])
+    title = str(item.get("title") or "（无标题）")
+    path = " → ".join(f"#{memory_id}" for memory_id in item["path"])
+    indent = "  " * (depth - 1)
+    return f"{indent}#{item['id']}  {title}（第 {depth} 层；路径：{path}）"
+
+
 def _run_links_command(args: argparse.Namespace, db_path: str | Path) -> int:
     store = MemoryStore(db_path)
     try:
@@ -1001,6 +1014,11 @@ def _run_links_command(args: argparse.Namespace, db_path: str | Path) -> int:
                 print("错误：没有找到这两条记忆之间的关联。", file=sys.stderr)
                 return 1
             result = {"memory_id": args.memory_id, "related_id": args.related_id, "removed": True}
+        elif action == "browse":
+            if store.get(args.memory_id) is None:
+                print(f"错误：没有找到记忆 #{args.memory_id}。", file=sys.stderr)
+                return 1
+            result = store.browse_knowledge_links(args.memory_id, depth=args.depth)
         else:
             if store.get(args.memory_id) is None:
                 print(f"错误：没有找到记忆 #{args.memory_id}。", file=sys.stderr)
@@ -1011,7 +1029,12 @@ def _run_links_command(args: argparse.Namespace, db_path: str | Path) -> int:
             _print_json(result)
         elif isinstance(result, list):
             if not result:
-                print("尚无关联记忆。")
+                if action == "browse":
+                    print(f"记忆 #{args.memory_id} 在 {args.depth} 层内没有关联记忆。")
+                else:
+                    print("尚无关联记忆。")
+            elif action == "browse":
+                print("\n".join(_format_knowledge_graph_item(item) for item in result))
             else:
                 print("\n\n".join(_format_knowledge_link(item) for item in result))
         elif action == "remove":
