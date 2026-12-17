@@ -530,13 +530,15 @@ memory-hub export --id 12 18 --format markdown --out ./backup/河岸步道.md
 memory-hub export "河岸步道" --tag 旅行 --source example.com --after 2026-06-01 --before 2026-06-30 --format markdown --out ./backup/六月旅行记忆.md
 ```
 
-Markdown 会保留记忆正文、记录时间、来源和标签；没有匹配项时，文件会显示“未找到符合条件的记忆”。未指定筛选条件时导出全部记忆，或只指定一个标签时导出该标签下的全部记忆。`--out` 仅将导出内容写入目标文件，不会更改源数据库，也不能覆盖 SQLite 数据库文件。也可以将相同筛选条件导出为 JSON：
+Markdown 会保留记忆正文、记录时间、来源和标签；没有匹配项时，文件会显示“未找到符合条件的记忆”。JSON 会保留记录编号、标题、正文、标签及可用的来源和记录时间等元数据。未指定筛选条件时导出全部记忆，或只指定一个标签时导出该标签下的全部记忆。`--out` 仅将导出内容写入目标文件，不会更改源数据库，也不能覆盖 SQLite 数据库文件。也可以将相同筛选条件导出为 JSON：
 
 ```sh
 memory-hub export "河岸步道" --tag 旅行 --after 2026-06-01 --before 2026-06-30 --format json --out ./backup/六月旅行记忆.json
 ```
 
-运行 `python scripts/smoke_memory_source_time_export.py` 可使用临时 SQLite 数据库，通过真实 CLI 和 HTTP API 验证关键词、来源和日期组合筛选、JSON/CSV 导出、无匹配提示以及原始记忆不变；脚本结束后会清理临时数据库，不会改动你的记忆库。
+JSON 导出没有匹配项时，CLI 会提示“没有找到符合条件的记忆”，且不会创建或覆盖 `--out` 指定的文件，避免生成看似完整的空档案。省略 `--out` 时，JSON 结果会输出到终端；源 SQLite 数据库始终保持不变。
+
+运行 `python scripts/smoke_memory_json_export.py` 可使用临时 SQLite 数据库，通过真实 CLI 验证关键词和标签筛选、JSON 内容、无匹配提示、空档案不生成以及原始记忆不变；脚本结束后会清理临时数据库，不会改动你的记忆库。`python scripts/smoke_memory_source_time_export.py` 另可验证来源和日期组合筛选、JSON/CSV 导出及 HTTP API。
 
 指定 `--id` 时会导出所列编号的记忆。未指定筛选条件的 Markdown 导出和只按一个标签筛选的 Markdown 导出不受搜索结果数量上限限制；其他筛选条件下的 Markdown 导出，以及 JSON 和 CSV 导出，最多返回 500 条记忆。若结果达到上限，请缩小筛选范围后分批保存。JSON 文件可用 Python 重新读取、格式化并验证语法：
 
