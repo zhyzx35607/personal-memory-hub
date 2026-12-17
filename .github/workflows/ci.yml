@@ -9,7 +9,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -26,3 +26,4 @@ jobs:
       - run: uv run python scripts/smoke_memory_tag_groups.py
       - run: uv run python scripts/smoke_memory_search.py
       - run: uv run python scripts/smoke_memory_markdown_import.py
+      - run: uv run python scripts/smoke_memory_archive.py
