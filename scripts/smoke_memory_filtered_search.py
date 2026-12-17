@@ -132,7 +132,7 @@ def run_smoke() -> None:
             BEFORE,
         )
         assert "标题：组合筛选命中" in output and QUERY in output, output
-        assert "命中片段：" in output, output
+        assert f"正文包含 {QUERY}。" in output, output
 
         no_match = run_cli(database, "search", "无匹配词", *filters)
         assert "没有找到符合所选标签及其他搜索条件的记忆。" in no_match, no_match

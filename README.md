@@ -98,7 +98,7 @@ uv run python scripts/smoke_memory_recovery.py
 uv run python scripts/smoke-memory-export.py
 uv run python scripts/smoke_correct_memory.py
 uv run python scripts/smoke_source_context.py
-python scripts/smoke_memory_keyword_search.py
+python scripts/smoke_memory_search.py
 python scripts/smoke_memory_filtered_search.py
 python scripts/smoke_memory_tagged_organization.py
 python scripts/smoke_memory_tag_filter.py
@@ -115,7 +115,7 @@ python scripts/smoke_memory_expiry.py
 
 `smoke_source_context.py` 通过真实 CLI 和本机 HTTP API，在两个独立的临时 SQLite 数据库中写入分散笔记、执行关键词搜索，再按返回编号展开同源记录；它会检查未命中关键词的同源正文、异源与跨库隔离、无来源提示、详情入口，以及展开前后数据库记录不变。脚本结束后会清理临时数据库。
 
-`smoke_memory_keyword_search.py` 使用临时 SQLite 数据验证真实 CLI 与 HTTP API 的关键词检索、标签和日期组合筛选、命中片段及时间标签展示、同源上下文入口和无结果提示；结束时自动停止服务并清理数据。
+`smoke_memory_search.py` 使用隔离的临时 SQLite 数据库，通过真实 CLI 验证关键词与多个标签组合筛选、正文/标签/时间展示、无结果提示，以及检索前后记忆记录不变；脚本结束时自动清理临时数据。
 
 `smoke_memory_filtered_search.py` 使用临时 SQLite 数据验证真实 CLI 按标签和起止日期组合筛选记忆；脚本结束时自动清理数据。
 
@@ -188,7 +188,7 @@ memory-hub tag remove <记录编号> 发布
 memory-hub tag list
 ```
 
-`tag list` 只列出仍关联至少一条记忆的标签。按标签查看记忆时，搜索结果会显示正文片段和标签；加上 `--json` 可取得包含完整正文和标签的记录结果。搜索默认最多返回 20 条，可用 `--limit` 调整：
+`tag list` 只列出仍关联至少一条记忆的标签。按标签查看记忆时，命令行搜索结果会显示完整正文、记录时间和标签；加上 `--json` 可取得结构化记录结果。搜索默认最多返回 20 条，可用 `--limit` 调整：
 
 ```sh
 memory-hub search --tag 工作
@@ -208,7 +208,7 @@ curl -X DELETE 'http://127.0.0.1:8000/api/records/123/tags' \
 
 ### 命令行关键词搜索
 
-搜索词会在记忆标题、正文和标签中查找。结果会显示记录编号、相关标签、命中词和正文或标签命中片段，并附上 `memory-hub show <记录编号>` 查看全文的命令；也可省略关键词，只按标签筛选。关键词可与来源、一个或多个标签及记录日期范围组合筛选；重复传入 `--tag` 时，结果须同时包含所有指定标签。`--after` 和 `--before` 分别指定记录日期的起始和结束边界，二者均包含在结果中。无匹配时，未指定标签会提示“没有找到符合当前搜索条件的记忆。”，指定标签时会提示“没有找到符合所选标签及其他搜索条件的记忆。”。运行 `python scripts/smoke_memory_filtered_search.py` 可验证 CLI 的标签与日期组合筛选；`python scripts/smoke_memory_keyword_search.py` 则验证 CLI 和 API 的关键词检索、标签与日期筛选、命中片段及无结果提示。例如：
+搜索词会在记忆标题、正文和标签中查找。每条命令行结果会直接显示记录编号、记录时间、标签和完整正文，并列出命中词；也可用 `memory-hub show <记录编号>` 查看该记录详情。省略关键词时，也可只按标签筛选。关键词可与来源、一个或多个标签及记录日期范围组合筛选；重复传入 `--tag` 时，结果须同时包含所有指定标签。`--after` 和 `--before` 分别指定记录日期的起始和结束边界，二者均包含在结果中。无匹配时，未指定标签会提示“没有找到符合当前搜索条件的记忆。”，指定标签时会提示“没有找到符合所选标签及其他搜索条件的记忆。”。检索本身不会新增、修改或删除记忆记录；首次打开需要迁移的旧数据库时，CLI 初始化仍可能更新数据库结构或迁移旧字段。运行 `python scripts/smoke_memory_filtered_search.py` 可验证 CLI 的标签与日期组合筛选；运行 `python scripts/smoke_memory_search.py` 可验证真实 CLI 的关键词与多个标签组合搜索、正文/标签/时间展示、无匹配提示及检索前后记录不变。例如：
 
 ```sh
 memory-hub search "发布窗口"
@@ -325,9 +325,9 @@ memory-hub pinned
 
 例如，若搜索结果中的编号为 `12`，可运行 `memory-hub pin 12` 固定，再用 `memory-hub pinned` 查看；之后运行 `memory-hub unpin 12` 取消固定。固定状态属于当前数据库，所有命令都应使用相同的默认数据库，或传入相同的 `--db PATH` / 设置 `MEMORY_HUB_DB`。此处的全局固定列表独立于人物或项目档案；`profile --pin` 用于固定某个档案下的关联记忆，不会将记忆加入全局固定列表。
 
-### 阅读长记忆的搜索命中片段
+### 在搜索结果中查看长记忆正文
 
-长正文的搜索结果会显示与关键词相关的命中片段；需要阅读全文时，把结果中的记忆编号传给 `show`。下面使用临时数据库保存并检索一条虚构的设备维护记录，不会改动个人数据库：
+长正文的命令行搜索结果会直接显示完整正文，方便阅读和复制；也可以把结果中的记忆编号传给 `show` 单独查看记录详情。下面使用临时数据库保存并检索一条虚构的设备维护记录，不会改动个人数据库：
 
 ```sh
 search_dir="$(mktemp -d)"
@@ -349,7 +349,7 @@ memory-hub --db "$search_db" search "离线校验"
 memory-hub --db "$search_db" show 1
 ```
 
-临时库中新建的记忆编号为 `1`：搜索结果先显示包含“离线校验”的命中片段，最后一条命令再按同一编号查看完整正文。换用已有数据库时，请将 `show 1` 中的编号替换为搜索结果实际显示的编号，并保证搜索与查看使用同一个数据库。
+临时库中新建的记忆编号为 `1`：搜索结果会显示包含“离线校验”的完整正文，最后一条命令则按同一编号单独查看记录详情。换用已有数据库时，请将 `show 1` 中的编号替换为搜索结果实际显示的编号，并保证搜索与查看使用同一个数据库。
 
 ### 按编号查看同源上下文
 
