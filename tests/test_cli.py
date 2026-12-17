@@ -220,6 +220,64 @@ def test_cli_search_matches_body_and_tags_and_reports_no_hits(tmp_path: Path) ->
     assert "没有找到符合当前搜索条件的记忆。" in no_hits.stdout
 
 
+def test_cli_search_combines_repeated_tags_and_inclusive_date_filters(tmp_path: Path) -> None:
+    database = tmp_path / "combined-search-filters.sqlite3"
+    store = MemoryStore(database)
+    target = store.add(
+        "周五对象存储迁移方案已由李明确认。",
+        tags=["项目", "复核"],
+        created_at="2024-03-15T09:30:00+00:00",
+    )
+    missing_tag = store.add(
+        "对象存储草案等待补充复核标签。",
+        tags=["项目"],
+        created_at="2024-03-15T10:30:00+00:00",
+    )
+    outside_date = store.add(
+        "对象存储迁移方案记录在日期范围外。",
+        tags=["项目", "复核"],
+        created_at="2024-03-14T09:30:00+00:00",
+    )
+    store.close()
+
+    searched = run_cli(
+        database,
+        "search",
+        "对象存储",
+        "--tag",
+        "项目",
+        "--tag",
+        "复核",
+        "--after",
+        "2024-03-15",
+        "--before",
+        "2024-03-15",
+    )
+
+    assert searched.returncode == 0, searched.stderr
+    assert f"#{target['id']}" in searched.stdout
+    assert f"#{missing_tag['id']}" not in searched.stdout
+    assert f"#{outside_date['id']}" not in searched.stdout
+    assert "命中片段：周五对象存储迁移方案已由李明确认。" in searched.stdout
+
+    no_hits = run_cli(
+        database,
+        "search",
+        "对象存储",
+        "--tag",
+        "项目",
+        "--tag",
+        "复核",
+        "--after",
+        "2024-03-16",
+        "--before",
+        "2024-03-16",
+    )
+
+    assert no_hits.returncode == 0, no_hits.stderr
+    assert "没有找到符合所选标签及其他搜索条件的记忆。" in no_hits.stdout
+
+
 def test_cli_search_help_explains_snippets_and_full_record_command(tmp_path: Path) -> None:
     help_text = run_cli(tmp_path / "search-help.sqlite3", "search", "--help")
 
