@@ -133,6 +133,69 @@ def test_markdown_file_export_without_filters_or_with_one_tag_exceeds_search_lim
         assert "## Archive memory 500" in markdown
 
 
+def test_export_markdown_by_multiple_tags_reports_conditions_and_matches_all(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "multiple-tag-export.sqlite3"
+    destination = tmp_path / "travel-reading.md"
+    store = MemoryStore(database)
+    included = store.add(
+        "A walking route worth reading again.",
+        title="River walk",
+        tags=["旅行", "阅读"],
+    )
+    store.add("A trip note without the reading tag.", title="Trip only", tags=["旅行"])
+    store.add("A reading note without the travel tag.", title="Reading only", tags=["阅读"])
+    before_export = memory_snapshot(database)
+    store.close()
+
+    exported = run_cli(
+        database,
+        "export",
+        "--tag",
+        "旅行",
+        "--tag",
+        "阅读",
+        "--out",
+        str(destination),
+    )
+
+    assert exported.returncode == 0, exported.stderr
+    assert "筛选条件：记忆须同时包含全部标签：「旅行」、「阅读」" in exported.stdout
+    assert f"已导出 1 条记忆到：{destination}" in exported.stdout
+    markdown = destination.read_text(encoding="utf-8")
+    assert "## River walk" in markdown
+    assert included["content"] in markdown
+    assert "Trip only" not in markdown
+    assert "Reading only" not in markdown
+    assert memory_snapshot(database) == before_export
+
+
+def test_export_markdown_by_multiple_tags_writes_no_match_message(tmp_path: Path) -> None:
+    database = tmp_path / "multiple-tag-empty-export.sqlite3"
+    destination = tmp_path / "empty-tagged-export.md"
+    store = MemoryStore(database)
+    store.add("Only one tag is present.", tags=["旅行"])
+    store.close()
+
+    exported = run_cli(
+        database,
+        "export",
+        "--tag",
+        "旅行",
+        "--tag",
+        "阅读",
+        "--out",
+        str(destination),
+    )
+
+    assert exported.returncode == 0, exported.stderr
+    assert "筛选条件：记忆须同时包含全部标签：「旅行」、「阅读」" in exported.stdout
+    assert "已导出 0 条记忆" in exported.stdout
+    assert "没有找到符合条件的记忆。" in exported.stderr
+    assert "未找到符合条件的记忆。" in destination.read_text(encoding="utf-8")
+
+
 def test_export_by_id_person_filter_matches_linked_display_names_and_aliases(
     tmp_path: Path,
 ) -> None:

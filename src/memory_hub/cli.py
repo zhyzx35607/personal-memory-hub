@@ -288,7 +288,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--id", dest="ids", type=_parse_positive_id, action="append", nargs="+",
         metavar="ID", help="按记忆编号筛选，可提供一个或多个编号；可重复指定",
     )
-    export.add_argument("--tag", "-t", action="append", default=[], help="按标签筛选，可重复指定")
+    export.add_argument(
+        "--tag", "-t", action="append", default=[],
+        help="按标签筛选；可重复指定多个标签，结果须同时包含全部标签",
+    )
     export.add_argument("--person", help="按关联人物筛选")
     export.add_argument("--project", help="按关联项目筛选")
     export.add_argument("--source", help="按来源筛选")
@@ -3315,7 +3318,7 @@ def main(argv: list[str] | None = None) -> int:
 
             query = args.query if args.query is not None else args.query_option or ""
             ids = tuple(memory_id for group in (args.ids or []) for memory_id in group)
-            unique_tags = {tag.strip() for tag in args.tag if tag.strip()}
+            unique_tags = tuple(dict.fromkeys(tag.strip() for tag in args.tag if tag.strip()))
             unlimited_markdown_archive = (
                 args.format == "markdown"
                 and args.out is not None
@@ -3346,6 +3349,9 @@ def main(argv: list[str] | None = None) -> int:
                 ids=ids or None,
                 limit=None if unlimited_markdown_archive else 500,
             )
+            if args.out is not None and unique_tags:
+                tag_conditions = "、".join(f"「{tag}」" for tag in unique_tags)
+                print(f"筛选条件：记忆须同时包含全部标签：{tag_conditions}")
             if args.format == "json":
                 rendered = render_json(records)
             elif args.format == "csv":
