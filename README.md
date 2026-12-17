@@ -137,7 +137,7 @@ memory-hub serve
 
   然后访问 `http://127.0.0.1:8001`。保持运行服务的终端窗口打开；关闭服务后页面将无法连接。
 - **网页或命令行看不到刚保存的记录：** 检查读写命令和 `serve` 是否都指向同一个数据库。使用 `--db PATH` 时，每次都传入相同路径；省略它们时应用会使用默认数据库。快速开始示例使用 `quickstart.sqlite3`，与默认个人数据库相互独立。
-- **需要恢复数据或怀疑数据库异常：** 先按 `Ctrl+C` 停止服务，再复制原 SQLite 文件作为备份；不要为了排错直接删除或覆盖个人数据库。若有可移植备份 JSON，可先用 `backup preview` 检查，再按“可移植完整备份与恢复”中的步骤恢复到另一 SQLite 文件。语音附件位于数据库旁的 `voice-audio/` 目录，也应单独保留。
+- **需要恢复数据或怀疑数据库异常：** 先按 `Ctrl+C` 停止服务，再复制原 SQLite 文件作为备份；不要为了排错直接删除或覆盖个人数据库。若有可移植备份 JSON/JSONL，可先用 `backup preview` 检查，再按“可移植备份与恢复”中的步骤恢复到另一 SQLite 文件。语音附件位于数据库旁的 `voice-audio/` 目录，也应单独保留。
 
 ## 基本使用
 
@@ -231,7 +231,7 @@ curl --get 'http://127.0.0.1:8000/api/memory-pack' \
 
 可以运行 `python scripts/smoke_context_pack.py`，使用临时 SQLite 数据库通过真实 CLI 验证关键词检索、终端预览、Markdown 文件导出及无匹配提示；脚本结束后会自动清理临时数据。
 
-筛选和导出只读取已有记忆，不会新增、编辑或删除记录。筛选文件只保存条件，不是记忆快照；每次载入都会根据当前数据库重新匹配。Markdown 和 JSON 文件仅包含匹配结果，不是完整备份；完整备份请保留 SQLite 数据库或使用便携备份功能。分享导出文件前，请检查其中是否包含不宜公开的内容。
+筛选和导出只读取已有记忆，不会新增、编辑或删除记录。筛选文件只保存条件，不是记忆快照；每次载入都会根据当前数据库重新匹配。Markdown 和 JSON 文件仅包含匹配结果，不是完整备份；便携备份可迁移记忆记录，但不包含独立知识关联、未整理收件箱条目或语音附件。需要完整迁移时，请同时备份 SQLite 数据库及 `voice-audio/` 目录。分享导出文件前，请检查其中是否包含不宜公开的内容。
 
 ### 临时记忆到期管理
 
@@ -540,7 +540,7 @@ curl --get 'http://127.0.0.1:8000/api/export' \
 
 `--id` 可重复指定，并按给出的顺序排列记忆。也可以提供关键词并省略 `--id`，交互式终端会显示搜索候选项供你选择。`--out` 指定 Markdown 文件路径。导出前会预览完整卡片并要求确认；非交互终端或 JSON 输出时需添加 `--yes`。
 
-上下文卡用于整理指定记忆。JSONL 便携备份用于迁移和恢复，会导出数据库中的全部记忆记录。若需要完整备份，请使用下方的 JSONL 备份命令。
+上下文卡用于整理指定记忆。JSONL 便携备份用于迁移和恢复，会导出数据库中的全部记忆记录。若需要将记忆记录导出为可移植文件，请使用下方的备份命令。
 
 生成上下文卡时，应用会从当前本地 SQLite 数据库读取指定记忆并在本机生成 Markdown。选择 `--out` 后，卡片写入你指定的本地文件。应用不会自动上传卡片或记忆内容。手动复制或分享卡片时，其中的选中记忆内容会随卡片一并分享。
 
@@ -578,7 +578,7 @@ memory-hub --db ./restored-memory.db backup restore ./memory-backup.jsonl --dupl
 
 运行 `python scripts/smoke_memory_import_preview.py` 可通过真实 CLI 和隔离 SQLite 数据库验证首次预览、确认写入、重复预览、格式错误统计及新进程中的持久化查询；脚本会自动清理临时文件。
 
-### 可移植完整备份与恢复
+### 可移植备份与恢复
 
 使用 `backup export` 将源数据库中的全部记忆记录导出为可移植备份文件。下面的完整示例会建立两份临时演练数据库，先制造一条同来源冲突，再预览、保留冲突双方，并重复导入验证重复项可安全跳过：
 
@@ -597,7 +597,7 @@ memory-hub --db ./backup-demo/target.sqlite3 backup preview ./backup-demo/memory
 memory-hub --db ./backup-demo/target.sqlite3 backup restore ./backup-demo/memory-backup.json --duplicates skip
 ```
 
-备份保留记忆记录的编号、标题、正文、标签、来源、类型和时间等信息，可作为 JSON 或 JSONL 文件携带到其他设备。它不是 SQLite 数据库文件的逐字节副本；如果数据库旁有 `voice-audio/` 语音附件目录，请另行复制。
+备份保留记忆记录的编号、标题、正文、标签、来源、类型和时间等信息，可作为 JSON 或 JSONL 文件携带到其他设备。它不是 SQLite 数据库文件的逐字节副本，也不包含独立的知识关联、未整理收件箱条目等数据；如果需要迁移这些内容或数据库旁的 `voice-audio/` 语音附件目录，请另行备份。
 
 迁移真实数据库时，将示例中的源库路径替换为实际的 SQLite 路径。默认源库路径为 `${XDG_DATA_HOME:-$HOME/.local/share}/memory-hub/memory.db`；若使用 `MEMORY_HUB_DB` 或其他 `--db` 路径，请以实际路径为准。将备份文件复制到目标设备后，先预览，再恢复到另一 SQLite 数据库：
 
@@ -607,6 +607,8 @@ memory-hub --db ./restored-memory.db backup restore ./memory-backup.json
 ```
 
 预览会列出新增、重复和冲突记录，并显示标题、来源、标签、正文摘要及分类原因。目标库中已有重复记录时，需明确选择如何处理；`--duplicates skip` 表示跳过重复记录，`--duplicates keep-both` 表示保留副本。记录存在冲突时，需明确决定冲突处理方式；`--conflicts skip` 表示跳过备份记录，`--conflicts keep-both` 表示保留两条记录，不会改写目标库原记录。只有检测到对应的重复项或冲突项时，才需要提供相应选项；不存在这类记录时可省略对应选项。
+
+运行 `python scripts/smoke_memory_backup_restore.py` 可通过真实 CLI 和临时 SQLite 数据库验证 JSON 导出、恢复预览、新增／重复／冲突处理、元数据保留及恢复后的搜索与详情查询。
 
 ## 整理主题摘要
 
