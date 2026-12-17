@@ -3182,6 +3182,8 @@ def main(argv: list[str] | None = None) -> int:
                 rendered = render_markdown(records)
             if not records:
                 print("没有找到符合条件的记忆。", file=sys.stderr)
+                if args.out and args.format == "json":
+                    return 0
             if args.out:
                 destination = args.out.expanduser()
                 destination.parent.mkdir(parents=True, exist_ok=True)

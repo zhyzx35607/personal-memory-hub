@@ -326,7 +326,26 @@ def test_filtered_export_json_preserves_records_and_empty_result(tmp_path: Path)
     )
 
     assert empty.returncode == 0, empty.stderr
-    assert json.loads(empty_destination.read_text(encoding="utf-8")) == []
+    assert "没有找到符合条件的记忆。" in empty.stderr
+    assert not empty_destination.exists()
+    assert "已导出 0 条记忆" not in empty.stdout
+
+    existing_destination = tmp_path / "existing-empty.json"
+    existing_destination.write_text("保留原文件", encoding="utf-8")
+    existing_empty = run_cli(
+        database,
+        "export",
+        "不存在的关键词",
+        "--format",
+        "json",
+        "--out",
+        str(existing_destination),
+    )
+
+    assert existing_empty.returncode == 0, existing_empty.stderr
+    assert "没有找到符合条件的记忆。" in existing_empty.stderr
+    assert existing_destination.read_text(encoding="utf-8") == "保留原文件"
+    assert memory_snapshot(database) == before_export
 
     empty_markdown_destination = tmp_path / "empty.md"
     empty_markdown = run_cli(
