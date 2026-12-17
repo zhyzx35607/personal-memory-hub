@@ -208,8 +208,10 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("--limit", type=int, default=20, help="最多返回数量（默认：20）")
     _add_common_options(search)
 
-    tag = commands.add_parser("tag", help="为已有记忆添加或移除标签")
+    tag = commands.add_parser("tag", help="管理已有记忆的标签")
     tag_actions = tag.add_subparsers(dest="tag_action", required=True)
+    tag_list = tag_actions.add_parser("list", help="列出当前使用的标签")
+    _add_common_options(tag_list)
     tag_add = tag_actions.add_parser("add", help="为记忆添加一个或多个标签")
     tag_add.add_argument("id", type=_parse_positive_id, metavar="ID", help="记忆编号")
     tag_add.add_argument("tags", nargs="+", metavar="标签", help="要添加的一个或多个标签")
@@ -3212,6 +3214,17 @@ def main(argv: list[str] | None = None) -> int:
             result = search_method(args.query, **filters)
             _print_search_result(result, args.json_output, args.timeline, args.tag)
         elif args.command == "tag":
+            if args.tag_action == "list":
+                tags = store.list_tags()
+                if args.json_output:
+                    _print_json(tags)
+                elif tags:
+                    print("当前使用的标签：")
+                    for tag in tags:
+                        print(f"- {tag}")
+                else:
+                    print("当前没有使用的标签。")
+                return 0
             update_tags = store.add_tags if args.tag_action == "add" else store.remove_tags
             result = update_tags(args.id, args.tags)
             if result is None:

@@ -486,6 +486,16 @@ class MemoryStore:
             ).fetchone()
             return self._note(updated_row, connection)
 
+    def list_tags(self) -> list[str]:
+        """Return tags currently assigned to at least one memory."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT DISTINCT tags.name FROM tags "
+                "JOIN note_tags ON note_tags.tag_id = tags.id "
+                "ORDER BY tags.name COLLATE NOCASE, tags.name"
+            ).fetchall()
+            return [str(row["name"]) for row in rows]
+
     def add(
         self,
         content: str,
