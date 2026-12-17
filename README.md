@@ -187,9 +187,13 @@ curl -X DELETE 'http://127.0.0.1:8000/api/records/123/tags' \
   -H 'Content-Type: application/json' -d '{"tags":["发布"]}'
 ```
 
-关键词可与来源、一个或多个标签及记录日期范围组合筛选；重复传入 `--tag` 时，结果须同时包含所有指定标签。`--after` 与 `--before` 均包含边界日期。命令行无匹配时会提示“没有找到符合条件的记忆。”；`/api/search` 会返回空的 `results` 列表及对应的 `message`。例如：
+### 命令行关键词搜索
+
+搜索词会在记忆标题、正文和标签中查找。结果会显示记录编号、相关标签、命中词和正文或标签命中片段，并附上 `memory-hub show <记录编号>` 查看全文的命令；也可省略关键词，只按标签筛选。关键词可与来源、一个或多个标签及记录日期范围组合筛选；重复传入 `--tag` 时，结果须同时包含所有指定标签。`--after` 与 `--before` 均包含边界日期。无匹配时，未指定标签会提示“没有找到符合当前搜索条件的记忆。”，指定标签时会提示“没有找到符合所选标签及其他搜索条件的记忆。”。运行 `python scripts/smoke_memory_keyword_search.py` 可验证真实 CLI 和 API 的关键词检索、标签与日期筛选、命中片段及无结果提示。例如：
 
 ```sh
+memory-hub search "发布窗口"
+memory-hub search --tag 工作
 memory-hub search "发布窗口" --tag 工作 --after 2026-06-01 --before 2026-06-30
 memory-hub search "发布窗口" --source example.com --after 2026-06-01 --before 2026-06-30
 memory-hub search "发布窗口" --tag 工作 --tag 发布

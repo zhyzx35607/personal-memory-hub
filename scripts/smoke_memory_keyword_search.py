@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from http.server import HTTPServer
@@ -59,6 +60,20 @@ def check_context(results: object, expected_id: int, expected_content: str) -> N
     assert TAG in result.get("tags", []), result
 
 
+def snapshot_records(database: Path) -> tuple[list[tuple], list[tuple], list[tuple]]:
+    connection = sqlite3.connect(database)
+    try:
+        return (
+            connection.execute("SELECT * FROM notes ORDER BY id").fetchall(),
+            connection.execute("SELECT * FROM tags ORDER BY id").fetchall(),
+            connection.execute(
+                "SELECT * FROM note_tags ORDER BY note_id, tag_id"
+            ).fetchall(),
+        )
+    finally:
+        connection.close()
+
+
 def run_smoke() -> None:
     from memory_hub.store import MemoryStore
     from memory_hub.web import create_handler
@@ -100,6 +115,12 @@ def run_smoke() -> None:
             "tag": TAG,
             "created_at": "2025-04-15T12:30:00+00:00",
         },
+        {
+            "content": "这条记录仅通过标签命中检索词。",
+            "title": "仅标签命中",
+            "tag": KEYWORD,
+            "created_at": "2025-04-16T12:30:00+00:00",
+        },
     )
 
     with TemporaryDirectory(prefix="memory-hub-keyword-search-") as directory:
@@ -127,6 +148,9 @@ def run_smoke() -> None:
             )
             memory_ids.append(int(record["id"]))
 
+        store = MemoryStore(database)
+        before_snapshot = snapshot_records(database)
+
         filtered_arguments = (
             "search",
             KEYWORD,
@@ -144,10 +168,21 @@ def run_smoke() -> None:
         assert "命中片段：" in text_results and KEYWORD in text_results, text_results
         assert "2025-04-12 12:30 UTC" in text_results, text_results
         assert f"标签：{TAG}" in text_results, text_results
+        keyword_results = json.loads(run_cli(database, "search", KEYWORD, "--json"))
+        tag_only_result = next(
+            (result for result in keyword_results if int(result["id"]) == memory_ids[-1]),
+            None,
+        )
+        assert tag_only_result is not None, keyword_results
+        assert tag_only_result.get("matched_fields") == ["tags"], tag_only_result
+        assert KEYWORD in tag_only_result.get("tags", []), tag_only_result
+        tag_only_output = run_cli(database, "search", KEYWORD)
+        assert f"#{memory_ids[-1]}" in tag_only_output, tag_only_output
+        assert f"标签：{KEYWORD}" in tag_only_output, tag_only_output
+        assert f"命中片段：标签：{KEYWORD}" in tag_only_output, tag_only_output
         no_results = run_cli(database, "search", "missingkeyword-smoke-token")
-        assert "没有找到记忆。" in no_results, no_results
+        assert "没有找到符合当前搜索条件的记忆。" in no_results, no_results
 
-        store = MemoryStore(database)
         server = HTTPServer(("127.0.0.1", 0), create_handler(store))
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -178,6 +213,13 @@ def run_smoke() -> None:
             ) as response:
                 empty_search = json.load(response)
             assert empty_search.get("results") == [], empty_search
+            assert empty_search.get("message") == "没有找到符合搜索条件的记忆。", empty_search
+
+            after_snapshot = snapshot_records(database)
+            assert after_snapshot == before_snapshot, {
+                "before": before_snapshot,
+                "after": after_snapshot,
+            }
         finally:
             server.shutdown()
             server.server_close()
