@@ -515,6 +515,49 @@ class MemoryStore:
         expires_on: str | date | None = None,
     ) -> dict[str, object]:
         """Add a note and return its serialized record."""
+        with self._connection() as connection:
+            return self._add_with_connection(
+                connection,
+                content,
+                tags=tags,
+                title=title,
+                people=people,
+                project=project,
+                record_type=record_type,
+                source_url=source_url,
+                folder_path=folder_path,
+                created_at=created_at,
+                source_conversation_id=source_conversation_id,
+                source_conversation_branch=source_conversation_branch,
+                source_file=source_file,
+                conversation_messages=conversation_messages,
+                expires_on=expires_on,
+            )
+
+    def add_many(self, records: Iterable[dict[str, object]]) -> list[dict[str, object]]:
+        """Add multiple notes atomically and return their serialized records."""
+        with self._connection() as connection:
+            return [self._add_with_connection(connection, **record) for record in records]
+
+    def _add_with_connection(
+        self,
+        connection: sqlite3.Connection,
+        content: str,
+        tags: Iterable[str] | str | None = (),
+        title: str | None = None,
+        *,
+        people: Iterable[str] | str | None = (),
+        project: str | None = None,
+        record_type: str = "note",
+        source_url: str | None = None,
+        folder_path: str | None = None,
+        created_at: str | None = None,
+        source_conversation_id: str | None = None,
+        source_conversation_branch: str | None = None,
+        source_file: str | None = None,
+        conversation_messages: Iterable[dict[str, object]] | None = None,
+        expires_on: str | date | None = None,
+    ) -> dict[str, object]:
         normalized_expires_on = self._expiry_date_filter(expires_on)
         content = content.strip()
         if not content:
@@ -552,25 +595,24 @@ class MemoryStore:
                 except ValueError as error:
                     raise ValueError("created_at must be an ISO-8601 timestamp") from error
                 captured_at = created_at
-        with self._connection() as connection:
-            cursor = connection.execute(
-                """INSERT INTO notes(title, content, created_at, updated_at, people_json, project,
-                       record_type, source_url, folder_path, source_conversation_id, source_conversation_branch,
-                       source_file, conversation_messages, expires_on)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (title, content, captured_at, now, json.dumps(selected_people, ensure_ascii=False), project,
-                 record_type, source_url, folder_path, source_conversation_id, source_conversation_branch,
-                 source_file, messages_json, normalized_expires_on),
+        cursor = connection.execute(
+            """INSERT INTO notes(title, content, created_at, updated_at, people_json, project,
+                   record_type, source_url, folder_path, source_conversation_id, source_conversation_branch,
+                   source_file, conversation_messages, expires_on)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (title, content, captured_at, now, json.dumps(selected_people, ensure_ascii=False), project,
+             record_type, source_url, folder_path, source_conversation_id, source_conversation_branch,
+             source_file, messages_json, normalized_expires_on),
+        )
+        note_id = cursor.lastrowid
+        if record_type == "bookmark" and folder_path:
+            connection.execute(
+                "INSERT OR IGNORE INTO bookmark_folders(note_id, folder_path) VALUES (?, ?)",
+                (note_id, folder_path),
             )
-            note_id = cursor.lastrowid
-            if record_type == "bookmark" and folder_path:
-                connection.execute(
-                    "INSERT OR IGNORE INTO bookmark_folders(note_id, folder_path) VALUES (?, ?)",
-                    (note_id, folder_path),
-                )
-            self._save_tags(connection, note_id, tags)
-            row = connection.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone()
-            return self._note(row, connection)
+        self._save_tags(connection, note_id, tags)
+        row = connection.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone()
+        return self._note(row, connection)
 
     @staticmethod
     def _bookmark_content(

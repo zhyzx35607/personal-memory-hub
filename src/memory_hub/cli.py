@@ -476,6 +476,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common_options(markdown_import)
 
+    markdown_archive_import = commands.add_parser(
+        "import-markdown-archive",
+        help="将记忆 Markdown 归档导入本地记忆库",
+        description="导入由 memory-hub export 生成的 Markdown 记忆归档，不覆盖现有记忆。",
+    )
+    markdown_archive_import.add_argument("path", help="Markdown 记忆归档文件")
+    _add_common_options(markdown_archive_import)
+
     bookmark_import = commands.add_parser(
         "bookmark-import", help="兼容旧用法：预览或导入浏览器导出的书签 HTML"
     )
@@ -858,6 +866,39 @@ def _run_markdown_import(args: argparse.Namespace, store: MemoryStore) -> int:
     else:
         _print_markdown_import_results(results)
     return 1 if preview_failed or any(result.get("error") for result in results) else 0
+
+
+def _run_markdown_archive_import(args: argparse.Namespace, store: MemoryStore) -> int:
+    from memory_hub.markdown_archive import read_markdown_archive
+
+    records = read_markdown_archive(args.path)
+    imported = []
+    for record in records:
+        saved = store.add(
+            str(record["content"]),
+            title=str(record.get("title") or "") or None,
+            tags=record.get("tags"),
+            source_url=record.get("source_url"),
+            source_file=record.get("source_file"),
+            source_conversation_id=record.get("source_conversation_id"),
+            source_conversation_branch=record.get("source_conversation_branch"),
+            created_at=record.get("created_at"),
+        )
+        imported.append({"id": saved["id"], "title": saved["title"]})
+
+    if args.json_output:
+        result = {"added": len(imported), "records": imported}
+        if not imported:
+            result["message"] = "归档中没有可导入的有效记忆，新增记忆 0 条。"
+        _print_json(result)
+    elif not imported:
+        print("归档中没有可导入的有效记忆，新增记忆 0 条。")
+    else:
+        print(f"已从 Markdown 归档新增 {len(imported)} 条记忆：")
+        for record in imported:
+            title = record["title"] or "（无标题）"
+            print(f"- {title}：记忆 #{record['id']}")
+    return 0
 
 
 def _print_backup_preview(preview: object) -> None:
@@ -3337,6 +3378,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Deleted note #{args.id}.")
         elif args.command in ("import-markdown", "import"):
             return _run_markdown_import(args, store)
+        elif args.command == "import-markdown-archive":
+            return _run_markdown_archive_import(args, store)
         elif args.command == "import-chat":
             return _run_chat_apply(args, store, args.json_output)
         elif args.command == "import-chatgpt":
@@ -3345,7 +3388,7 @@ def main(argv: list[str] | None = None) -> int:
             return _run_bookmark_apply(args.file, store, args.json_output)
         return 0
     except (OSError, sqlite3.Error, ValueError) as error:
-        if args.command in {"import-markdown", "import"}:
+        if args.command in {"import-markdown", "import", "import-markdown-archive"}:
             print(f"错误：{error}", file=sys.stderr)
         else:
             prefix = "错误：" if args.command in {

@@ -23,3 +23,4 @@ jobs:
       - run: uv run pytest
       - run: uv run python scripts/smoke_markdown_note_import.py
       - run: uv run python scripts/smoke_memory_tag_groups.py
+      - run: uv run python scripts/smoke_memory_markdown_import.py
