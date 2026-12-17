@@ -232,7 +232,38 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("--timeline", action="store_true",
                         help="按日期分组结果并显示相邻事件")
     search.add_argument("--limit", type=int, default=20, help="最多返回数量（默认：20）")
+    search.add_argument(
+        "--archive-status", choices=("active", "archived", "all"), default="active",
+        help="筛选记忆状态：active（未归档，默认）、archived（已归档）或 all（全部）",
+    )
     _add_common_options(search)
+
+    archive = commands.add_parser("archive", help="按条件批量归档尚未归档的记忆")
+    archive.add_argument("--keyword", help="按标题、正文或标签中的关键词筛选")
+    archive.add_argument("--tag", "-t", action="append", default=[],
+                         help="按标签筛选；可重复指定多个标签")
+    archive.add_argument("--after", type=_parse_export_date,
+                         help="包含此日期及之后的记忆（YYYY-MM-DD）")
+    archive.add_argument("--before", type=_parse_export_date,
+                         help="包含此日期及之前的记忆（YYYY-MM-DD）")
+    _add_common_options(archive)
+
+    archived = commands.add_parser("archived", help="列出已归档的记忆")
+    archived.add_argument("--keyword", help="按标题、正文或标签中的关键词筛选")
+    archived.add_argument("--tag", "-t", action="append", default=[],
+                          help="按标签筛选；可重复指定多个标签")
+    archived.add_argument("--after", type=_parse_export_date,
+                          help="包含此日期及之后的记忆（YYYY-MM-DD）")
+    archived.add_argument("--before", type=_parse_export_date,
+                          help="包含此日期及之前的记忆（YYYY-MM-DD）")
+    archived.add_argument("--limit", type=_parse_positive_limit, default=100,
+                          help="最多返回数量（默认：100）")
+    _add_common_options(archived)
+
+    restore = commands.add_parser("restore", help="恢复已归档的记忆")
+    restore.add_argument("ids", nargs="+", type=_parse_positive_id, metavar="ID",
+                         help="要恢复的记忆编号，可提供一个或多个")
+    _add_common_options(restore)
 
     tag = commands.add_parser("tag", help="管理已有记忆的标签")
     tag_actions = tag.add_subparsers(dest="tag_action", required=True)
@@ -1469,6 +1500,67 @@ def _print_result(value: object, json_output: bool) -> None:
         print("\n\n".join(_format_note(note) for note in value))
     else:
         print(value)
+
+
+def _format_archived_note(note: dict[str, object]) -> str:
+    formatted = _format_note(note)
+    archived_at = note.get("archived_at")
+    if archived_at:
+        lines = formatted.splitlines()
+        lines.insert(1, f"归档时间：{archived_at}")
+        return "\n".join(lines)
+    return formatted
+
+
+def _run_archive_command(args: argparse.Namespace, store: MemoryStore) -> int:
+    records = store.archive_memories(
+        query=(args.keyword or ""),
+        tags=args.tag,
+        after=args.after,
+        before=args.before,
+    )
+    result = {"count": len(records), "records": records}
+    if args.json_output:
+        _print_json(result)
+    elif not records:
+        print("没有记忆被归档（0 条）；可能没有符合条件的记忆，或这些记忆已经归档。")
+    else:
+        print(f"已归档 {len(records)} 条记忆：")
+        print("\n\n".join(_format_archived_note(record) for record in records))
+    return 0
+
+
+def _run_archived_command(args: argparse.Namespace, store: MemoryStore) -> int:
+    records = store.list_archived(
+        query=(args.keyword or ""),
+        tags=args.tag,
+        after=args.after,
+        before=args.before,
+        limit=args.limit,
+    )
+    result = {"count": len(records), "records": records}
+    if args.json_output:
+        _print_json(result)
+    elif not records:
+        print("没有找到符合条件的已归档记忆（0 条）。")
+    else:
+        print(f"已归档记忆（{len(records)} 条）：")
+        print("\n\n".join(_format_archived_note(record) for record in records))
+    return 0
+
+
+def _run_restore_command(args: argparse.Namespace, store: MemoryStore) -> int:
+    ids = list(dict.fromkeys(args.ids))
+    records = store.restore_memories(ids)
+    result = {"count": len(records), "records": records}
+    if args.json_output:
+        _print_json(result)
+    elif not records:
+        print("没有记忆被恢复（0 条）；可能编号不存在，或这些记忆已经处于未归档状态。")
+    else:
+        print(f"已恢复 {len(records)} 条记忆：")
+        print("\n\n".join(_format_note(record) for record in records))
+    return 0
 
 
 def _format_search_card(card: dict[str, object]) -> str:
@@ -3057,6 +3149,17 @@ def main(argv: list[str] | None = None) -> int:
     if (args.command == "export" and args.query is not None
             and args.query_option is not None):
         parser.error("关键词只能使用位置参数或 --query 指定一次")
+    if args.command == "archive" and not any((
+        bool((args.keyword or "").strip()),
+        any(tag.strip() for tag in args.tag),
+        args.after,
+        args.before,
+    )):
+        print("错误：批量归档至少需要指定 --keyword、--tag、--after 或 --before。", file=sys.stderr)
+        return 2
+    if (args.command in {"archive", "archived"}
+            and args.after and args.before and args.after > args.before):
+        parser.error("起始日期 --after 不能晚于结束日期 --before")
     if args.command == "correct" and args.json_output:
         parser.error("交互式更正命令不支持 --json")
     if args.command == "demo":
@@ -3328,6 +3431,12 @@ def main(argv: list[str] | None = None) -> int:
                 expires_on=args.expires_on,
             )
             _print_result(result, args.json_output)
+        elif args.command == "archive":
+            return _run_archive_command(args, store)
+        elif args.command == "archived":
+            return _run_archived_command(args, store)
+        elif args.command == "restore":
+            return _run_restore_command(args, store)
         elif args.command == "search":
             search_method = store.search_timeline if args.timeline else store.search
             filters = {
@@ -3344,6 +3453,7 @@ def main(argv: list[str] | None = None) -> int:
                 filters["source"] = args.source
             if args.folder:
                 filters["folder"] = args.folder
+            filters["archive_status"] = args.archive_status
             result = search_method(args.query, **filters)
             _print_search_result(result, args.json_output, args.timeline, args.tag)
         elif args.command == "tag":
@@ -3463,7 +3573,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"错误：{error}", file=sys.stderr)
         else:
             prefix = "错误：" if args.command in {
-                "export", "export-markdown", "import-bookmarks", "weekly-digest"
+                "archive", "archived", "export", "export-markdown", "import-bookmarks",
+                "restore", "weekly-digest",
             } else "error: "
             print(f"{prefix}{error}", file=sys.stderr)
         return 2

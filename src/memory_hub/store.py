@@ -106,7 +106,8 @@ class MemoryStore:
                     bookmark_note TEXT NOT NULL DEFAULT '',
                     pinned_at TEXT,
                     expires_on TEXT,
-                    reviewed_at TEXT
+                    reviewed_at TEXT,
+                    archived_at TEXT
                 );
                 CREATE TABLE IF NOT EXISTS tags (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -156,10 +157,12 @@ class MemoryStore:
                 ("pinned_at", "TEXT"),
                 ("expires_on", "TEXT"),
                 ("reviewed_at", "TEXT"),
+                ("archived_at", "TEXT"),
             ):
                 if name not in columns:
                     connection.execute(f"ALTER TABLE notes ADD COLUMN {name} {declaration}")
             connection.execute("CREATE INDEX IF NOT EXISTS notes_expires_on ON notes(expires_on)")
+            connection.execute("CREATE INDEX IF NOT EXISTS notes_archived_at ON notes(archived_at)")
 
             bookmark_migration_changed = self._migrate_bookmarks(connection)
 
@@ -411,6 +414,7 @@ class MemoryStore:
             "pinned_at": row["pinned_at"],
             "expires_on": row["expires_on"],
             "reviewed_at": row["reviewed_at"],
+            "archived_at": row["archived_at"],
             "merged_sources": merged_sources,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -851,6 +855,7 @@ class MemoryStore:
         timezone_name: str | None = None,
         expires_after: str | date | None = None,
         expires_before: str | date | None = None,
+        archive_status: str = "active",
     ) -> list[dict[str, object]]:
         """Find memory records with relevance ranking and optional metadata filters."""
         if limit is not None and not 1 <= limit <= 500:
@@ -858,6 +863,9 @@ class MemoryStore:
         normalized_date_basis = date_basis.strip().casefold()
         if normalized_date_basis not in {"capture", "occurrence"}:
             raise ValueError("日期依据必须是 capture（记录日期）或 occurrence（事件日期）")
+        normalized_archive_status = archive_status.strip().casefold()
+        if normalized_archive_status not in {"active", "archived", "all"}:
+            raise ValueError("archive_status must be active, archived, or all")
         selected_timezone = self._timezone_filter(timezone_name)
         selected_tags = _clean_tags(tags)
         if tag is not None:
@@ -918,6 +926,10 @@ class MemoryStore:
 
         filters: list[str] = []
         filter_parameters: list[object] = []
+        if normalized_archive_status == "active":
+            filters.append("notes.archived_at IS NULL")
+        elif normalized_archive_status == "archived":
+            filters.append("notes.archived_at IS NOT NULL")
         if selected_ids is not None:
             filters.append(
                 "notes.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))"
@@ -1295,6 +1307,7 @@ class MemoryStore:
         source: str | None = None,
         neighbors: int = 1,
         timezone_name: str | None = None,
+        archive_status: str = "active",
     ) -> dict[str, object]:
         """Group search cards by date and attach immediately adjacent records."""
         if not 0 <= neighbors <= 5:
@@ -1303,10 +1316,12 @@ class MemoryStore:
         results = self.search(
             query, tag=tag, limit=limit, tags=tags, after=after, before=before,
             person=person, project=project, folder=folder, source=source,
-            timezone_name=timezone_name,
+            timezone_name=timezone_name, archive_status=archive_status,
         )
         for result in results:
-            result["neighbors"] = self._neighbors(int(result["id"]), neighbors, query)
+            result["neighbors"] = self._neighbors(
+                int(result["id"]), neighbors, query, archive_status=archive_status
+            )
         grouped: dict[str, list[dict[str, object]]] = {}
         for result in results:
             day = self._capture_date(
@@ -1390,21 +1405,28 @@ class MemoryStore:
             ],
         }
 
-    def _neighbors(self, note_id: int, count: int, query: str) -> list[dict[str, object]]:
+    def _neighbors(
+        self, note_id: int, count: int, query: str, *, archive_status: str = "active"
+    ) -> list[dict[str, object]]:
         if count == 0:
             return []
+        status_filter = {
+            "active": "archived_at IS NULL",
+            "archived": "archived_at IS NOT NULL",
+            "all": "1",
+        }[archive_status.strip().casefold()]
         with self._connection() as connection:
             current = connection.execute("SELECT created_at FROM notes WHERE id = ?", (note_id,)).fetchone()
             if current is None:
                 return []
             before = connection.execute(
-                "SELECT * FROM notes WHERE created_at < ? OR (created_at = ? AND id < ?) "
-                "ORDER BY created_at DESC, id DESC LIMIT ?",
+                "SELECT * FROM notes WHERE (created_at < ? OR (created_at = ? AND id < ?)) "
+                f"AND {status_filter} ORDER BY created_at DESC, id DESC LIMIT ?",
                 (current["created_at"], current["created_at"], note_id, count),
             ).fetchall()
             after = connection.execute(
-                "SELECT * FROM notes WHERE created_at > ? OR (created_at = ? AND id > ?) "
-                "ORDER BY created_at ASC, id ASC LIMIT ?",
+                "SELECT * FROM notes WHERE (created_at > ? OR (created_at = ? AND id > ?)) "
+                f"AND {status_filter} ORDER BY created_at ASC, id ASC LIMIT ?",
                 (current["created_at"], current["created_at"], note_id, count),
             ).fetchall()
             neighbors = [self._note(row, connection) for row in (*before, *after)]
@@ -1463,6 +1485,96 @@ class MemoryStore:
         with self._connection() as connection:
             row = connection.execute("SELECT * FROM notes WHERE id = ?", (identifier,)).fetchone()
             return self._note(row, connection) if row is not None else None
+
+    def archive_memories(
+        self,
+        query: str = "",
+        tags: Iterable[str] | None = None,
+        after: str | date | None = None,
+        before: str | date | None = None,
+    ) -> list[dict[str, object]]:
+        """Archive matching active memories and return only records newly archived."""
+        selected_tags = _clean_tags(tags)
+        if not query.strip() and not selected_tags and after is None and before is None:
+            raise ValueError("archiving memories requires at least one filter")
+        after_text = self._date_filter(after)
+        before_text = self._date_filter(before)
+        if after_text is not None and before_text is not None and after_text > before_text:
+            raise ValueError("开始日期不能晚于结束日期")
+        matches = self.search(
+            query,
+            limit=None,
+            tags=selected_tags,
+            after=after_text,
+            before=before_text,
+            archive_status="active",
+        )
+        if not matches:
+            return []
+        memory_ids = [int(memory["id"]) for memory in matches]
+        archived_at = _timestamp()
+        archived: list[dict[str, object]] = []
+        with self._connection() as connection:
+            for memory_id in memory_ids:
+                cursor = connection.execute(
+                    "UPDATE notes SET archived_at = ? WHERE id = ? AND archived_at IS NULL",
+                    (archived_at, memory_id),
+                )
+                if cursor.rowcount:
+                    row = connection.execute(
+                        "SELECT * FROM notes WHERE id = ?", (memory_id,)
+                    ).fetchone()
+                    if row is not None:
+                        archived.append(self._note(row, connection))
+        return archived
+
+    def list_archived(
+        self,
+        query: str = "",
+        tags: Iterable[str] | None = None,
+        after: str | date | None = None,
+        before: str | date | None = None,
+        limit: int | None = 100,
+    ) -> list[dict[str, object]]:
+        """List archived memories using the normal search filters."""
+        return self.search(
+            query,
+            limit=limit,
+            tags=tags,
+            after=after,
+            before=before,
+            archive_status="archived",
+        )
+
+    def restore_memories(self, ids: Iterable[int | str]) -> list[dict[str, object]]:
+        """Restore archived memories by identifier and return only restored records."""
+        selected_ids: list[int] = []
+        seen_ids: set[int] = set()
+        for memory_id in ids:
+            try:
+                identifier = int(memory_id)
+            except (TypeError, ValueError):
+                continue
+            if identifier not in seen_ids:
+                seen_ids.add(identifier)
+                selected_ids.append(identifier)
+        if not selected_ids:
+            return []
+
+        restored: list[dict[str, object]] = []
+        with self._connection() as connection:
+            for identifier in selected_ids:
+                cursor = connection.execute(
+                    "UPDATE notes SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL",
+                    (identifier,),
+                )
+                if cursor.rowcount:
+                    row = connection.execute(
+                        "SELECT * FROM notes WHERE id = ?", (identifier,)
+                    ).fetchone()
+                    if row is not None:
+                        restored.append(self._note(row, connection))
+        return restored
 
     def list_unreviewed_memories(
         self, limit: int | None = None

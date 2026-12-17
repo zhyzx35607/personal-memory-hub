@@ -5,6 +5,7 @@
 ## 功能亮点
 
 - 搜索笔记、收件箱和导入的对话，可按来源、标签、人物、项目和日期筛选；结果会显示关联人物，可直接打开人物页。可集中列出当前使用的标签，按项目或主题浏览相关记忆。
+- 将暂时不需要的记忆归档而不删除；普通搜索默认隐藏已归档记录，可按状态查找并随时恢复。
 - 从带来源信息的搜索命中查看同一来源的其他记忆，找回未命中关键词的上下文；无来源记录不会被合并到一起。
 - 在首页快速保存一句话或网页链接，稍后在收集箱补标签、编辑内容并转为正式记忆。
 - 上传语音备忘，在网页中校对转写稿后保存为记忆；详情页保留原音频回放，转写稿可搜索和按标签筛选。
@@ -178,7 +179,7 @@ memory-hub edit <记录编号> "暂存环境发布窗口改为周二 11 点"
 memory-hub delete <记录编号>
 ```
 
-搜索关键词可与 `--source`、`--tag`、`--person`、`--project`、`--after YYYY-MM-DD`、`--before YYYY-MM-DD` 和 `--timeline` 组合使用；来源会匹配来源网址、文件名、会话标识或会话分支，起止日期均包含在内。加上 `--json` 可输出 JSON。通过 `--db PATH` 或 `MEMORY_HUB_DB` 环境变量可以选择数据库。默认数据库位于 `${XDG_DATA_HOME:-$HOME/.local/share}/memory-hub/memory.db`。
+搜索关键词可与 `--source`、`--tag`、`--person`、`--project`、`--after YYYY-MM-DD`、`--before YYYY-MM-DD`、`--timeline` 和 `--archive-status active|archived|all` 组合使用；来源会匹配来源网址、文件名、会话标识或会话分支，起止日期均包含在内。普通搜索默认只显示未归档记忆；需要查看归档记录时，可指定 `--archive-status archived`，查看全部记录时指定 `--archive-status all`。加上 `--json` 可输出 JSON。通过 `--db PATH` 或 `MEMORY_HUB_DB` 环境变量可以选择数据库。默认数据库位于 `${XDG_DATA_HOME:-$HOME/.local/share}/memory-hub/memory.db`。
 
 已有记忆可追加标签，或只移除指定标签；这不会更改记忆正文或其他标签：
 
@@ -208,7 +209,7 @@ curl -X DELETE 'http://127.0.0.1:8000/api/records/123/tags' \
 
 ### 命令行关键词搜索
 
-搜索词会在记忆标题、正文和标签中查找。每条命令行结果会直接显示记录编号、记录时间、标签和完整正文，并列出命中词；也可用 `memory-hub show <记录编号>` 查看该记录详情。省略关键词时，也可只按标签筛选。关键词可与来源、一个或多个标签及记录日期范围组合筛选；重复传入 `--tag` 时，结果须同时包含所有指定标签。`--after` 和 `--before` 分别指定记录日期的起始和结束边界，二者均包含在结果中。无匹配时，未指定标签会提示“没有找到符合当前搜索条件的记忆。”，指定标签时会提示“没有找到符合所选标签及其他搜索条件的记忆。”。检索本身不会新增、修改或删除记忆记录；首次打开需要迁移的旧数据库时，CLI 初始化仍可能更新数据库结构或迁移旧字段。运行 `python scripts/smoke_memory_filtered_search.py` 可验证 CLI 的标签与日期组合筛选；运行 `python scripts/smoke_memory_search.py` 可验证真实 CLI 的关键词与多个标签组合搜索、正文/标签/时间展示、无匹配提示及检索前后记录不变。例如：
+搜索词会在记忆标题、正文和标签中查找。每条命令行结果会直接显示记录编号、记录时间、标签和完整正文，并列出命中词；也可用 `memory-hub show <记录编号>` 查看该记录详情。省略关键词时，也可只按标签筛选。关键词可与来源、一个或多个标签及记录日期范围组合筛选；重复传入 `--tag` 时，结果须同时包含所有指定标签。`--after` 和 `--before` 分别指定记录日期的起始和结束边界，二者均包含在结果中。普通搜索只返回未归档记录；可用 `--archive-status active|archived|all` 选择只看未归档、只看已归档或查看全部记录。无匹配时，未指定标签会提示“没有找到符合当前搜索条件的记忆。”，指定标签时会提示“没有找到符合所选标签及其他搜索条件的记忆。”。检索本身不会新增、修改或删除记忆记录；首次打开需要迁移的旧数据库时，CLI 初始化仍可能更新数据库结构或迁移旧字段。运行 `python scripts/smoke_memory_filtered_search.py` 可验证 CLI 的标签与日期组合筛选；运行 `python scripts/smoke_memory_search.py` 可验证真实 CLI 的关键词与多个标签组合搜索、正文/标签/时间展示、无匹配提示及检索前后记录不变。例如：
 
 ```sh
 memory-hub search "发布窗口"
@@ -228,6 +229,33 @@ curl --get 'http://127.0.0.1:8000/api/search' \
 ```
 
 API 查询需先运行 `memory-hub serve`；成功时返回包含 `query` 和 `results` 的 JSON。
+
+### 归档与恢复记忆
+
+归档只是将记录标记为已归档，不会删除正文、标签、来源或其他记录信息。常规 `search` 默认隐藏已归档记忆；使用 `--archive-status archived` 可查找归档内容，`active` 仅看未归档内容，`all` 则两者都看。`archive` 可按关键词、标签和包含首尾日期的范围批量归档，`archived` 可按相同筛选条件列出归档记录并用 `--limit` 限制数量；结果会显示记录编号，方便后续恢复。命令支持普通文本结果和 `--json` 结构化结果。`restore` 按一个或多个编号恢复记录，恢复后它们会重新出现在默认搜索结果中：
+
+```sh
+memory-hub archive --keyword "旧版临时方案" --tag 已完成 --after 2026-01-01 --before 2026-03-31
+memory-hub archived --keyword "旧版临时方案" --limit 20
+memory-hub search "旧版临时方案" --archive-status archived --json
+memory-hub restore 123 124
+memory-hub search "旧版临时方案"
+```
+
+归档至少需要一个有效筛选条件，防止误归档全部记忆；关键词、标签和日期条件同时生效，重复指定 `--tag` 时必须同时匹配所有标签。日期须采用 `YYYY-MM-DD` 格式，起始日期不能晚于结束日期。归档与恢复均会显示实际受影响数量；没有匹配结果或重复操作时显示 0 条并说明原因。`restore` 可一次恢复多个编号，同一编号不会重复计数。`archived --limit` 的有效范围为 1–500，默认返回 100 条。常规 Markdown 导出也会隐藏归档记忆，恢复后可再次导出。
+
+可用 `--json` 输出机器可读结果，例如 `memory-hub archive --keyword "旧版临时方案" --json`。若要在不触碰默认个人数据库的情况下试用，可让每条命令都使用相同的 `--db PATH`；不同路径对应彼此隔离的 SQLite 数据库：
+
+```sh
+memory-hub --db ./archive-demo.sqlite3 add "已完成的迁移方案，仅用于归档示例" --tag 已完成
+memory-hub --db ./archive-demo.sqlite3 archive --keyword "已完成的迁移方案"
+memory-hub --db ./archive-demo.sqlite3 archived --limit 10
+memory-hub --db ./archive-demo.sqlite3 restore 1
+```
+
+省略 `--db` 时会使用默认数据库；归档、查看和恢复命令必须指向同一个 SQLite 文件，才能操作同一批记录。
+
+运行 `python scripts/smoke_memory_archive.py` 可在临时 SQLite 数据库中实跑完整 CLI 流程，核对批量归档、搜索隐藏、归档检索、恢复及原始数据保留。
 
 ### 按筛选条件生成记忆包
 
