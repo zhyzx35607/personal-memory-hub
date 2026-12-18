@@ -74,6 +74,31 @@ uv run memory-hub serve --db ./quickstart.sqlite3
 
 等终端显示服务地址后，在浏览器打开 `http://127.0.0.1:8000`。服务会持续占用当前终端；按 `Ctrl+C` 可正常停止。
 
+### 周期回顾快速入口
+
+安装好 Git、`uv` 和 Python 3.10+ 后，在仓库根目录执行 `uv sync --locked --group dev`，即可使用命令行回看已经保存的内容。周期回顾只读取本地 SQLite，不改写原记忆，也不会调用模型生成摘要；每条结果会保留记录编号、日期、原文、标签和来源（来源网址、文件或对话，没有来源时会明确标注）。
+
+使用 `period-review` 按自然周或自选日期范围回顾。`--week` 可填写目标周内任意日期，周期按周一至周日计算；省略 `--week` 和日期范围时使用上一完整自然周。例如 `2026-12-16` 所在周是 `2026-12-14` 至 `2026-12-20`：
+
+```sh
+uv run memory-hub period-review --week 2026-12-16 --timezone Asia/Shanghai
+uv run memory-hub period-review --week 2026-12-16 --timezone Asia/Shanghai --format markdown --out ./weekly-review.md
+```
+
+自选日期范围使用 `--from` 和 `--to`，两端日期均包含在内；也可组合关键词、标签和来源筛选。默认在终端按日期分组显示完整正文与来源；`--format markdown --out PATH` 可导出 Markdown，`--format json` 可输出结构化结果：
+
+```sh
+uv run memory-hub period-review --from 2026-12-01 --to 2026-12-07
+uv run memory-hub period-review --from 2026-12-01 --to 2026-12-07 \
+  --tag 阅读 --source example.com --format markdown --out ./period-review.md
+```
+
+周期回顾只读取已有记忆，不会覆盖或修改原始记录；没有匹配项时会明确显示“未找到匹配的记忆。”。不确定环境是否正常时，可用临时 SQLite 数据库运行真实 CLI，验证日期筛选、来源展示、空结果和原记忆不变：
+
+```sh
+uv run python scripts/smoke_memory_period_review.py
+```
+
 ### 一键验证 Markdown 导出
 
 安装开发依赖后，可以用一条命令在临时 SQLite 数据库中验证全量导出、标签与日期组合筛选和空结果文件。脚本结束后会自动清理临时数据：
