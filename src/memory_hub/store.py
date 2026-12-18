@@ -520,6 +520,7 @@ class MemoryStore:
         source_file: str | None = None,
         conversation_messages: Iterable[dict[str, object]] | None = None,
         expires_on: str | date | None = None,
+        occurrence_date: str | date | None = None,
     ) -> dict[str, object]:
         """Add a note and return its serialized record."""
         with self._connection() as connection:
@@ -539,6 +540,7 @@ class MemoryStore:
                 source_file=source_file,
                 conversation_messages=conversation_messages,
                 expires_on=expires_on,
+                occurrence_date=occurrence_date,
             )
 
     def add_many(self, records: Iterable[dict[str, object]]) -> list[dict[str, object]]:
@@ -564,8 +566,10 @@ class MemoryStore:
         source_file: str | None = None,
         conversation_messages: Iterable[dict[str, object]] | None = None,
         expires_on: str | date | None = None,
+        occurrence_date: str | date | None = None,
     ) -> dict[str, object]:
         normalized_expires_on = self._expiry_date_filter(expires_on)
+        normalized_occurrence_date = self._date_filter(occurrence_date)
         content = content.strip()
         if not content:
             raise ValueError("note content cannot be empty")
@@ -605,11 +609,11 @@ class MemoryStore:
         cursor = connection.execute(
             """INSERT INTO notes(title, content, created_at, updated_at, people_json, project,
                    record_type, source_url, folder_path, source_conversation_id, source_conversation_branch,
-                   source_file, conversation_messages, expires_on)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   source_file, conversation_messages, occurrence_date, expires_on)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (title, content, captured_at, now, json.dumps(selected_people, ensure_ascii=False), project,
              record_type, source_url, folder_path, source_conversation_id, source_conversation_branch,
-             source_file, messages_json, normalized_expires_on),
+             source_file, messages_json, normalized_occurrence_date, normalized_expires_on),
         )
         note_id = cursor.lastrowid
         if record_type == "bookmark" and folder_path:
@@ -2024,37 +2028,113 @@ class MemoryStore:
             return cursor.rowcount > 0
 
     def import_markdown(
-        self, path: str | Path, tags: Iterable[str] | str | None = ()
+        self,
+        path: str | Path,
+        tags: Iterable[str] | str | None = (),
+        *,
+        require_date: bool = False,
     ) -> list[dict[str, object]]:
-        """Import Markdown files and return one success or failure result per file."""
-        markdown_files = self._markdown_files(path)
+        """Import Markdown files and return one result per file.
+
+        A file's path relative to the requested directory is used as its source
+        identifier.  Re-importing an unchanged source returns a ``skipped``
+        result, while a changed source creates a new record and returns
+        ``changed``.  Date parsing is intentionally optional so this API remains
+        compatible with general Markdown notes.  Callers importing diary files
+        can set ``require_date`` to reject files whose names do not begin with a
+        valid ISO date.
+        """
+        markdown_sources = self._markdown_sources(path)
         shared_tags = _clean_tags(tags)
         results: list[dict[str, object]] = []
-        for markdown_file in markdown_files:
-            filename = markdown_file.name
-            try:
-                text = markdown_file.read_text(encoding="utf-8")
-                metadata, content = self._split_frontmatter(text)
-                title = self._markdown_title(content) or markdown_file.stem
-                file_tags = _clean_tags(metadata.get("tags", []))
-                record = self.add(
-                    content or title,
-                    shared_tags + file_tags,
-                    title=title,
-                    source_file=filename,
-                )
-            except (OSError, UnicodeError) as error:
-                results.append({"filename": filename, "error": self._markdown_read_error(error)})
-            except (sqlite3.Error, ValueError):
-                results.append({"filename": filename, "error": "无法写入记忆库"})
-            else:
-                results.append({**record, "filename": filename})
+        with self._connection() as connection:
+            for markdown_file, source_file in markdown_sources:
+                filename = markdown_file.name
+                common = {
+                    "filename": filename,
+                    "source_file": source_file,
+                }
+                try:
+                    text = markdown_file.read_text(encoding="utf-8")
+                    metadata, content = self._split_frontmatter(text)
+                    title = self._markdown_title(content) or markdown_file.stem
+                    file_tags = _clean_tags(metadata.get("tags", []))
+                    occurrence_date = self._markdown_occurrence_date(filename)
+                except (OSError, UnicodeError) as error:
+                    results.append({
+                        **common,
+                        "importable": False,
+                        "occurrence_date": None,
+                        "error": self._markdown_read_error(error),
+                    })
+                    continue
+
+                importable = occurrence_date is not None
+                warning = None if importable else "无法识别日期"
+                if require_date and not importable:
+                    results.append({
+                        **common,
+                        "title": title,
+                        "content": content,
+                        "occurrence_date": None,
+                        "importable": False,
+                        "warning": warning,
+                        "error": warning,
+                    })
+                    continue
+
+                selected_tags = shared_tags + file_tags
+                try:
+                    existing_row = connection.execute(
+                        "SELECT * FROM notes WHERE source_file = ? "
+                        "ORDER BY id DESC LIMIT 1",
+                        (source_file,),
+                    ).fetchone()
+                    if existing_row is not None and self._markdown_record_matches(
+                        existing_row,
+                        connection,
+                        content=content,
+                        title=title,
+                        tags=selected_tags,
+                        occurrence_date=occurrence_date,
+                    ):
+                        record = self._note(existing_row, connection)
+                        status = "skipped"
+                    else:
+                        record = self._add_with_connection(
+                            connection,
+                            content or title,
+                            selected_tags,
+                            title=title,
+                            source_file=source_file,
+                            occurrence_date=occurrence_date,
+                        )
+                        status = "changed" if existing_row is not None else "added"
+                except (sqlite3.Error, ValueError, TypeError):
+                    results.append({
+                        **common,
+                        "occurrence_date": occurrence_date,
+                        "importable": importable,
+                        "warning": warning,
+                        "error": "无法写入记忆库",
+                    })
+                    continue
+
+                results.append({
+                    **record,
+                    **common,
+                    "status": status,
+                    "importable": importable,
+                    "warning": warning,
+                })
         return results
 
-    def preview_markdown(self, path: str | Path) -> list[dict[str, object]]:
+    def preview_markdown(
+        self, path: str | Path, *, require_date: bool = False
+    ) -> list[dict[str, object]]:
         """Preview a Markdown file or all Markdown files under a directory."""
         previews: list[dict[str, object]] = []
-        for markdown_file in self._markdown_files(path):
+        for markdown_file, source_file in self._markdown_sources(path):
             filename = markdown_file.name
             try:
                 text = markdown_file.read_text(encoding="utf-8")
@@ -2063,18 +2143,90 @@ class MemoryStore:
             except (OSError, UnicodeError) as error:
                 previews.append({
                     "filename": filename,
+                    "source_file": source_file,
                     "title": None,
                     "content": None,
+                    "occurrence_date": None,
+                    "importable": False,
                     "error": self._markdown_read_error(error),
                 })
             else:
+                occurrence_date = self._markdown_occurrence_date(filename)
+                importable = occurrence_date is not None
+                warning = None if importable else "无法识别日期"
                 previews.append({
                     "filename": filename,
+                    "source_file": source_file,
                     "title": title,
                     "content": content,
-                    "error": None,
+                    "occurrence_date": occurrence_date,
+                    "importable": importable,
+                    "warning": warning,
+                    "error": warning if require_date and not importable else None,
                 })
         return previews
+
+    @staticmethod
+    def _markdown_sources(path: str | Path) -> list[tuple[Path, str]]:
+        """Return Markdown paths and source identifiers relative to ``path``.
+
+        Directory imports use the directory itself as the root, preserving
+        nested subdirectories in POSIX form.  Single-file imports use the
+        containing directory as the root, so the source identifier is the file
+        name for backwards compatibility.
+        """
+        if not isinstance(path, (str, Path)) or not str(path).strip():
+            raise ValueError("请提供 Markdown 文件或包含 Markdown 文件的目录")
+        try:
+            source = Path(path).expanduser()
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                "请提供 Markdown 文件或包含 Markdown 文件的目录"
+            ) from error
+        markdown_files = MemoryStore._markdown_files(source)
+        root = source if source.is_dir() else source.parent
+        return [
+            (markdown_file, markdown_file.relative_to(root).as_posix())
+            for markdown_file in markdown_files
+        ]
+
+    @staticmethod
+    def _markdown_occurrence_date(filename: str) -> str | None:
+        """Extract a valid ``YYYY-MM-DD`` prefix from a Markdown filename."""
+        match = re.match(r"^(\d{4}-\d{2}-\d{2})", filename)
+        if match is None:
+            return None
+        candidate = match.group(1)
+        try:
+            parsed = date.fromisoformat(candidate)
+        except ValueError:
+            return None
+        return parsed.isoformat() if parsed.isoformat() == candidate else None
+
+    @staticmethod
+    def _markdown_record_matches(
+        row: sqlite3.Row,
+        connection: sqlite3.Connection,
+        *,
+        content: str,
+        title: str,
+        tags: Iterable[str] | str | None,
+        occurrence_date: str | None,
+    ) -> bool:
+        existing_tags = [
+            item["name"]
+            for item in connection.execute(
+                "SELECT tags.name FROM tags JOIN note_tags ON note_tags.tag_id = tags.id "
+                "WHERE note_tags.note_id = ?",
+                (row["id"],),
+            ).fetchall()
+        ]
+        return (
+            str(row["content"] or "") == content.strip()
+            and str(row["title"] or "") == title.strip()
+            and (row["occurrence_date"] or None) == occurrence_date
+            and _clean_tags(existing_tags) == _clean_tags(tags)
+        )
 
     @staticmethod
     def _markdown_files(path: str | Path) -> list[Path]:

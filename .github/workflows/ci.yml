@@ -22,6 +22,7 @@ jobs:
       - run: uv run ruff check .
       - run: uv run pytest
       - run: uv run python scripts/smoke_markdown_note_import.py
+      - run: uv run python scripts/smoke_markdown_diary_import.py
       - run: uv run python scripts/smoke_memory_markdown_export.py
       - run: uv run python scripts/smoke_memory_date_export.py
       - run: uv run python scripts/smoke_memory_on_this_day.py

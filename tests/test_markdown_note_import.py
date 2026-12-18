@@ -128,7 +128,9 @@ def test_markdown_cli_preview_and_cancel_are_chinese_and_do_not_write(
     assert preview.returncode == 0, preview.stderr
     assert "预览" in preview.stdout
     assert "周会决策" in preview.stdout
+    assert "文件：决策.md" in preview.stdout
     assert "preview" not in preview.stdout.lower()
+    assert not database.exists()
     searched_after_preview = run_cli(database, "search", "取消确认测试独有内容词", "--json")
     assert searched_after_preview.returncode == 0, searched_after_preview.stderr
     assert json.loads(searched_after_preview.stdout) == []
@@ -169,3 +171,84 @@ def test_markdown_cli_yes_imports_searchable_note_with_chinese_output(tmp_path: 
     assert len(matches) == 1
     assert matches[0]["title"] == "发布安排"
     assert "周三发布前检查离线恢复演练" in matches[0]["content"]
+
+
+def test_markdown_diary_filename_sets_date_and_relative_source(tmp_path: Path) -> None:
+    source = tmp_path / "diary"
+    nested = source / "2026" / "12"
+    nested.mkdir(parents=True)
+    diary = nested / "2026-12-18-恢复演练.md"
+    diary.write_text(
+        "# 恢复演练\n今天完成了日记导入日期回归检查。\n", encoding="utf-8"
+    )
+    store = MemoryStore(tmp_path / "diary.sqlite3")
+
+    imported = store.import_markdown(source)
+
+    assert len(imported) == 1
+    record = store.get(imported[0]["id"])
+    assert record is not None
+    assert record["occurrence_date"] == "2026-12-18"
+    assert record["source_file"] == "2026/12/2026-12-18-恢复演练.md"
+    store.close()
+
+
+def test_markdown_import_is_idempotent_until_source_content_changes(tmp_path: Path) -> None:
+    source = tmp_path / "diary"
+    source.mkdir()
+    diary = source / "2026-12-19-记录.md"
+    diary.write_bytes("# 记录\r\n首次导入的唯一正文。\r\n".encode("utf-8"))
+    original_source_bytes = diary.read_bytes()
+    store = MemoryStore(tmp_path / "idempotent.sqlite3")
+
+    first = store.import_markdown(source)
+    assert len(first) == 1
+    assert diary.read_bytes() == original_source_bytes
+    assert len(store.search("首次导入的唯一正文")) == 1
+    original_record = store.get(first[0]["id"])
+    assert original_record is not None
+
+    repeated = store.import_markdown(source)
+    assert diary.read_bytes() == original_source_bytes
+    assert len(store.search("首次导入的唯一正文")) == 1
+    assert repeated[0].get("skipped") is True or repeated[0].get("status") == "skipped"
+
+    diary.write_bytes("# 记录\r\n修改后的唯一正文。\r\n".encode("utf-8"))
+    changed_source_bytes = diary.read_bytes()
+    changed = store.import_markdown(source)
+    assert diary.read_bytes() == changed_source_bytes
+    assert changed[0]["id"] != first[0]["id"]
+    assert store.get(first[0]["id"])["content"] == original_record["content"]
+    assert len(store.search("首次导入的唯一正文")) == 1
+    assert len(store.search("修改后的唯一正文")) == 1
+    assert changed[0].get("changed") is True or changed[0].get("status") == "changed"
+    store.close()
+
+
+def test_markdown_cli_reimport_reports_skipped_and_changed_results(tmp_path: Path) -> None:
+    source = tmp_path / "diary"
+    source.mkdir()
+    diary = source / "2026-12-20-记录.md"
+    diary.write_text("# 记录\n首次命令行导入正文。\n", encoding="utf-8")
+    database = tmp_path / "markdown-cli-reimport.sqlite3"
+
+    first = run_cli(database, "import-markdown", str(source), "--yes")
+    assert first.returncode == 0, first.stderr
+    assert "成功 1 个" in first.stdout
+
+    repeated = run_cli(database, "import-markdown", str(source), "--yes")
+    assert repeated.returncode == 0, repeated.stderr
+    assert "跳过 1 个" in repeated.stdout
+
+    diary.write_text("# 记录\n修改后的命令行导入正文。\n", encoding="utf-8")
+    changed = run_cli(database, "import-markdown", str(source), "--yes")
+    assert changed.returncode == 0, changed.stderr
+    assert "内容已变化" in changed.stdout
+    assert "来源冲突" in changed.stdout
+    assert "保留原记忆" in changed.stdout
+    assert "首次命令行导入正文" in run_cli(
+        database, "search", "首次命令行导入正文"
+    ).stdout
+    assert "修改后的命令行导入正文" in run_cli(
+        database, "search", "修改后的命令行导入正文"
+    ).stdout

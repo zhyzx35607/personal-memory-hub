@@ -882,6 +882,38 @@ def _print_json(value: object) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2))
 
 
+def _markdown_filename_date(filename: object) -> str | None:
+    """Return the canonical date prefix from a Markdown filename, if valid.
+
+    The importer stores the parsed date on imported records.  Keeping this
+    small check in the CLI lets previews explain why an older, undated note
+    has no occurrence date while remaining compatible with the generic
+    Markdown importer.
+    """
+    value = str(filename or "")
+    prefix = value[:10]
+    if len(prefix) != 10 or prefix[4] != "-" or prefix[7] != "-":
+        return None
+    if not (prefix[:4].isdigit() and prefix[5:7].isdigit() and prefix[8:10].isdigit()):
+        return None
+    try:
+        parsed = datetime.strptime(prefix, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    return parsed.isoformat()
+
+
+def _markdown_item_date(item: Mapping[str, object]) -> str | None:
+    value = item.get("occurrence_date")
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, str) and value:
+        return value
+    return _markdown_filename_date(item.get("filename") or item.get("source_file"))
+
+
 def _print_markdown_preview(
     previews: list[dict[str, object]], *, file: TextIO | None = None
 ) -> None:
@@ -891,10 +923,16 @@ def _print_markdown_preview(
 
     print(f"导入预览（{len(previews)} 个 Markdown 文件）：", file=file)
     for preview in previews:
-        print(f"\n文件：{preview['filename']}", file=file)
+        source_file = preview.get("source_file") or preview.get("filename", "（未知文件）")
+        print(f"\n文件：{source_file}", file=file)
         if preview.get("error"):
             print(f"  预览失败：{preview['error']}", file=file)
             continue
+        occurrence_date = _markdown_item_date(preview)
+        if occurrence_date:
+            print(f"  日期：{occurrence_date}", file=file)
+        else:
+            print("  日期：无法识别日期，仍可按普通 Markdown 导入。", file=file)
         print(f"  标题：{preview.get('title') or '（无标题）'}", file=file)
         content = str(preview.get("content") or "（空内容）")
         print("  正文预览：", file=file)
@@ -903,12 +941,32 @@ def _print_markdown_preview(
 
 def _print_markdown_import_results(results: list[dict[str, object]]) -> None:
     failures = [result for result in results if result.get("error")]
-    successes = [result for result in results if not result.get("error")]
-    print(f"导入结果：成功 {len(successes)} 个，失败 {len(failures)} 个。")
+    skipped = [
+        result for result in results
+        if not result.get("error")
+        and (
+            result.get("skipped")
+            or result.get("duplicate")
+            or result.get("status") in {"skipped", "duplicate"}
+        )
+    ]
+    successes = [result for result in results if not result.get("error") and result not in skipped]
+    print(
+        f"导入结果：成功 {len(successes)} 个，"
+        f"跳过 {len(skipped)} 个，失败 {len(failures)} 个。"
+    )
     for result in results:
-        filename = result.get("filename", "（未知文件）")
+        filename = result.get("source_file") or result.get("filename", "（未知文件）")
         if result.get("error"):
             print(f"- {filename}：导入失败：{result['error']}")
+        elif result in skipped:
+            reason = result.get("reason") or result.get("message") or "重复内容"
+            print(f"- {filename}：已跳过：{reason}。")
+        elif result.get("changed") or result.get("status") == "changed":
+            print(
+                f"- {filename}：来源冲突，内容已变化；已保留原记忆，"
+                f"另存为记忆 #{result['id']}。"
+            )
         else:
             print(f"- {filename}：已导入为记忆 #{result['id']}。")
 
@@ -3493,6 +3551,13 @@ def main(argv: list[str] | None = None) -> int:
             and _export_destination_is_database(args.out, db_path)):
         print("错误：导出文件不能与 SQLite 数据库相同。", file=sys.stderr)
         return 2
+
+    if args.command in {"import-markdown", "import"} and args.preview_only:
+        preview_store = MemoryStore(":memory:")
+        try:
+            return _run_markdown_import(args, preview_store)
+        finally:
+            preview_store.close()
 
     store = MemoryStore(db_path)
     try:
