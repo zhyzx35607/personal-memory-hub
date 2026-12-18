@@ -376,6 +376,20 @@ def build_parser() -> argparse.ArgumentParser:
     timeline.add_argument("--out", type=Path, help="将 Markdown 写入此文件")
     _add_common_options(timeline)
 
+    weekly_review = commands.add_parser(
+        "weekly-review", help="按自然周回顾记忆并导出 Markdown"
+    )
+    weekly_review.add_argument(
+        "--week", type=_parse_export_date,
+        help="目标自然周中的任意日期（YYYY-MM-DD）；省略时回顾上一完整周",
+    )
+    weekly_review.add_argument(
+        "--timezone", dest="timezone_name",
+        help="计算周范围和记录日期时使用的 IANA 时区；省略时使用本地时区",
+    )
+    weekly_review.add_argument("--out", type=Path, help="将 Markdown 写入此文件")
+    _add_common_options(weekly_review)
+
     on_this_day = commands.add_parser(
         "on-this-day", help="按记录日期重新发现往年同日的记忆"
     )
@@ -1927,6 +1941,102 @@ def _run_timeline(
     return 0
 
 
+def _weekly_review_markdown(
+    value: dict[str, object], week_start: date, week_end: date, timezone_name: str
+) -> str:
+    count = int(value.get("count", 0))
+    lines = [
+        "# 每周记忆回顾",
+        "",
+        f"回顾周：{week_start.isoformat()} 至 {week_end.isoformat()}（周一至周日）",
+        f"时区：{timezone_name}",
+        f"共 {count} 条记忆",
+    ]
+    for group in value.get("groups", []):
+        lines.extend(["", f"## {group.get('date', '日期未知')}"])
+        for record in group.get("results", []):
+            identifier = record.get("id")
+            title = str(record.get("title") or f"记忆 #{identifier}")
+            created_at = str(record.get("created_at") or "记录时间不可用")
+            tags = record.get("tags") or []
+            tag_text = "、".join(str(tag) for tag in tags) if tags else "（无标签）"
+            lines.extend([
+                "",
+                f"### {title}",
+                f"记录编号：{identifier}",
+                f"记录时间：{created_at}",
+                f"标签：{tag_text}",
+                *_timeline_source_lines(record),
+                "",
+                "正文：",
+                "",
+                str(record.get("content") or ""),
+            ])
+    if count == 0:
+        lines.extend(["", "本周没有找到匹配的记忆。"])
+    markdown = "\n".join(lines)
+    return markdown if markdown.endswith("\n") else f"{markdown}\n"
+
+
+def _run_weekly_review(
+    args: argparse.Namespace, store: MemoryStore, parser: argparse.ArgumentParser
+) -> int:
+    timezone_name = args.timezone_name or _local_timezone_name()
+    selected_timezone = None
+    if timezone_name:
+        try:
+            selected_timezone = ZoneInfo(timezone_name)
+        except (ValueError, ZoneInfoNotFoundError):
+            parser.error("时区必须是有效的 IANA 时区名称")
+    if args.week is None:
+        local_today = (
+            datetime.now(selected_timezone).date()
+            if selected_timezone is not None
+            else datetime.now().astimezone().date()
+        )
+        week_end = local_today - timedelta(days=local_today.weekday() + 1)
+        week_start = week_end - timedelta(days=6)
+    else:
+        anchor = date.fromisoformat(args.week)
+        week_start = anchor - timedelta(days=anchor.weekday())
+        week_end = week_start + timedelta(days=6)
+    output_timezone = (
+        timezone_name
+        or _local_timezone_name()
+        or f"系统本地时区（{datetime.now().astimezone().tzinfo}）"
+    )
+    if args.out and args.json_output:
+        parser.error("使用 --out 时不能同时指定 --json")
+
+    timeline = store.timeline(
+        after=week_start.isoformat(),
+        before=week_end.isoformat(),
+        basis="capture",
+        limit=None,
+        timezone_name=timezone_name,
+    )
+    review = {
+        "week_start": week_start.isoformat(),
+        "week_end": week_end.isoformat(),
+        "timezone": output_timezone,
+        "count": timeline["count"],
+        "groups": timeline["groups"],
+    }
+    if args.json_output:
+        _print_json(review)
+        return 0
+
+    markdown = _weekly_review_markdown(timeline, week_start, week_end, output_timezone)
+    if args.out:
+        destination = args.out.expanduser()
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(markdown, encoding="utf-8")
+        print(f"已将每周回顾 Markdown 写入：{destination}")
+    else:
+        print(markdown, end="")
+    return 0
+
+
 def _run_on_this_day(args: argparse.Namespace, store: MemoryStore) -> int:
     from memory_hub.on_this_day import on_this_day_review
 
@@ -3379,7 +3489,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "backup":
         return _run_backup(args, db_path)
 
-    if (args.command == "export" and args.out is not None
+    if (args.command in {"export", "weekly-review"} and args.out is not None
             and _export_destination_is_database(args.out, db_path)):
         print("错误：导出文件不能与 SQLite 数据库相同。", file=sys.stderr)
         return 2
@@ -3478,6 +3588,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "timeline":
             return _run_timeline(args, store, parser)
+        if args.command == "weekly-review":
+            return _run_weekly_review(args, store, parser)
         if args.command == "on-this-day":
             return _run_on_this_day(args, store)
         if args.command == "weekly-digest":

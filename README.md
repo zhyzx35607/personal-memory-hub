@@ -983,6 +983,22 @@ curl 'http://127.0.0.1:8000/api/timeline?after=2026-12-07&before=2026-12-15&time
 
 周回顾页可选择起始日期并生成连续 7 天的回顾，页面会按主题整理该周的记忆。每条回顾内容保留原记忆详情入口，点击后可查看完整正文、标签和来源信息。也可通过 `?week_start=YYYY-MM-DD` 指定周起始日，例如 `/weekly-review?week_start=2026-12-01`。
 
+命令行也可使用 `memory-hub weekly-review [--week YYYY-MM-DD] [--timezone IANA] [--out PATH]` 查看周回顾。它只读本机 SQLite 中已有的记忆，不会修改记录；结果保留原文、记录 ID 和标签，不调用模型生成总结，终端提示为中文。默认回顾上一完整自然周（周一至周日）；`--week` 可填写目标自然周中的任意日期作为锚点，`--timezone` 可指定计算周范围的 IANA 时区。安装依赖后可直接运行；若已安装命令行工具，可将 `uv run python -m memory_hub` 替换为 `memory-hub`：
+
+```sh
+# 冷启动：在源码仓库根目录安装锁定的开发依赖，然后回顾上一完整自然周
+uv sync --locked --group dev
+uv run python -m memory_hub weekly-review
+
+# 2026-12-16 是目标周内的任意日期；该周为 2026-12-14（周一）至 2026-12-20（周日）
+uv run python -m memory_hub weekly-review --week 2026-12-16 --timezone Asia/Shanghai
+
+# 将同一周的回顾导出为 Markdown 文件
+uv run python -m memory_hub weekly-review --week 2026-12-16 --timezone Asia/Shanghai --out ./weekly-review.md
+```
+
+运行 `uv run python scripts/smoke_memory_weekly_review.py` 可在临时 SQLite 数据库中通过真实 CLI 验证周边界、上一完整周默认范围、Markdown 导出、空结果提示及源记忆保持不变；脚本使用合成记录并自动清理临时数据。
+
 ## 往年今日
 
 运行 `memory-hub serve` 后，从首页导航打开“往年今日”。页面默认按浏览器本地日期，查找往年同月同日保存的记忆，并按年份展示原始日期、正文摘要和标签。可以指定回顾日期，也可以查看以该日期为中心、前后三天共七个日历日的记录；跨年范围会自然衔接上一年或下一年。标签筛选可进一步缩小结果，选择多个标签时需同时匹配。例如，`/on-this-day?date=2025-12-31&mode=week&tag=工作` 会查看 2025 年 12 月 31 日附近的七日范围；也可重复 `tag` 参数指定多个标签。卡片可打开原记忆详情，已有语音附件仍通过详情页播放。没有匹配内容时，页面会显示中文空状态。
@@ -1146,6 +1162,7 @@ uv run python scripts/smoke-markdown-bundle.py
 uv run python scripts/smoke_memory_markdown_export.py
 uv run python scripts/smoke_memory_markdown_import.py
 python scripts/smoke_memory_timeline.py
+uv run python scripts/smoke_memory_weekly_review.py
 uv run python scripts/smoke_review_cards.py
 uv run python scripts/smoke-contact-context.py
 uv run python scripts/smoke-reading-queue.py
