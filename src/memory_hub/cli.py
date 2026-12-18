@@ -304,6 +304,8 @@ def build_parser() -> argparse.ArgumentParser:
                         default="markdown",
                         help="导出格式可选 markdown、json 或 csv，默认使用 markdown")
     export.add_argument("--out", type=Path, help="导出文件路径；省略时输出到标准输出")
+    export.add_argument("--confirm", action="store_true",
+                        help="先预览 Markdown 导出内容并确认后再写入文件")
     export.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite 数据库路径")
 
     backup = commands.add_parser("backup", help="导出、预览或恢复便携备份")
@@ -3397,6 +3399,11 @@ def main(argv: list[str] | None = None) -> int:
     if (args.command == "export" and args.query is not None
             and args.query_option is not None):
         parser.error("关键词只能使用位置参数或 --query 指定一次")
+    if args.command == "export" and args.confirm:
+        if args.out is None:
+            parser.error("--confirm 需要同时指定 --out")
+        if args.format != "markdown":
+            parser.error("--confirm 仅支持 Markdown 格式")
     if args.command == "archive" and not any((
         bool((args.keyword or "").strip()),
         any(tag.strip() for tag in args.tag),
@@ -3599,7 +3606,7 @@ def main(argv: list[str] | None = None) -> int:
                 source=args.source,
                 folder=args.folder,
                 ids=ids or None,
-                limit=None if unlimited_markdown_archive else 500,
+                limit=None if args.confirm or unlimited_markdown_archive else 500,
             )
             if args.out is not None and unique_tags:
                 tag_conditions = "、".join(f"「{tag}」" for tag in unique_tags)
@@ -3612,11 +3619,64 @@ def main(argv: list[str] | None = None) -> int:
                 rendered = render_markdown(records)
             if not records:
                 print("没有找到符合条件的记忆。", file=sys.stderr)
+                if args.confirm:
+                    print("筛选结果为空，未创建导出文件。")
+                    return 0
                 if args.out and args.format == "json":
                     return 0
             if args.out:
                 destination = args.out.expanduser()
+                if args.confirm:
+                    print(f"导出预览：共 {len(records)} 条记忆；目标文件：{destination}")
+                    source_fields = (
+                        ("source_url", "网址"),
+                        ("source_file", "文件"),
+                        ("source_conversation_id", "来源对话"),
+                        ("source_conversation_branch", "对话分支"),
+                    )
+                    for record in records:
+                        title = " ".join(str(record.get("title") or "（无标题）").splitlines())
+                        created_at = str(record.get("created_at") or "")
+                        print(f"- 标题：{title}")
+                        print(f"  日期：{created_at or '未知'}")
+                        tags = record.get("tags")
+                        if tags:
+                            print(f"  标签：{'、'.join(str(tag) for tag in tags)}")
+                        rendered_sources = False
+                        for field, label in source_fields:
+                            source = record.get(field)
+                            if source not in (None, ""):
+                                source_text = " ".join(str(source).splitlines()).strip()
+                                print(f"  来源（{label}）：{source_text}")
+                                rendered_sources = True
+                        if not rendered_sources:
+                            source = record.get("source")
+                            source_text = (
+                                " ".join(str(source).splitlines()).strip()
+                                if source not in (None, "")
+                                else "未记录"
+                            )
+                            print(f"  来源：{source_text}")
+                        print(f"  稳定 ID：#{record.get('id')}")
+                        print("  正文：")
+                        content_lines = str(record.get("content") or "").splitlines()
+                        if content_lines:
+                            for line in content_lines:
+                                print(f"    {line}")
+                        else:
+                            print("    （无正文）")
+                    try:
+                        confirmation = input("确认写入该 Markdown 文件？请输入 y 或 是（默认拒绝）：")
+                    except (EOFError, KeyboardInterrupt):
+                        print()
+                        confirmation = ""
+                    if confirmation.strip().casefold() not in {"y", "是"}:
+                        print("已取消导出；未写入文件。")
+                        return 0
                 destination.parent.mkdir(parents=True, exist_ok=True)
+                if args.confirm and _export_destination_is_database(destination, db_path):
+                    print("错误：导出文件不能与 SQLite 数据库相同。", file=sys.stderr)
+                    return 2
                 destination.write_text(rendered, encoding="utf-8")
                 print(f"已导出 {len(records)} 条记忆到：{destination}")
             else:
