@@ -3768,6 +3768,17 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             preview_store.close()
 
+    if args.command == "period-review":
+        try:
+            store = MemoryStore(db_path, read_only=True)
+            try:
+                return _run_period_review(args, store, parser)
+            finally:
+                store.close()
+        except (OSError, sqlite3.Error, ValueError) as error:
+            print(f"错误：{error}", file=sys.stderr)
+            return 2
+
     store = MemoryStore(db_path)
     try:
         if args.command == "review-queue":
@@ -3917,8 +3928,6 @@ def main(argv: list[str] | None = None) -> int:
             return _run_timeline(args, store, parser)
         if args.command == "weekly-review":
             return _run_weekly_review(args, store, parser)
-        if args.command == "period-review":
-            return _run_period_review(args, store, parser)
         if args.command == "on-this-day":
             return _run_on_this_day(args, store)
         if args.command == "weekly-digest":

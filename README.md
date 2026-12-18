@@ -93,7 +93,7 @@ uv run memory-hub period-review --from 2026-12-01 --to 2026-12-07 \
   --tag 阅读 --source example.com --format markdown --out ./period-review.md
 ```
 
-周期回顾只读取已有记忆，不会覆盖或修改原始记录；没有匹配项时会明确显示“未找到匹配的记忆。”。不确定环境是否正常时，可用临时 SQLite 数据库运行真实 CLI，验证日期筛选、来源展示、空结果和原记忆不变：
+周期回顾以 SQLite 只读方式打开已有数据库，不会创建、迁移或修改原始记录；没有匹配项时，终端和 Markdown 会显示“未找到匹配的记忆。”，JSON 则返回 `count: 0` 和空的 `groups` 数组。若数据库尚不存在或结构需要升级，命令会提示原因；请先运行其他常规记忆命令完成初始化或升级。不确定环境是否正常时，可用临时 SQLite 数据库运行真实 CLI，验证日期筛选、来源展示、空结果和原记忆不变：
 
 ```sh
 uv run python scripts/smoke_memory_period_review.py

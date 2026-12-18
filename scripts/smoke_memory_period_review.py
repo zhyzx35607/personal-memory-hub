@@ -27,6 +27,14 @@ FIXTURES = (
         None,
     ),
     (
+        "before_adjacent",
+        "Outside adjacent day before period",
+        "This memory is on the day before the requested period.",
+        "2025-06-09T23:59:59+00:00",
+        (),
+        None,
+    ),
+    (
         "start",
         "Period start boundary",
         "The period starts with this complete body.\nThe second line must remain visible.",
@@ -48,6 +56,14 @@ FIXTURES = (
         "The period ends with this complete body.",
         "2025-06-12T23:59:59+00:00",
         ("period-review",),
+        None,
+    ),
+    (
+        "after_adjacent",
+        "Outside adjacent day after period",
+        "This memory is on the day after the requested period.",
+        "2025-06-13T00:00:00+00:00",
+        (),
         None,
     ),
     (
@@ -120,17 +136,29 @@ def add_fixtures(database: Path) -> dict[str, dict[str, int | str]]:
     return fixtures
 
 
-def database_snapshot(database: Path) -> tuple[tuple[tuple[object, ...], ...], ...]:
+def database_snapshot(database: Path) -> tuple[object, ...]:
     with sqlite3.connect(database) as connection:
-        notes = tuple(tuple(row) for row in connection.execute("SELECT * FROM notes ORDER BY id"))
-        tags = tuple(tuple(row) for row in connection.execute("SELECT * FROM tags ORDER BY id"))
-        note_tags = tuple(
+        schema = tuple(
             tuple(row)
             for row in connection.execute(
-                "SELECT * FROM note_tags ORDER BY note_id, tag_id"
+                "SELECT type, name, tbl_name, sql FROM sqlite_master "
+                "ORDER BY type, name"
             )
         )
-    return notes, tags, note_tags
+        rows = tuple(
+            (
+                table,
+                tuple(tuple(row) for row in connection.execute(f'SELECT * FROM "{table}"')),
+            )
+            for table in (
+                "notes", "tags", "note_tags", "bookmark_folders", "knowledge_links",
+                "notes_fts", "sqlite_sequence",
+            )
+            if connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+            ).fetchone()
+        )
+    return schema, rows
 
 
 def assert_in_range_content(
@@ -152,6 +180,28 @@ def assert_in_range_content(
         title = str(fixtures[key]["title"])
         if title in rendered:
             raise AssertionError(f"{context} unexpectedly includes out-of-range title {title!r}")
+    for key in ("before_adjacent", "after_adjacent"):
+        title = str(fixtures[key]["title"])
+        if title in rendered:
+            raise AssertionError(
+                f"{context} unexpectedly includes adjacent out-of-range title {title!r}"
+            )
+
+
+def assert_week_content(
+    rendered: str,
+    fixtures: dict[str, dict[str, int | str]],
+    *,
+    context: str,
+) -> None:
+    for key in ("before_adjacent", "start", "middle", "end", "after_adjacent"):
+        title = str(fixtures[key]["title"])
+        if title not in rendered:
+            raise AssertionError(f"{context} is missing in-week title {title!r}")
+    for key in ("before", "after"):
+        title = str(fixtures[key]["title"])
+        if title in rendered:
+            raise AssertionError(f"{context} unexpectedly includes out-of-week title {title!r}")
 
 
 def run_smoke() -> None:
@@ -220,7 +270,7 @@ def run_smoke() -> None:
             "--timezone",
             "UTC",
         )
-        assert_in_range_content(weekly.stdout, fixtures, context="Weekly terminal review")
+        assert_week_content(weekly.stdout, fixtures, context="Weekly terminal review")
         if "2025-06-09 至 2025-06-15" not in weekly.stdout:
             raise AssertionError("Weekly terminal review is missing the anchor week bounds")
         if SOURCE_URL not in weekly.stdout:

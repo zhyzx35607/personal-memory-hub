@@ -27,21 +27,29 @@ def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]
     )
 
 
-def database_snapshot(database: Path) -> tuple[tuple[tuple[object, ...], ...], ...]:
+def database_snapshot(database: Path) -> tuple[object, ...]:
     with sqlite3.connect(database) as connection:
-        notes = tuple(
-            tuple(row)
-            for row in connection.execute("SELECT * FROM notes ORDER BY id").fetchall()
-        )
-        tags = tuple(
+        schema = tuple(
             tuple(row)
             for row in connection.execute(
-                "SELECT note_tags.note_id, tags.name FROM note_tags "
-                "JOIN tags ON tags.id = note_tags.tag_id "
-                "ORDER BY note_tags.note_id, tags.name"
+                "SELECT type, name, tbl_name, sql FROM sqlite_master "
+                "ORDER BY type, name"
             ).fetchall()
         )
-    return notes, tags
+        rows = tuple(
+            (
+                table,
+                tuple(tuple(row) for row in connection.execute(f'SELECT * FROM "{table}"')),
+            )
+            for table in (
+                "notes", "tags", "note_tags", "bookmark_folders", "knowledge_links",
+                "notes_fts", "sqlite_sequence",
+            )
+            if connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+            ).fetchone()
+        )
+    return schema, rows
 
 
 def test_custom_period_includes_both_boundaries_and_exports_filtered_markdown(
@@ -70,7 +78,20 @@ def test_custom_period_includes_both_boundaries_and_exports_filtered_markdown(
     )
     store.add("outside before", created_at="2025-06-09T23:59:59+00:00")
     store.add("outside after", created_at="2025-06-13T00:00:00+00:00")
+    legacy_bookmark, _ = store.add_bookmark(
+        "Legacy bookmark needing normalization",
+        "https://example.test/legacy-bookmark",
+        "legacy/folder",
+    )
     store.close()
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "UPDATE notes SET created_at = '2025-06-09T23:59:59+00:00', folder_path = '', "
+            "bookmark_folder = 'legacy/folder', "
+            "bookmark_folders_json = '[]', bookmark_titles_json = '[]', "
+            "bookmark_note = '', content = 'Legacy body needing normalization' WHERE id = ?",
+            (legacy_bookmark["id"],),
+        )
     before = database_snapshot(database)
     destination = tmp_path / "exports" / "period.md"
 
@@ -107,6 +128,23 @@ def test_custom_period_includes_both_boundaries_and_exports_filtered_markdown(
     assert "https://example.test/origin" in markdown
     assert f"{start['id']}" in markdown
     assert database_snapshot(database) == before
+
+
+def test_period_review_rejects_missing_database_without_creating_it(tmp_path: Path) -> None:
+    database = tmp_path / "missing.sqlite3"
+
+    result = run_cli(
+        database,
+        "period-review",
+        "--from",
+        "2025-06-10",
+        "--to",
+        "2025-06-12",
+    )
+
+    assert result.returncode == 2
+    assert "记忆数据库不存在" in result.stderr
+    assert not database.exists()
 
 
 def test_week_mode_uses_anchor_week_and_occurrence_dates_in_json(tmp_path: Path) -> None:
