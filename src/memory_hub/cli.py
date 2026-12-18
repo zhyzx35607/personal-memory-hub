@@ -923,7 +923,8 @@ def _print_markdown_preview(
 
     print(f"导入预览（{len(previews)} 个 Markdown 文件）：", file=file)
     for preview in previews:
-        print(f"\n文件：{preview['filename']}", file=file)
+        source_file = preview.get("source_file") or preview.get("filename", "（未知文件）")
+        print(f"\n文件：{source_file}", file=file)
         if preview.get("error"):
             print(f"  预览失败：{preview['error']}", file=file)
             continue
@@ -955,7 +956,7 @@ def _print_markdown_import_results(results: list[dict[str, object]]) -> None:
         f"跳过 {len(skipped)} 个，失败 {len(failures)} 个。"
     )
     for result in results:
-        filename = result.get("filename", "（未知文件）")
+        filename = result.get("source_file") or result.get("filename", "（未知文件）")
         if result.get("error"):
             print(f"- {filename}：导入失败：{result['error']}")
         elif result in skipped:
