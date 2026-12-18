@@ -425,6 +425,17 @@ def build_parser() -> argparse.ArgumentParser:
     period_review.add_argument("--out", "-o", type=Path, help="将 Markdown 写入此文件")
     _add_common_options(period_review)
 
+    topic_pack = commands.add_parser(
+        "topic-pack", help="预览主题记忆并导出明确选择的交接包"
+    )
+    topic_pack.add_argument("query", help="主题关键词")
+    topic_pack.add_argument(
+        "--id", dest="memory_ids", type=_parse_positive_id, action="append", default=[],
+        metavar="ID", help="选择要导出的记忆编号；可重复指定",
+    )
+    topic_pack.add_argument("--out", type=Path, help="Markdown 交接包输出路径；仅导出时需要")
+    _add_common_options(topic_pack)
+
     on_this_day = commands.add_parser(
         "on-this-day", help="按记录日期重新发现往年同日的记忆"
     )
@@ -3227,6 +3238,80 @@ def _run_memory_pack(args: argparse.Namespace, store: MemoryStore, db_path: str 
         return 2
 
 
+def _run_topic_pack(args: argparse.Namespace, db_path: str | Path) -> int:
+    from memory_hub.export import export_memories, render_topic_handoff_markdown
+
+    try:
+        store = MemoryStore(db_path, read_only=True)
+        try:
+            candidates = store.search(args.query, limit=None)
+            if not candidates:
+                print("没有找到符合条件的记忆。可尝试更换主题关键词后重试。")
+                return 0
+
+            print(f"主题「{args.query}」的候选记忆（{len(candidates)} 条）：")
+            for memory in candidates:
+                title = str(memory.get("title") or f"记忆 #{memory['id']}")
+                snippet = str(memory.get("snippet") or "").strip()
+                print(f"- #{memory['id']} {title}")
+                if snippet:
+                    print(f"  匹配片段（检索摘录，非摘要）：{snippet}")
+                if memory.get("created_at"):
+                    print(f"  记录时间：{memory['created_at']}")
+                for field, label in (
+                    ("source_url", "来源网址"),
+                    ("source_file", "来源文件"),
+                    ("source_conversation_id", "来源对话"),
+                    ("source_conversation_branch", "来源对话分支"),
+                ):
+                    if memory.get(field):
+                        print(f"  {label}：{memory[field]}")
+
+            selected_ids = list(dict.fromkeys(args.memory_ids))
+            if not selected_ids:
+                print("请根据编号使用 --id 选择要导出的记忆；尚未创建输出文件。")
+                return 0
+
+            candidate_ids = {int(memory["id"]) for memory in candidates}
+            invalid_ids = [memory_id for memory_id in selected_ids if memory_id not in candidate_ids]
+            if invalid_ids:
+                invalid_list = "、".join(str(memory_id) for memory_id in invalid_ids)
+                print(
+                    f"错误：所选记忆编号不属于当前主题候选：{invalid_list}",
+                    file=sys.stderr,
+                )
+                return 2
+
+            if args.out is None:
+                print("错误：选择记忆后，请使用 --out 指定 Markdown 输出文件。", file=sys.stderr)
+                return 2
+            if _export_destination_is_database(args.out, db_path):
+                print("错误：输出文件不能与 SQLite 数据库相同。", file=sys.stderr)
+                return 2
+
+            records = export_memories(
+                store,
+                query=args.query,
+                ids=selected_ids,
+                limit=None,
+            )
+            if [int(record["id"]) for record in records] != selected_ids:
+                print("错误：主题候选已发生变化，请重新预览后选择。", file=sys.stderr)
+                return 2
+
+            rendered = render_topic_handoff_markdown(args.query, records)
+            destination = args.out.expanduser()
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(rendered, encoding="utf-8")
+            print(f"已导出 {len(records)} 条记忆到：{destination}")
+            return 0
+        finally:
+            store.close()
+    except (OSError, sqlite3.Error, ValueError, TypeError) as error:
+        print(f"错误：{error}", file=sys.stderr)
+        return 2
+
+
 def _run_context_card(args: argparse.Namespace, db_path: str | Path) -> int:
     from memory_hub.context_cards import build_context_card
 
@@ -3742,6 +3827,8 @@ def main(argv: list[str] | None = None) -> int:
             people_args.insert(0, "--json")
         return people_main(people_args)
     db_path = getattr(args, "db_path", None) or default_db_path()
+    if args.command == "topic-pack":
+        return _run_topic_pack(args, db_path)
     if args.command in {"reading", "reading-queue"}:
         return _run_reading_command(args, db_path)
     if args.command == "links":
