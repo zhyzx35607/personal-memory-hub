@@ -462,6 +462,161 @@ def test_cli_add_saves_an_explicit_record_time_for_historical_memories(tmp_path:
     assert record["tags"] == ["旅行"]
 
 
+def test_cli_on_this_day_defaults_to_historical_same_day_and_uses_snippets(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "on-this-day.sqlite3"
+    long_content = "这是一段很长的历史记录正文，用于确认回顾结果只展示摘要。" * 20
+
+    records = {}
+    for key, content, created_at in (
+        (
+            "historical",
+            long_content,
+            "2020-06-12T09:00:00+00:00",
+        ),
+        (
+            "current_year",
+            "今年的同日记录",
+            "2026-06-12T09:00:00+00:00",
+        ),
+        (
+            "future_year",
+            "未来年的同日记录",
+            "2027-06-12T09:00:00+00:00",
+        ),
+        (
+            "adjacent_date",
+            "相邻日期的记录",
+            "2020-06-13T09:00:00+00:00",
+        ),
+    ):
+        arguments = [
+            "add",
+            content,
+            "--title",
+            key,
+            "--created-at",
+            created_at,
+        ]
+        if key == "historical":
+            arguments.extend(("--tag", "旅行", "--tag", "照片"))
+        added = run_cli(database, *arguments, "--json")
+        assert added.returncode == 0, added.stderr
+        records[key] = json.loads(added.stdout)
+
+    reviewed = run_cli(
+        database,
+        "on-this-day",
+        "--date",
+        "2026-06-12",
+        "--json",
+    )
+
+    assert reviewed.returncode == 0, reviewed.stderr
+    payload = json.loads(reviewed.stdout)
+    assert payload["date"] == "2026-06-12"
+    assert payload["count"] == 1
+    assert [group["year"] for group in payload["groups"]] == [2020]
+    items = [item for group in payload["groups"] for item in group["items"]]
+    assert [item["id"] for item in items] == [records["historical"]["id"]]
+    match = items[0]
+    assert set(payload) == {"date", "count", "groups"}
+    assert set(match) == {"id", "title", "effective_date", "snippet", "tags"}
+    assert match["effective_date"] == "2020-06-12"
+    assert match["title"] == "historical"
+    assert match["tags"] == ["旅行", "照片"]
+    assert "content" not in match
+    assert match["snippet"].startswith(long_content[:100])
+    assert len(match["snippet"]) < len(long_content)
+    assert records["current_year"]["id"] not in {item["id"] for item in items}
+    assert records["future_year"]["id"] not in {item["id"] for item in items}
+    assert records["adjacent_date"]["id"] not in {item["id"] for item in items}
+
+    displayed = run_cli(database, "on-this-day", "--date", "2026-06-12")
+
+    assert displayed.returncode == 0, displayed.stderr
+    assert "historical" in displayed.stdout
+    assert match["snippet"] in displayed.stdout
+    assert "标签" in displayed.stdout
+    assert "旅行" in displayed.stdout
+    assert "照片" in displayed.stdout
+    assert long_content not in displayed.stdout
+    assert f"memory-hub show {records['historical']['id']}" in displayed.stdout
+
+    empty = run_cli(database, "on-this-day", "--date", "2026-07-01")
+
+    assert empty.returncode == 0, empty.stderr
+    assert "未找到 2026-07-01 之前年份的往年今日记忆。" in empty.stdout
+
+
+def test_cli_on_this_day_matches_historical_february_29_records(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "on-this-day-leap-day.sqlite3"
+    records = {}
+    for key, content, created_at in (
+        ("historical", "闰日历史记录", "2020-02-29T09:00:00+00:00"),
+        ("current_year", "今年的闰日记录", "2024-02-29T09:00:00+00:00"),
+        ("adjacent_date", "相邻日期记录", "2020-03-01T09:00:00+00:00"),
+    ):
+        added = run_cli(
+            database,
+            "add",
+            content,
+            "--title",
+            key,
+            "--created-at",
+            created_at,
+            "--json",
+        )
+        assert added.returncode == 0, added.stderr
+        records[key] = json.loads(added.stdout)
+
+    reviewed = run_cli(
+        database,
+        "on-this-day",
+        "--date",
+        "2024-02-29",
+        "--json",
+    )
+
+    assert reviewed.returncode == 0, reviewed.stderr
+    payload = json.loads(reviewed.stdout)
+    items = [item for group in payload["groups"] for item in group["items"]]
+    assert payload["count"] == 1
+    assert [item["id"] for item in items] == [records["historical"]["id"]]
+    assert items[0]["effective_date"] == "2020-02-29"
+    assert records["current_year"]["id"] not in {item["id"] for item in items}
+    assert records["adjacent_date"]["id"] not in {item["id"] for item in items}
+
+
+def test_cli_on_this_day_rejects_invalid_date_removed_mode_and_timezone(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "on-this-day-errors.sqlite3"
+
+    invalid_date = run_cli(database, "on-this-day", "--date", "2026-02-30")
+    assert invalid_date.returncode == 2
+    assert "日期必须采用 YYYY-MM-DD 格式" in invalid_date.stderr
+
+    invalid_mode = run_cli(database, "on-this-day", "--mode", "day")
+    assert invalid_mode.returncode == 2
+    assert "unrecognized arguments" in invalid_mode.stderr
+    assert "--mode" in invalid_mode.stderr
+
+    invalid_timezone = run_cli(
+        database,
+        "on-this-day",
+        "--date",
+        "2026-06-12",
+        "--timezone",
+        "Mars/Olympus_Mons",
+    )
+    assert invalid_timezone.returncode == 2
+    assert "错误：时区必须是有效的 IANA 时区名称" in invalid_timezone.stderr
+
+
 def test_cli_exports_selected_memories_to_markdown(tmp_path: Path) -> None:
     database = tmp_path / "markdown-bundle.sqlite3"
     destination = tmp_path / "archive" / "selected.md"

@@ -376,6 +376,23 @@ def build_parser() -> argparse.ArgumentParser:
     timeline.add_argument("--out", type=Path, help="将 Markdown 写入此文件")
     _add_common_options(timeline)
 
+    on_this_day = commands.add_parser(
+        "on-this-day", help="按记录日期重新发现往年同日的记忆"
+    )
+    on_this_day.add_argument(
+        "--date", dest="review_date", type=_parse_export_date,
+        help="回顾日期（YYYY-MM-DD）；省略时使用本地今天",
+    )
+    on_this_day.add_argument(
+        "--tag", "-t", action="append", default=[],
+        help="按标签筛选；可重复指定多个标签，结果须同时包含全部标签",
+    )
+    on_this_day.add_argument(
+        "--timezone", dest="timezone_name",
+        help="用于换算记录日期的 IANA 时区名称；省略时使用本地时区",
+    )
+    _add_common_options(on_this_day)
+
     weekly_digest = commands.add_parser(
         "weekly-digest", help="按日期范围汇总新收藏并导出个人知识周报"
     )
@@ -1910,6 +1927,66 @@ def _run_timeline(
     return 0
 
 
+def _run_on_this_day(args: argparse.Namespace, store: MemoryStore) -> int:
+    from memory_hub.on_this_day import on_this_day_review
+
+    review = on_this_day_review(
+        store,
+        args.review_date,
+        mode="day",
+        tags=args.tag,
+        timezone_name=args.timezone_name,
+    )
+
+    review_year = int(str(review["date"])[:4])
+    historical_groups: list[dict[str, object]] = []
+    for group in review["groups"]:
+        if int(group["year"]) >= review_year:
+            continue
+        items: list[dict[str, object]] = []
+        for item in group["items"]:
+            items.append(
+                {
+                    "id": item.get("id"),
+                    "title": item.get("title"),
+                    "effective_date": item.get("effective_date"),
+                    "snippet": item.get("snippet"),
+                    "tags": item.get("tags") or [],
+                }
+            )
+        if items:
+            historical_groups.append({"year": group["year"], "items": items})
+    review = {
+        "date": review["date"],
+        "count": sum(len(group["items"]) for group in historical_groups),
+        "groups": historical_groups,
+    }
+
+    if args.json_output:
+        _print_json(review)
+        return 0
+
+    print(f"往年今日：{review['date']}，共 {review['count']} 条记忆")
+    if not review["count"]:
+        print(f"未找到 {review['date']} 之前年份的往年今日记忆。")
+        return 0
+
+    for group in review["groups"]:
+        print(f"\n{group['year']} 年")
+        for item in group["items"]:
+            identifier = item.get("id")
+            title = str(item.get("title") or "（无标题）")
+            effective_date = item.get("effective_date") or review["date"]
+            print(f"#{identifier}  {effective_date}  {title}")
+            tags = item.get("tags") or []
+            print(f"  标签：{'、'.join(str(tag) for tag in tags) if tags else '无'}")
+            snippet = str(item.get("snippet") or "")
+            print(f"  摘要：{snippet or '（正文为空）'}")
+            print(f"  详情：memory-hub show {identifier}")
+            print()
+    return 0
+
+
 def _format_chat_message(message: dict[str, object]) -> str:
     role = str(message.get("speaker") or message.get("role") or "Unknown")
     content = str(message.get("content") or "")
@@ -3401,6 +3478,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "timeline":
             return _run_timeline(args, store, parser)
+        if args.command == "on-this-day":
+            return _run_on_this_day(args, store)
         if args.command == "weekly-digest":
             from memory_hub.weekly_digest import build_digest, render_markdown
 
@@ -3580,7 +3659,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             prefix = "错误：" if args.command in {
                 "archive", "archived", "export", "export-markdown", "import-bookmarks",
-                "restore", "weekly-digest",
+                "restore", "weekly-digest", "on-this-day",
             } else "error: "
             print(f"{prefix}{error}", file=sys.stderr)
         return 2

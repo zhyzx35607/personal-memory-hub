@@ -30,9 +30,12 @@ def _review_date(value: date | str | None, timezone: ZoneInfo | None) -> date:
     if isinstance(value, date):
         return value
     try:
-        return date.fromisoformat(value)
+        parsed = date.fromisoformat(value)
     except (TypeError, ValueError) as error:
         raise ValueError("回顾日期必须是 YYYY-MM-DD 格式") from error
+    if parsed.isoformat() != value:
+        raise ValueError("回顾日期必须是 YYYY-MM-DD 格式")
+    return parsed
 
 
 def _selected_tags(tags: Iterable[str] | str | None) -> list[str]:
