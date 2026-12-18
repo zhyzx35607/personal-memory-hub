@@ -77,7 +77,7 @@ class MemoryStore:
         self.db_path = str(path) if str(path) == ":memory:" else str(Path(path).expanduser())
         self.read_only = read_only
         if self.read_only and self.db_path == ":memory:":
-            raise ValueError("周期回顾只支持现有 SQLite 文件，请通过 --db 指定数据库路径。")
+            raise ValueError("只读模式仅支持现有 SQLite 文件，请通过 --db 指定数据库路径。")
         self._memory_connection = (
             sqlite3.connect(":memory:", timeout=30)
             if self.db_path == ":memory:" and not self.read_only
@@ -251,7 +251,7 @@ class MemoryStore:
             details = "、".join(missing)
             raise ValueError(
                 f"记忆数据库结构不兼容，缺少必要字段：{details}。"
-                "请先使用常规记忆命令完成数据库升级，再运行周期回顾。"
+                "请先使用常规记忆命令完成数据库升级。"
             )
 
     @contextmanager

@@ -1851,34 +1851,36 @@ def _format_search_card(card: dict[str, object]) -> str:
     return "\n".join(rendered)
 
 
+def _source_context_not_found(memory_id: int) -> int:
+    print(f"未找到编号为 {memory_id} 的记忆。", file=sys.stderr)
+    return 1
+
+
 def _run_source_context(args: argparse.Namespace, store: MemoryStore) -> int:
     context = store.source_context(args.id)
     if context is None:
-        print(f"未找到编号为 {args.id} 的记忆。", file=sys.stderr)
-        return 1
+        return _source_context_not_found(args.id)
 
     source_field = context.get("source_field")
     source_value = context.get("source_value")
     records = context.get("records", [])
     has_source = bool(source_field) and source_value not in (None, "") and bool(records)
+    message = None
     if not has_source:
-        result = dict(context)
-        result["message"] = "该记忆没有来源信息，无法查找同源记录。"
-        if args.json_output:
-            _print_json(result)
-        else:
-            print("该记忆没有来源信息，无法查找同源记录。")
-    elif args.json_output:
-        _print_json(context)
-        return 0
+        message = "该记忆没有来源信息，无法查找同源记录。"
+    elif len(records) == 1:
+        message = "该来源仅有当前记忆，没有同源前后记录。"
 
     if args.json_output:
+        _print_json({**context, "message": message} if message else context)
         return 0
 
     if has_source:
         print(f"来源上下文（记忆 #{args.id}）")
         print(f"来源字段：{source_field}")
         print(f"来源值：{source_value}")
+    if message:
+        print(message)
     for record in records:
         marker = "【当前命中项】 " if record.get("id") == args.id else ""
         print(f"\n{marker}#{record.get('id')}")
@@ -4016,12 +4018,18 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             preview_store.close()
 
-    if args.command in {"timeline", "period-review"}:
+    if args.command in {"timeline", "period-review", "source-context"}:
         try:
+            if args.command == "source-context" and (
+                str(db_path) == ":memory:" or not Path(db_path).expanduser().exists()
+            ):
+                return _source_context_not_found(args.id)
             store = MemoryStore(db_path, read_only=True)
             try:
                 if args.command == "timeline":
                     return _run_timeline(args, store, parser)
+                if args.command == "source-context":
+                    return _run_source_context(args, store)
                 return _run_period_review(args, store, parser)
             finally:
                 store.close()
@@ -4257,8 +4265,6 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"未找到记忆 #{args.id}。", file=sys.stderr)
                 return 1
             _print_result(result, args.json_output)
-        elif args.command == "source-context":
-            return _run_source_context(args, store)
         elif args.command == "duplicates":
             return _run_duplicates(args, store)
         elif args.command == "show":
