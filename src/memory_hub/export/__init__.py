@@ -142,9 +142,66 @@ def render_markdown(records: Iterable[Mapping[str, object]]) -> str:
     return "\n".join(sections).rstrip() + "\n"
 
 
+def render_topic_handoff_markdown(
+    query: str,
+    records: Iterable[Mapping[str, object]],
+) -> str:
+    """Render selected memory text with only its time and source context."""
+    records = list(records)
+    sections = [
+        "# 主题上下文交接包",
+        "",
+        f"主题：{_escape_markdown(query)}",
+        "",
+        "以下为所选记忆原文，未生成模型摘要。",
+    ]
+    if not records:
+        sections.extend(["", "没有找到符合条件的记忆。"])
+        return "\n".join(sections) + "\n"
+
+    source_fields = (
+        ("source_url", "来源网址"),
+        ("source_file", "来源文件"),
+        ("source_conversation_id", "来源对话"),
+        ("source_conversation_branch", "来源对话分支"),
+    )
+    for index, record in enumerate(records, start=1):
+        title = _single_line(record.get("title")) or f"记忆条目 {index}"
+        sections.extend(["", f"## {_escape_markdown(title)}", ""])
+        created_at = record.get("created_at")
+        if created_at not in (None, ""):
+            sections.append(f"- **记录时间：** {_escape_markdown(created_at)}")
+
+        rendered_sources = False
+        for field, label in source_fields:
+            source = record.get(field)
+            if source not in (None, ""):
+                sections.append(f"- **{label}：** {_escape_markdown(source)}")
+                rendered_sources = True
+        if not rendered_sources:
+            source = record.get("source")
+            if source not in (None, ""):
+                sections.append(f"- **来源：** {_escape_markdown(source)}")
+            else:
+                sections.append("- **来源：** 未记录")
+
+        content = record.get("content")
+        if content is None:
+            content = record.get("body", "")
+        if content not in (None, ""):
+            sections.extend(["", str(content)])
+
+    return "\n".join(sections).rstrip() + "\n"
+
+
 def render_json(records: Iterable[Mapping[str, object]]) -> str:
     """Serialize memory records as readable UTF-8 JSON text."""
     return json.dumps(list(records), ensure_ascii=False, indent=2) + "\n"
 
 
-__all__ = ["export_memories", "render_markdown", "render_json"]
+__all__ = [
+    "export_memories",
+    "render_markdown",
+    "render_topic_handoff_markdown",
+    "render_json",
+]
