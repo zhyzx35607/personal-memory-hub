@@ -1008,6 +1008,8 @@ memory-hub on-this-day --date 2025-12-30 --tag 旅行 --json
 
 命令行输出正文摘要；需要查看完整正文时，可使用输出中的 `memory-hub show <id>`。需要按指定时区换算记录日期时，可增加 `--timezone`，例如 `--timezone Asia/Shanghai`。
 
+运行 `uv run python scripts/smoke_memory_on_this_day.py` 可在临时 SQLite 数据库中通过真实 CLI 验证默认与指定日期、按年份分组、排除目标年及未来记录、相邻日期、空结果提示和闰日匹配；脚本仅使用合成记录并自动清理临时数据。
+
 在源码目录启动网页应用后，可从首页导航进入以上回顾页面：
 
 ```sh
