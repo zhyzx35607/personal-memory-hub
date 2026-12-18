@@ -16,7 +16,7 @@
 - 从任意记忆打开关系图，查看已有的人物、标签和显式记忆关联，也可展开根据本地内容匹配的相关记忆推荐。
 - 打开记忆详情时，根据标题、正文和标签在本地 SQLite 记录中查找相关旧记忆，并可隐藏当前不需要的推荐。
 - 导入浏览器书签 HTML，按标题和文件夹找回收藏网页，添加备注并打开原网址。
-- 预览并导入单个 Markdown 文件或目录中的本地笔记，逐文件报告导入结果；来源文件只记录文件名。
+- 预览并导入单个 Markdown 文件或目录中的本地笔记，逐文件报告导入结果；来源文件保存为文件名或相对于导入目录的路径。
 - 将 `memory-hub export` 生成的 Markdown 记忆归档导入另一 SQLite 数据库，保留原有记忆并显示新增数量。
 - 按周回看新增记忆、常用标签和关联人物，选择条目编写可编辑、可继续查看的周报；每条内容都能跳回原记忆。
 - 按日期范围汇总新收藏的网页和笔记，按类型与标签筛选，并导出保留原始链接的 Markdown 周报。
@@ -890,22 +890,89 @@ memory-hub import-chatgpt examples/conversation_import/conversations.json --appl
 
 ## 导入本地 Markdown 笔记
 
-可以导入单个 `.md` 文件，或递归导入目录中的 Markdown 笔记（扩展名不区分大小写）。每个文件生成一条记忆：标题优先使用首个一级标题，否则使用文件名（不含扩展名）；保留正文，并合并原有 front matter 标签与 `--tag` 指定的标签。记录的 `source_file` 仅保存文件名，不包含目录路径。
+`memory-hub import-markdown` 可以把一个 `.md` 文件或目录中的本地 Markdown 日记导入当前 SQLite 数据库。目录会递归扫描，扩展名不区分大小写，文件按路径排序后逐个处理。整个流程在本机完成，不需要模型服务或外部网络。
 
-先用 `--preview-only` 查看文件名、标题、正文和读取失败项，不写入记忆；省略该选项时，命令会显示预览，输入“是”或 `y` 才确认写入，其他输入取消。也可在核对预览后用 `--yes` 明确确认写入；非交互运行必须使用该选项。结果逐文件列出成功后的记忆编号或失败原因，单个文件失败不阻止其他文件导入，但命令会以退出码 `1` 提示部分失败；空目录只提示没有可导入文件。整个导入和查询过程均在本地完成，无需模型服务或外部网络。
+### 安装并准备示例文件
 
-在仓库根目录安装依赖后，可使用新建的临时数据库预览、导入并查询；以下命令不会写入默认个人数据库：
+在仓库根目录安装锁定依赖。项目需要 Python 3.10 或更高版本，推荐使用 `uv` 管理环境：
 
 ```sh
 uv sync --locked --group dev
-markdown_tmp="$(mktemp -d)"
-markdown_db="$markdown_tmp/memory.sqlite3"
-uv run memory-hub --db "$markdown_db" import-markdown ./notes/meeting.md --preview-only
-uv run memory-hub --db "$markdown_db" import-markdown ./notes/meeting.md --yes
-uv run memory-hub --db "$markdown_db" search "备份计划"
+uv run memory-hub --help
 ```
 
-要递归导入目录，请在预览和导入命令中都将 `./notes/meeting.md` 替换为 `./notes`；不要先导入文件再导入包含该文件的目录，以免重复导入。预览和导入须使用同一个数据库路径。用完后可删除 `$markdown_tmp` 临时目录。安装依赖后，也可在仓库根目录运行 `python scripts/smoke_markdown_note_import.py`，用自动清理的临时数据库验证完整流程。
+下面创建一个可重复使用的示例日记。`--db` 指定独立数据库，因此不会修改默认个人记忆库。预览、确认导入和查询必须使用同一个数据库路径：
+
+```sh
+mkdir -p notes
+cat > notes/2026-12-18-备份演练.md <<'EOF'
+---
+tags: [日记, 备份]
+---
+# 备份演练
+
+今天完成了离线恢复演练，确认周末前检查备份任务。
+EOF
+
+uv run memory-hub --db ./markdown-diary.sqlite3 import-markdown ./notes/2026-12-18-备份演练.md --preview-only
+```
+
+Markdown 文件使用 UTF-8 编码。文件开头可以放 YAML 风格的 front matter。`tags` 支持逗号分隔值、方括号列表或逐行 `- 标签`，导入时会与命令行的 `--tag` 合并。front matter 不会写入正文。首个一级标题会成为记忆标题并保留在正文中，没有一级标题时使用不含扩展名的文件名。front matter 中的 `title` 不会覆盖这个规则。文件名严格以有效的 `YYYY-MM-DD` 开头时，该日期会写入 `occurrence_date`，供按事件日期回顾使用。无法识别日期的文件仍可导入，预览会显示相应提示。
+
+### 预览、确认和取消导入
+
+`--preview-only` 只读取文件并打印文件名、标题、正文预览和读取错误，不会新增或修改任何记忆：
+
+```sh
+uv run memory-hub --db ./markdown-diary.sqlite3 import-markdown ./notes/ --preview-only
+```
+
+省略 `--preview-only` 和 `--yes` 时，命令会先显示同一份预览，再询问是否确认。输入 `是`、`y` 或 `yes` 才会写入，直接回车或其他输入都会取消：
+
+```sh
+uv run memory-hub --db ./markdown-diary.sqlite3 import-markdown ./notes/
+```
+
+脚本、CI 等非交互场景应使用 `--yes` 明确确认。`--tag` 可以为本次导入的每条记忆追加标签，也可以重复指定：
+
+```sh
+uv run memory-hub --db ./markdown-diary.sqlite3 import-markdown ./notes/ --yes --tag 个人日记 --tag 2026-12
+```
+
+导入结果会逐文件显示新记忆编号、跳过原因或失败原因。目录中某个文件读取失败时，其他可读文件仍会继续导入，命令以退出码 `1` 报告部分失败。空目录会显示没有可导入 Markdown。相同来源路径且导入内容、标题、标签和日期都未变化时，重复执行会跳过该文件并保持幂等。来源内容发生变化时会创建新的记忆记录，并保留原记录。
+
+### 查询导入的记忆
+
+从导入结果中取得编号后，可以用 `show` 查看完整记录，用 `search` 按关键词、标签或来源文件查询：
+
+```sh
+uv run memory-hub --db ./markdown-diary.sqlite3 search "离线恢复演练"
+uv run memory-hub --db ./markdown-diary.sqlite3 search --tag 日记
+uv run memory-hub --db ./markdown-diary.sqlite3 search "备份" --tag 备份 --source 2026-12-18-备份演练.md
+uv run memory-hub --db ./markdown-diary.sqlite3 show <记忆编号>
+```
+
+搜索关键词会匹配标题、正文和标签。重复指定 `--tag` 时必须同时包含所有标签。`--source` 会匹配记忆保存的来源网址、文件名或相对于 Markdown 导入目录的路径。单文件导入使用文件名作为来源，目录导入会保留目录内的相对路径，例如 `2026/12/2026-12-18-备份演练.md`。普通搜索默认隐藏已归档记录，可用 `--archive-status archived` 查看归档记录，或用 `--archive-status all` 查看全部记录。默认最多返回 20 条，使用 `--limit` 调整数量，`--json` 输出结构化结果：
+
+```sh
+uv run memory-hub --db ./markdown-diary.sqlite3 search "备份" --limit 50 --json
+```
+
+检索只读取已有记录，不会因为查询而新增、编辑或删除记忆。若数据库来自旧版本，首次打开时应用可能先完成必要的结构迁移。没有匹配项时，命令会显示没有找到符合当前搜索条件的记忆。
+
+### 文件处理规则
+
+- 传入单个 `.md` 文件时只处理该文件，传入目录时递归处理所有 Markdown 文件。
+- 文件必须能按 UTF-8 读取。无法读取的文件会单独报告错误，不会阻止其他文件。
+- 每个有效文件对应一条记忆，正文、标题、front matter 标签和 `--tag` 标签会一起保存。
+- 预览阶段不会写入记忆库。确认导入后才会写入，取消确认不会留下记录。
+- 导入成功后可以立即用 `search` 查询。相同来源路径的未变化文件会在再次导入时跳过。文件内容、标题、标签或日期发生变化时会新增一条记录，旧记录仍保留，应用按来源路径识别这类重复导入。
+
+仓库提供真实 CLI 烟雾测试，可验证单文件和递归目录、中文一级标题、front matter 标签、文件名日期、无法识别日期提示、空目录、预览只读、部分失败、重复导入幂等、内容变化后重新导入、导入后查询以及跨进程持久化。运行结束会自动清理临时数据库：
+
+```sh
+uv run python scripts/smoke_markdown_note_import.py
+```
 
 ## 导入浏览器书签
 
@@ -1109,7 +1176,7 @@ memory-hub review --date today
 memory-hub review --date today --promote <收件箱编号>
 ```
 
-Markdown 文件或目录也可以导入，每个文件成为一条记忆。YAML frontmatter 可提供标题和标签：
+Markdown 文件或目录也可以导入，每个文件成为一条记忆。YAML frontmatter 可提供标签，标题按正文首个一级标题或文件名确定：
 
 ```sh
 memory-hub import-markdown ./notes/
