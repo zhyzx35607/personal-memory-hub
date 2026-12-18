@@ -392,6 +392,39 @@ def build_parser() -> argparse.ArgumentParser:
     weekly_review.add_argument("--out", type=Path, help="将 Markdown 写入此文件")
     _add_common_options(weekly_review)
 
+    period_review = commands.add_parser(
+        "period-review", help="按自然周或自定义日期范围回顾记忆"
+    )
+    period_review.add_argument("query", nargs="?", default="", help="要查找的记忆文本")
+    period_review.add_argument(
+        "--week", type=_parse_export_date,
+        help="目标自然周中的任意日期（YYYY-MM-DD）；省略时回顾上一完整周",
+    )
+    period_review.add_argument(
+        "--from", "--after", dest="period_from", type=_parse_export_date,
+        help="自定义范围起始日期（包含，YYYY-MM-DD）",
+    )
+    period_review.add_argument(
+        "--to", "--before", dest="period_to", type=_parse_export_date,
+        help="自定义范围结束日期（包含，YYYY-MM-DD）",
+    )
+    period_review.add_argument("--tag", "-t", action="append", default=[], help="按标签筛选，可重复指定")
+    period_review.add_argument("--source", help="按来源筛选")
+    period_review.add_argument(
+        "--basis", choices=("capture", "occurrence"), default="capture",
+        help="按记录日期或事件日期筛选和分组（默认：capture）",
+    )
+    period_review.add_argument(
+        "--timezone", dest="timezone_name",
+        help="计算周期范围和记录日期时使用的 IANA 时区；省略时使用本地时区",
+    )
+    period_review.add_argument(
+        "--format", choices=("text", "markdown", "json"), default="text",
+        help="输出格式（默认：text）",
+    )
+    period_review.add_argument("--out", "-o", type=Path, help="将 Markdown 写入此文件")
+    _add_common_options(period_review)
+
     on_this_day = commands.add_parser(
         "on-this-day", help="按记录日期重新发现往年同日的记忆"
     )
@@ -2097,6 +2130,175 @@ def _run_weekly_review(
     return 0
 
 
+def _period_review_markdown(
+    value: dict[str, object],
+    period_start: date,
+    period_end: date,
+    timezone_name: str,
+    *,
+    period_type: str,
+    query: str,
+    tags: list[str],
+    source: str | None,
+) -> str:
+    basis_label = "事件日期" if value.get("basis") == "occurrence" else "记录日期"
+    count = int(value.get("count", 0))
+    period_label = "自然周" if period_type == "week" else "自定义日期范围"
+    lines = [
+        f"# 记忆周期回顾（按{basis_label}）",
+        "",
+        f"周期类型：{period_label}",
+        f"日期范围：{period_start.isoformat()} 至 {period_end.isoformat()}",
+        f"时区：{timezone_name}",
+    ]
+    if query:
+        lines.append(f"关键词：{query}")
+    if tags:
+        lines.append(f"标签筛选：{'、'.join(tags)}")
+    if source:
+        lines.append(f"来源筛选：{source}")
+    lines.append(f"共 {count} 条记忆")
+    for group in value.get("groups", []):
+        lines.extend(["", f"## {group.get('date', '日期未知')}"])
+        for record in group.get("results", []):
+            identifier = record.get("id")
+            title = str(record.get("title") or f"记忆 #{identifier}")
+            link_title = title.replace("\\", "\\\\").replace("]", "\\]")
+            created_at = str(record.get("created_at") or "记录时间不可用")
+            record_tags = record.get("tags") or []
+            tag_text = "、".join(str(tag) for tag in record_tags) if record_tags else "（无标签）"
+            lines.extend([
+                "",
+                f"### [{link_title}](/records/{identifier})",
+                f"记录编号：{identifier}",
+                f"记录时间：{created_at}",
+                f"标签：{tag_text}",
+                *_timeline_source_lines(record),
+                "",
+                "正文：",
+                "",
+                str(record.get("content") or "（正文为空）"),
+            ])
+    if count == 0:
+        lines.extend(["", "未找到匹配的记忆。"])
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _run_period_review(
+    args: argparse.Namespace, store: MemoryStore, parser: argparse.ArgumentParser
+) -> int:
+    custom_range = args.period_from is not None or args.period_to is not None
+    if args.week is not None and custom_range:
+        parser.error("--week 不能与 --from/--to（或 --after/--before）同时使用")
+    if custom_range and (args.period_from is None or args.period_to is None):
+        parser.error("自定义周期必须同时指定 --from 和 --to")
+    if args.out and args.json_output:
+        parser.error("--out 不能与 --json 同时使用")
+    if args.out and args.format != "markdown":
+        parser.error("使用 --out 时必须指定 --format markdown")
+
+    timezone_name = args.timezone_name or _local_timezone_name()
+    selected_timezone = None
+    if timezone_name:
+        try:
+            selected_timezone = ZoneInfo(timezone_name)
+        except (ValueError, ZoneInfoNotFoundError):
+            parser.error("时区必须是有效的 IANA 时区名称")
+
+    period_type = "week"
+    if args.week is not None:
+        anchor = date.fromisoformat(args.week)
+        period_start = anchor - timedelta(days=anchor.weekday())
+        period_end = period_start + timedelta(days=6)
+    elif custom_range:
+        period_type = "custom"
+        period_start = date.fromisoformat(args.period_from)
+        period_end = date.fromisoformat(args.period_to)
+        if period_start > period_end:
+            parser.error("起始日期 --from 不能晚于结束日期 --to")
+    else:
+        local_today = (
+            datetime.now(selected_timezone).date()
+            if selected_timezone is not None
+            else datetime.now().astimezone().date()
+        )
+        period_end = local_today - timedelta(days=local_today.weekday() + 1)
+        period_start = period_end - timedelta(days=6)
+
+    output_timezone = (
+        timezone_name
+        or _local_timezone_name()
+        or f"系统本地时区（{datetime.now().astimezone().tzinfo}）"
+    )
+    timeline = store.timeline(
+        args.query,
+        tags=args.tag,
+        after=period_start.isoformat(),
+        before=period_end.isoformat(),
+        source=args.source,
+        basis=args.basis,
+        limit=None,
+        timezone_name=timezone_name,
+    )
+    review: dict[str, object] = {
+        "period_type": period_type,
+        "period_start": period_start.isoformat(),
+        "period_end": period_end.isoformat(),
+        "timezone": output_timezone,
+        "basis": args.basis,
+        "query": args.query,
+        "tags": args.tag,
+        "source": args.source,
+        "count": timeline["count"],
+        "groups": timeline["groups"],
+    }
+    if period_type == "week":
+        review["week_start"] = period_start.isoformat()
+        review["week_end"] = period_end.isoformat()
+
+    if args.json_output or args.format == "json":
+        _print_json(review)
+    elif args.format == "markdown":
+        markdown = _period_review_markdown(
+            timeline,
+            period_start,
+            period_end,
+            output_timezone,
+            period_type=period_type,
+            query=args.query,
+            tags=args.tag,
+            source=args.source,
+        )
+        if args.out:
+            destination = args.out.expanduser()
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(markdown, encoding="utf-8")
+            print(f"已将周期回顾 Markdown 写入：{destination}")
+        else:
+            print(markdown, end="")
+    else:
+        basis_label = "事件日期" if args.basis == "occurrence" else "记录日期"
+        print(f"按{basis_label}回顾：{period_start.isoformat()} 至 {period_end.isoformat()}（{output_timezone}）")
+        print(f"共 {timeline['count']} 条记忆")
+        if not timeline["count"]:
+            print("未找到匹配的记忆。")
+        for group in timeline["groups"]:
+            print(f"\n{group['date']}")
+            for record in group["results"]:
+                identifier = record.get("id")
+                title = str(record.get("title") or f"记忆 #{identifier}")
+                print(f"#{identifier}  {_timeline_created_at(record)}  {title}")
+                tags = record.get("tags") or []
+                print(f"  标签：{'、'.join(str(tag) for tag in tags) if tags else '（无标签）'}")
+                for source_line in _timeline_source_lines(record):
+                    print(f"  {source_line}")
+                print("  正文：")
+                content = str(record.get("content") or "")
+                print("\n".join(f"  {line}" for line in content.splitlines()) or "  （正文为空）")
+                print()
+    return 0
+
+
 def _run_on_this_day(args: argparse.Namespace, store: MemoryStore) -> int:
     from memory_hub.on_this_day import on_this_day_review
 
@@ -3554,7 +3756,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "backup":
         return _run_backup(args, db_path)
 
-    if (args.command in {"export", "weekly-review"} and args.out is not None
+    if (args.command in {"export", "weekly-review", "period-review"} and args.out is not None
             and _export_destination_is_database(args.out, db_path)):
         print("错误：导出文件不能与 SQLite 数据库相同。", file=sys.stderr)
         return 2
@@ -3565,6 +3767,17 @@ def main(argv: list[str] | None = None) -> int:
             return _run_markdown_import(args, preview_store)
         finally:
             preview_store.close()
+
+    if args.command == "period-review":
+        try:
+            store = MemoryStore(db_path, read_only=True)
+            try:
+                return _run_period_review(args, store, parser)
+            finally:
+                store.close()
+        except (OSError, sqlite3.Error, ValueError) as error:
+            print(f"错误：{error}", file=sys.stderr)
+            return 2
 
     store = MemoryStore(db_path)
     try:

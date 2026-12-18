@@ -72,12 +72,22 @@ def _fts_query(query: str) -> str:
 class MemoryStore:
     """A small SQLite-backed collection of searchable memory records."""
 
-    def __init__(self, db_path: str | Path | None = None):
+    def __init__(self, db_path: str | Path | None = None, *, read_only: bool = False):
         path = db_path if db_path is not None else default_db_path()
         self.db_path = str(path) if str(path) == ":memory:" else str(Path(path).expanduser())
+        self.read_only = read_only
+        if self.read_only and self.db_path == ":memory:":
+            raise ValueError("周期回顾只支持现有 SQLite 文件，请通过 --db 指定数据库路径。")
         self._memory_connection = (
-            sqlite3.connect(":memory:", timeout=30) if self.db_path == ":memory:" else None
+            sqlite3.connect(":memory:", timeout=30)
+            if self.db_path == ":memory:" and not self.read_only
+            else None
         )
+        if self.read_only:
+            if not Path(self.db_path).is_file():
+                raise ValueError(f"记忆数据库不存在：{self.db_path}")
+            self._validate_read_only_schema()
+            return
         if self._memory_connection is None:
             Path(self.db_path).expanduser().parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as connection:
@@ -212,9 +222,47 @@ class MemoryStore:
                 """
             )
 
+    def _validate_read_only_schema(self) -> None:
+        required_columns = {
+            "notes": {
+                "id", "title", "content", "created_at", "updated_at", "people_json",
+                "project", "record_type", "source_url", "folder_path",
+                "source_conversation_id", "source_conversation_branch", "source_file",
+                "conversation_messages", "occurrence_date", "bookmark_folder",
+                "bookmark_folders_json", "bookmark_titles_json", "bookmark_note",
+                "pinned_at", "expires_on", "reviewed_at", "archived_at",
+            },
+            "tags": {"id", "name"},
+            "note_tags": {"note_id", "tag_id"},
+            "bookmark_folders": {"note_id", "folder_path"},
+            "notes_fts": {"title", "content", "people", "project", "record_type", "folder_path"},
+        }
+        with self._connection() as connection:
+            missing: list[str] = []
+            for table, expected_columns in required_columns.items():
+                columns = {
+                    str(row["name"])
+                    for row in connection.execute(f"PRAGMA table_info({table})")
+                }
+                missing.extend(
+                    f"{table}.{column}" for column in sorted(expected_columns - columns)
+                )
+        if missing:
+            details = "、".join(missing)
+            raise ValueError(
+                f"记忆数据库结构不兼容，缺少必要字段：{details}。"
+                "请先使用常规记忆命令完成数据库升级，再运行周期回顾。"
+            )
+
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
-        connection = self._memory_connection or sqlite3.connect(self.db_path, timeout=30)
+        if self._memory_connection is not None:
+            connection = self._memory_connection
+        elif self.read_only:
+            uri = f"{Path(self.db_path).resolve().as_uri()}?mode=ro"
+            connection = sqlite3.connect(uri, timeout=30, uri=True)
+        else:
+            connection = sqlite3.connect(self.db_path, timeout=30)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         try:
