@@ -890,7 +890,7 @@ memory-hub import-chatgpt examples/conversation_import/conversations.json --appl
 
 ## 导入本地 Markdown 笔记
 
-`memory-hub import-markdown` 可以把一个 `.md` 文件或目录中的本地 Markdown 日记导入当前 SQLite 数据库。目录会递归扫描，扩展名不区分大小写，文件按路径排序后逐个处理。整个流程在本机完成，不需要模型服务或外部网络。
+`memory-hub import-markdown` 可以把一个 `.md` 文件或目录中的本地 Markdown 日记导入当前 SQLite 数据库。目录会递归扫描，扩展名不区分大小写，文件按路径排序后逐个处理。整个流程只读取本地 Markdown 并写入本地 SQLite，不调用模型、不连接外部服务或网络。
 
 ### 安装并准备示例文件
 
@@ -901,23 +901,55 @@ uv sync --locked --group dev
 uv run memory-hub --help
 ```
 
-下面创建一个可重复使用的示例日记。`--db` 指定独立数据库，因此不会修改默认个人记忆库。预览、确认导入和查询必须使用同一个数据库路径：
+Markdown 文件使用 UTF-8 编码。文件开头可以放 YAML 风格的 front matter。`tags` 支持逗号分隔值、方括号列表或逐行 `- 标签`，导入时会与命令行的 `--tag` 合并。front matter 不会写入正文。首个一级标题会成为记忆标题并保留在正文中，没有一级标题时使用不含扩展名的文件名。front matter 中的 `title` 不会覆盖这个规则。文件名严格以有效的 `YYYY-MM-DD` 开头时，该日期会写入 `occurrence_date`，供按事件日期回顾使用。无法识别日期的文件仍可导入，预览会显示相应提示。
+
+### 完整临时目录示例
+
+下面的 Bash 示例可从仓库根目录直接执行。所有文件和 SQLite 数据库都放在临时目录中，退出时自动清理；预览、导入及查询使用同一个临时数据库。它会展示有效历史日期、无效日期文件、查询到的正文/日期/相对来源路径、重复导入跳过，以及修改来源文件后的冲突提示和旧记忆保留：
 
 ```sh
-mkdir -p notes
-cat > notes/2026-12-18-备份演练.md <<'EOF'
+tmpdir="$(mktemp -d)"
+trap 'rm -rf "$tmpdir"' EXIT
+database="$tmpdir/memory.sqlite3"
+notes="$tmpdir/notes"
+mkdir -p "$notes/2025/04"
+
+cat > "$notes/2025/04/2025-04-13-恢复演练.md" <<'EOF'
 ---
 tags: [日记, 备份]
 ---
-# 备份演练
+# 恢复演练
 
-今天完成了离线恢复演练，确认周末前检查备份任务。
+完成离线恢复演练，确认归档可用。
 EOF
 
-uv run memory-hub --db ./markdown-diary.sqlite3 import-markdown ./notes/2026-12-18-备份演练.md --preview-only
+cat > "$notes/2025-02-30-无效日期.md" <<'EOF'
+# 无效日期仍可导入
+
+这份 Markdown 可导入，但文件名不是有效日历日期。
+EOF
+
+uv run memory-hub --db "$database" import-markdown "$notes" --preview-only
+uv run memory-hub --db "$database" import-markdown "$notes" --yes
+uv run memory-hub --db "$database" search "离线恢复演练" \
+  --source "2025/04/2025-04-13-恢复演练.md" --json
+uv run memory-hub --db "$database" import-markdown "$notes" --yes
+
+cat > "$notes/2025/04/2025-04-13-恢复演练.md" <<'EOF'
+---
+tags: [日记, 备份]
+---
+# 恢复演练
+
+补充验证恢复后的服务检查步骤。
+EOF
+
+uv run memory-hub --db "$database" import-markdown "$notes" --yes
+uv run memory-hub --db "$database" search "离线恢复演练" --json
+uv run memory-hub --db "$database" search "服务检查步骤" --json
 ```
 
-Markdown 文件使用 UTF-8 编码。文件开头可以放 YAML 风格的 front matter。`tags` 支持逗号分隔值、方括号列表或逐行 `- 标签`，导入时会与命令行的 `--tag` 合并。front matter 不会写入正文。首个一级标题会成为记忆标题并保留在正文中，没有一级标题时使用不含扩展名的文件名。front matter 中的 `title` 不会覆盖这个规则。文件名严格以有效的 `YYYY-MM-DD` 开头时，该日期会写入 `occurrence_date`，供按事件日期回顾使用。无法识别日期的文件仍可导入，预览会显示相应提示。
+预览不会创建或写入指定数据库；无效日期文件会显示“无法识别日期，仍可按普通 Markdown 导入”，但仍可正常导入。首次导入后，查询结果的 `occurrence_date` 为 `2025-04-13`，`source_file` 为相对于 `$notes` 的 `2025/04/2025-04-13-恢复演练.md`。第二次导入会跳过未变化文件。修改该来源文件后，导入会明确报告来源冲突，另存新版本并保留旧记忆，因此最后两条搜索都能命中各自版本。
 
 ### 预览、确认和取消导入
 
@@ -939,7 +971,7 @@ uv run memory-hub --db ./markdown-diary.sqlite3 import-markdown ./notes/
 uv run memory-hub --db ./markdown-diary.sqlite3 import-markdown ./notes/ --yes --tag 个人日记 --tag 2026-12
 ```
 
-导入结果会逐文件显示新记忆编号、跳过原因或失败原因。目录中某个文件读取失败时，其他可读文件仍会继续导入，命令以退出码 `1` 报告部分失败。空目录会显示没有可导入 Markdown。相同来源路径且导入内容、标题、标签和日期都未变化时，重复执行会跳过该文件并保持幂等。来源内容发生变化时会创建新的记忆记录，并保留原记录。
+导入结果会逐文件显示新记忆编号、跳过原因或失败原因。目录中某个文件读取失败时，其他可读文件仍会继续导入，命令以退出码 `1` 报告部分失败。空目录会显示没有可导入 Markdown。相同来源路径且导入内容、标题、标签和日期都未变化时，重复执行会跳过该文件并保持幂等。相同来源路径的内容发生变化时会明确提示“来源冲突”，创建新的记忆记录并保留原记录。
 
 ### 查询导入的记忆
 
@@ -968,7 +1000,7 @@ uv run memory-hub --db ./markdown-diary.sqlite3 search "备份" --limit 50 --jso
 - 预览阶段不会写入记忆库。确认导入后才会写入，取消确认不会留下记录。
 - 导入成功后可以立即用 `search` 查询。相同来源路径的未变化文件会在再次导入时跳过。文件内容、标题、标签或日期发生变化时会新增一条记录，旧记录仍保留，应用按来源路径识别这类重复导入。
 
-仓库提供真实 CLI 烟雾测试，可验证单文件和递归目录、中文一级标题、front matter 标签、文件名日期、无法识别日期提示、空目录、预览只读、部分失败、重复导入幂等、内容变化后重新导入、导入后查询以及跨进程持久化。运行结束会自动清理临时数据库：
+仓库提供真实 CLI 烟雾测试，可验证单文件和递归目录、中文一级标题、front matter 标签、历史文件名日期、无效日期提示、空目录、预览不创建数据库、部分失败、重复导入幂等、来源变化冲突与原记忆保留、导入后查询以及跨进程持久化。测试通过临时目录和临时 SQLite 运行，结束后自动清理；导入路径仅使用本地文件与 SQLite，不调用模型或外部服务：
 
 ```sh
 uv run python scripts/smoke_markdown_note_import.py

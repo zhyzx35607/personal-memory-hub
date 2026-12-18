@@ -129,6 +129,7 @@ def test_markdown_cli_preview_and_cancel_are_chinese_and_do_not_write(
     assert "预览" in preview.stdout
     assert "周会决策" in preview.stdout
     assert "preview" not in preview.stdout.lower()
+    assert not database.exists()
     searched_after_preview = run_cli(database, "search", "取消确认测试独有内容词", "--json")
     assert searched_after_preview.returncode == 0, searched_after_preview.stderr
     assert json.loads(searched_after_preview.stdout) == []
@@ -233,3 +234,11 @@ def test_markdown_cli_reimport_reports_skipped_and_changed_results(tmp_path: Pat
     changed = run_cli(database, "import-markdown", str(source), "--yes")
     assert changed.returncode == 0, changed.stderr
     assert "内容已变化" in changed.stdout
+    assert "来源冲突" in changed.stdout
+    assert "保留原记忆" in changed.stdout
+    assert "首次命令行导入正文" in run_cli(
+        database, "search", "首次命令行导入正文"
+    ).stdout
+    assert "修改后的命令行导入正文" in run_cli(
+        database, "search", "修改后的命令行导入正文"
+    ).stdout

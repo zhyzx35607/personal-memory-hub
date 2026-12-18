@@ -962,7 +962,10 @@ def _print_markdown_import_results(results: list[dict[str, object]]) -> None:
             reason = result.get("reason") or result.get("message") or "重复内容"
             print(f"- {filename}：已跳过：{reason}。")
         elif result.get("changed") or result.get("status") == "changed":
-            print(f"- {filename}：内容已变化，导入为记忆 #{result['id']}。")
+            print(
+                f"- {filename}：来源冲突，内容已变化；已保留原记忆，"
+                f"另存为记忆 #{result['id']}。"
+            )
         else:
             print(f"- {filename}：已导入为记忆 #{result['id']}。")
 
@@ -3547,6 +3550,13 @@ def main(argv: list[str] | None = None) -> int:
             and _export_destination_is_database(args.out, db_path)):
         print("错误：导出文件不能与 SQLite 数据库相同。", file=sys.stderr)
         return 2
+
+    if args.command in {"import-markdown", "import"} and args.preview_only:
+        preview_store = MemoryStore(":memory:")
+        try:
+            return _run_markdown_import(args, preview_store)
+        finally:
+            preview_store.close()
 
     store = MemoryStore(db_path)
     try:
