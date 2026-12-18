@@ -1344,14 +1344,14 @@ class MemoryStore:
         before: str | date | None = None,
         source: str | None = None,
         basis: str = "capture",
-        limit: int = 500,
+        limit: int | None = 500,
         timezone_name: str | None = None,
     ) -> dict[str, object]:
         """Return chronologically grouped memories using capture or occurrence dates.
 
         Memories without an occurrence date use their capture date in occurrence mode.
         """
-        if not 1 <= limit <= 500:
+        if limit is not None and not 1 <= limit <= 500:
             raise ValueError("每页数量必须在 1 到 500 之间")
         normalized_basis = basis.strip().casefold()
         normalized_basis = {
