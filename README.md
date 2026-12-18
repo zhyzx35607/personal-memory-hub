@@ -999,6 +999,17 @@ memory-hub serve
 
 打开 `/on-this-day?date=2025-12-30&mode=week&tag=旅行` 可查看这两条记录；移除 `mode=week` 后只显示 12 月 30 日的记录。`--created-at` 接受 ISO-8601 记录时间；没有时区偏移的时间按本机本地时间解释。常规新增记忆省略该参数即可使用当前记录时间。
 
+也可以直接使用命令行回顾往年同日记忆；省略 `--date` 时使用本地今天，当前年份及未来年份的记录不会显示：
+
+```sh
+memory-hub on-this-day --date 2025-12-30 --tag 旅行
+memory-hub on-this-day --date 2025-12-30 --tag 旅行 --json
+```
+
+命令行输出正文摘要；需要查看完整正文时，可使用输出中的 `memory-hub show <id>`。需要按指定时区换算记录日期时，可增加 `--timezone`，例如 `--timezone Asia/Shanghai`。
+
+运行 `uv run python scripts/smoke_memory_on_this_day.py` 可在临时 SQLite 数据库中通过真实 CLI 验证默认与指定日期、按年份分组、排除目标年及未来记录、相邻日期、空结果提示和闰日匹配；脚本仅使用合成记录并自动清理临时数据。
+
 在源码目录启动网页应用后，可从首页导航进入以上回顾页面：
 
 ```sh

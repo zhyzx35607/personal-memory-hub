@@ -115,6 +115,16 @@ def test_missing_timezone_keeps_process_local_date_default(tmp_path: Path) -> No
     assert result["date"] == datetime.now().astimezone().date().isoformat()
 
 
+@pytest.mark.parametrize("review_date", ["20200612", "2020-W24-5", "2020-6-12"])
+def test_review_date_requires_canonical_iso_format(
+    tmp_path: Path, review_date: str
+) -> None:
+    store = MemoryStore(tmp_path / "on-this-day-date-format.sqlite3")
+
+    with pytest.raises(ValueError, match="YYYY-MM-DD"):
+        on_this_day_review(store, review_date)
+
+
 def test_on_this_day_api_and_record_api_return_complete_memory_content(
     tmp_path: Path,
 ) -> None:
