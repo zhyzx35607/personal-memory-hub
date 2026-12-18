@@ -138,7 +138,7 @@ python scripts/smoke_memory_expiry.py
 
 `smoke_memory_recovery.py` 还验证筛选后 JSON 导出；`smoke-memory-export.py` 验证 Markdown 和 JSON 导出。三个脚本结束时都会自动清理临时数据，不修改 `quickstart.sqlite3` 或默认个人数据库，也不需要安装浏览器。
 
-`smoke_correct_memory.py` 使用两个互相隔离的临时 SQLite 数据库，通过真实 CLI 验证按搜索结果编号选择、更正预览、确认保存、跨进程读取、按新正文再次搜索，以及取消后数据库快照不变；同时核对未选中的记忆、标签、来源和另一个数据库均未被更改。脚本仅输出通过信息，不打印记忆正文。
+`smoke_correct_memory.py` 使用两个互相隔离的临时 SQLite 数据库，通过真实 CLI 验证按编号更正、交互输入新正文、默认搜索只显示当前事实，以及历史更正关系和来源可查；同时核对未选中的记忆、标签、来源和另一个数据库均未被更改。脚本仅输出通过信息，不打印记忆正文。
 
 `smoke_source_context.py` 通过真实 CLI 和本机 HTTP API，在两个独立的临时 SQLite 数据库中写入分散笔记、执行关键词搜索，再按返回编号展开同源记录；它会检查未命中关键词的同源正文、异源与跨库隔离、无来源提示、详情入口，以及展开前后数据库记录不变。脚本结束后会清理临时数据库。
 
@@ -445,30 +445,28 @@ memory-hub --db "$search_db" show 1
 
 无来源的记忆也会单独显示，并提示无法查找同源记录。编号不存在时，命令会报错并以非零状态退出。换用已有数据库时，请传入搜索结果中实际显示的编号，并确保搜索和上下文查询使用同一数据库。
 
-### 从搜索结果更正记忆
+### 更正过时记忆
 
-`correct` 会先搜索候选记忆，再按结果编号选择。命令会展示选中记忆的原文和更正内容预览；确认前取消不会写入数据库。更正正文不会移除原有标签或来源。下面的流程只使用临时 SQLite 数据库，退出 shell 后自动清理：
+`correct --id <编号>` 直接指定需要更正的记忆，并交互输入新正文。更正会保留原正文及其历史关系和来源；普通 `search` 默认只显示当前事实，`history <编号>` 可查看该记忆的历史版本、版本关系与来源。下面从空白临时 SQLite 数据库录入两条记忆，再更正第一条；退出 shell 后临时数据会自动清理：
 
 ```sh
 correction_dir="$(mktemp -d)"
 correction_db="$correction_dir/memory.db"
 trap 'rm -rf "$correction_dir"' EXIT
 
-memory-hub --db "$correction_db" add "北岸步道东入口集合，出发前确认开放时间。" --title "北岸步道安排" --tag 出行 --source-url https://example.org/north-bank-trail
-memory-hub --db "$correction_db" search "北岸步道"
-memory-hub --db "$correction_db" correct "北岸步道"
+memory-hub --db "$correction_db" add "北岸步道东入口每日 08:00 开放。" --title "东入口开放时间" --tag 出行 --source-url https://example.org/north-bank-trail
+memory-hub --db "$correction_db" add "北岸步道游客中心每日 09:00 开放。" --title "游客中心开放时间" --tag 出行 --source-url https://example.org/north-bank-center
+memory-hub --db "$correction_db" correct --id 1
 ```
 
-在 `correct` 交互中，输入搜索结果编号 `1`，核对原文预览并输入更正正文，例如“北岸步道西入口集合，出发前确认开放时间。”候选更正预览会再次展示正文，并列出将保留的来源和标签。第一次可直接回车取消；命令报告未修改记忆。再次搜索 `北岸步道`，原文仍在。重新运行同一条 `correct` 命令，选中 `1` 并再次输入更正正文，这次在预览后输入“是”确认保存：
+第一条记录编号为 `1`。命令提示输入新正文时，输入“北岸步道东入口每日 09:00 开放。”保存后运行普通搜索，结果只显示当前事实；再查看编号 `1` 的历史，可确认旧正文、新正文、更正关系及来源：
 
 ```sh
-memory-hub --db "$correction_db" search "北岸步道"
-memory-hub --db "$correction_db" correct "北岸步道"
-memory-hub --db "$correction_db" search "西入口"
-memory-hub --db "$correction_db" show 1
+memory-hub --db "$correction_db" search
+memory-hub --db "$correction_db" history 1
 ```
 
-保存后，命令会按原关键词重新搜索并显示更新后的记录；最后的搜索也会找到更正后的正文。`show` 可核对 `出行` 标签和原始来源网址仍保留。实际使用时，将每条命令中的 `--db "$correction_db"` 换成你选定的数据库路径，确保搜索、更正和复查都指向同一数据库。
+第二条游客中心记忆仍作为独立的当前事实显示。实际使用时，将每条命令中的 `--db "$correction_db"` 换成你选定的数据库路径，确保录入、更正、搜索和历史查询都指向同一数据库。
 
 ## 按时间线浏览记忆
 

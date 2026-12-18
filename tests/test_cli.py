@@ -344,7 +344,7 @@ def test_cli_search_text_displays_full_body_when_hit_is_at_end(tmp_path: Path) -
     assert content in searched.stdout
 
 
-def test_cli_correct_updates_selected_record_and_researches(tmp_path: Path) -> None:
+def test_cli_correct_query_creates_version_and_researches(tmp_path: Path) -> None:
     database = tmp_path / "correct-memory.sqlite3"
     store = MemoryStore(database)
     original = store.add(
@@ -368,20 +368,79 @@ def test_cli_correct_updates_selected_record_and_researches(tmp_path: Path) -> N
     assert "原文预览" in corrected.stdout
     assert "候选更正预览" in corrected.stdout
     assert "已在搜索结果中找到更正后的记忆" in corrected.stdout
-    updated_record_output = corrected.stdout.split(
-        f"更新后的记录 #{original['id']}：", maxsplit=1
-    )[1]
-    assert f"正文：{corrected_content}" in updated_record_output
-    assert "https://example.com/north-bank-trail" in updated_record_output
-    assert "标签：出行" in updated_record_output
 
     searched = run_cli(database, "search", "西入口", "--json")
     assert searched.returncode == 0, searched.stderr
     matches = json.loads(searched.stdout)
-    assert [match["id"] for match in matches] == [original["id"]]
+    assert len(matches) == 1
+    corrected_id = matches[0]["id"]
+    assert corrected_id != original["id"]
     assert matches[0]["content"] == corrected_content
     assert matches[0]["tags"] == ["出行"]
     assert matches[0]["source_url"] == "https://example.com/north-bank-trail"
+
+    old_record = json.loads(run_cli(database, "show", str(original["id"]), "--json").stdout)
+    assert old_record["content"] == "北岸步道东入口集合，出发前确认开放时间。"
+
+    current_search = run_cli(database, "search", "北岸步道", "--json")
+    assert current_search.returncode == 0, current_search.stderr
+    assert [record["id"] for record in json.loads(current_search.stdout)] == [corrected_id]
+
+    history = run_cli(database, "history", str(original["id"]), "--json")
+    assert history.returncode == 0, history.stderr
+    json.loads(history.stdout)
+    assert str(original["id"]) in history.stdout
+    assert str(corrected_id) in history.stdout
+    assert old_record["content"] in history.stdout
+    assert corrected_content in history.stdout
+    assert history.stdout.index(old_record["content"]) < history.stdout.index(corrected_content)
+
+
+def test_cli_correct_by_id_creates_version_and_copies_metadata(tmp_path: Path) -> None:
+    database = tmp_path / "correct-by-id.sqlite3"
+    store = MemoryStore(database)
+    original = store.add(
+        "The migration review is scheduled for Tuesday.",
+        title="Migration review",
+        tags=["work", "planning"],
+        source_url="https://example.com/migration-review",
+    )
+    store.close()
+    corrected_content = "The migration review is scheduled for Thursday."
+
+    corrected = run_cli(
+        database,
+        "correct",
+        "--id",
+        str(original["id"]),
+        input_text=f"{corrected_content}\n是\n",
+    )
+
+    assert corrected.returncode == 0, corrected.stderr
+    searched = run_cli(database, "search", "Thursday", "--json")
+    assert searched.returncode == 0, searched.stderr
+    matches = json.loads(searched.stdout)
+    assert len(matches) == 1
+    corrected_id = matches[0]["id"]
+    assert corrected_id != original["id"]
+    assert matches[0]["content"] == corrected_content
+    assert matches[0]["title"] == "Migration review"
+    assert matches[0]["tags"] == ["work", "planning"]
+    assert matches[0]["source_url"] == "https://example.com/migration-review"
+
+    current_search = run_cli(database, "search", "migration review", "--json")
+    assert current_search.returncode == 0, current_search.stderr
+    assert [record["id"] for record in json.loads(current_search.stdout)] == [corrected_id]
+    old_record = json.loads(run_cli(database, "show", str(original["id"]), "--json").stdout)
+    assert old_record["content"] == "The migration review is scheduled for Tuesday."
+
+    history = run_cli(database, "history", str(original["id"]), "--json")
+    assert history.returncode == 0, history.stderr
+    json.loads(history.stdout)
+    assert str(original["id"]) in history.stdout
+    assert str(corrected_id) in history.stdout
+    assert old_record["content"] in history.stdout
+    assert corrected_content in history.stdout
 
 
 def test_cli_correct_confirmation_can_cancel_without_changing_record(tmp_path: Path) -> None:
@@ -410,6 +469,10 @@ def test_cli_correct_confirmation_can_cancel_without_changing_record(tmp_path: P
     assert unchanged["content"] == "北岸步道东入口集合。"
     assert unchanged["tags"] == ["出行"]
     assert unchanged["source_url"] == "https://example.com/north-bank-trail"
+    unchanged_search = run_cli(database, "search", "北岸步道", "--json")
+    assert unchanged_search.returncode == 0, unchanged_search.stderr
+    assert [record["id"] for record in json.loads(unchanged_search.stdout)] == [original["id"]]
+    assert json.loads(run_cli(database, "search", "西入口", "--json").stdout) == []
 
 
 def test_cli_correct_only_updates_the_selected_database(tmp_path: Path) -> None:
@@ -438,8 +501,17 @@ def test_cli_correct_only_updates_the_selected_database(tmp_path: Path) -> None:
     other_record = run_cli(other_database, "show", str(other["id"]), "--json")
     assert selected_record.returncode == 0, selected_record.stderr
     assert other_record.returncode == 0, other_record.stderr
-    assert json.loads(selected_record.stdout)["content"] == corrected_content
+    assert json.loads(selected_record.stdout)["content"] == original_content
     assert json.loads(other_record.stdout)["content"] == original_content
+    selected_search = run_cli(selected_database, "search", "Thursday", "--json")
+    other_search = run_cli(other_database, "search", "Thursday", "--json")
+    assert selected_search.returncode == 0, selected_search.stderr
+    assert other_search.returncode == 0, other_search.stderr
+    selected_matches = json.loads(selected_search.stdout)
+    assert len(selected_matches) == 1
+    assert selected_matches[0]["id"] != selected["id"]
+    assert selected_matches[0]["content"] == corrected_content
+    assert json.loads(other_search.stdout) == []
 
 
 def test_cli_add_saves_an_explicit_record_time_for_historical_memories(tmp_path: Path) -> None:
