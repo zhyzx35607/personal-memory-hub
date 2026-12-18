@@ -1031,6 +1031,39 @@ uv run memory-hub --db ./markdown-diary.sqlite3 search "备份" --limit 50 --jso
 - 预览阶段不会写入记忆库。确认导入后才会写入，取消确认不会留下记录。
 - 导入成功后可以立即用 `search` 查询。相同来源路径的未变化文件会在再次导入时跳过。文件内容、标题、标签或日期发生变化时会新增一条记录，旧记录仍保留，应用按来源路径识别这类重复导入。
 
+### 搬迁本地来源目录
+
+移动本地来源目录后，可更新记忆库中的本地来源路径。操作前先备份当前 SQLite 数据库、保留旧目录副本，并确认新目录中的文件完整可用。此命令只更新数据库中的来源路径，不移动文件或改写记忆正文；它会映射位于旧根目录内的绝对路径，也会将历史相对路径按相同相对位置映射到新根目录。相对路径本身不包含旧根目录信息，因此确认前务必检查完整预览。只有新目录中对应文件存在且可安全映射的记录才会更新，目标缺失的记录会保持不变；旧目录外的绝对路径、网页来源和不支持的 Windows 路径会在预览计划中列为“跳过”，保持不变。下例先额外导出便携备份，再运行不带 `--confirm` 的预览命令：
+
+```sh
+uv run memory-hub --db ./memory.sqlite3 backup export --out ./memory-before-relocation.jsonl
+workspace_root="$(pwd -P)"
+old_root="$workspace_root/old-root"
+new_root="$workspace_root/new-root"
+uv run memory-hub --db ./memory.sqlite3 relocate-sources --old-root "$old_root" --new-root "$new_root"
+```
+
+核对预览中的旧、新根目录及待更新结果无误后，再显式确认执行：
+
+```sh
+uv run memory-hub --db ./memory.sqlite3 relocate-sources --old-root "$old_root" --new-root "$new_root" --confirm
+```
+
+将示例根目录替换为实际路径；搬迁、查询和导出命令应使用同一个数据库。完成后用新根目录的绝对路径筛选查询，并导出带来源的 Markdown 核对：
+
+```sh
+uv run memory-hub --db ./memory.sqlite3 search --source "$new_root" --limit 50
+uv run memory-hub --db ./memory.sqlite3 export --source "$new_root" --format markdown --out ./source-relocation-check.md
+```
+
+导出文件包含匹配记忆的正文和来源，核对后请妥善处理。
+
+先按安装步骤准备项目依赖，再从仓库根目录运行本地来源搬迁烟雾测试。脚本通过真实 CLI、临时目录和临时 SQLite，验证预览不写入、确认后仅来源路径变化的数据不变性、历史绝对及相对路径、查询与导出，不调用外部模型或服务：
+
+```sh
+python3 scripts/smoke_relocate_local_sources.py
+```
+
 仓库提供真实 CLI 烟雾测试，可验证单文件和递归目录、中文一级标题、front matter 标签、历史文件名日期、无效日期提示、空目录、预览不创建数据库、部分失败、重复导入幂等、来源变化冲突与原记忆保留、导入后查询以及跨进程持久化。测试通过临时目录和临时 SQLite 运行，结束后自动清理；导入路径仅使用本地文件与 SQLite，不调用模型或外部服务：
 
 ```sh
