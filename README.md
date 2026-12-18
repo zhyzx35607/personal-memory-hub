@@ -416,29 +416,34 @@ memory-hub --db "$search_db" show 1
 
 ### 按编号查看同源上下文
 
-关键词搜索只会列出匹配到的记忆。若同一来源还保存了其他未命中关键词的记录，可把搜索结果中的记忆编号交给 `source-context`，查看来自该来源的相关记录。下面的流程在临时 SQLite 数据库中添加两条带有相同来源链接的记忆，关键词只命中第一条，再按它的编号查找同源上下文：
+将关键词搜索命中的记忆编号传给 `source-context`，即可查看同一来源下已保存的记忆，包括未命中关键词的记录。命令显示用于匹配的来源字段和值，按 `created_at` 字段值降序列出记忆，字段值相同时按编号从大到小排列。所选记录标为 `【当前命中项】`。命令以只读方式查询本地 SQLite，直接展示已保存的正文，无需访问原始网页、读取源文件或调用模型。
+
+在仓库根目录执行 `uv sync --locked --group dev` 安装依赖后，可整段运行下面的示例。示例使用独立的临时数据库，结束后自动清理。
 
 ```sh
-source_context_dir="$(mktemp -d)"
-source_context_db="$source_context_dir/memory.db"
-trap 'rm -rf "$source_context_dir"' EXIT
+(
+  set -e
+  source_context_dir="$(mktemp -d)"
+  trap 'rm -rf "$source_context_dir"' EXIT
+  source_context_db="$source_context_dir/memory.db"
 
-memory-hub --db "$source_context_db" add \
-  "步道通知：东门开放时间为早上八点。" \
-  --title "步道开放时间" \
-  --tag 出行 \
-  --source-url https://example.org/trail-notice
-memory-hub --db "$source_context_db" add \
-  "步道通知：停车场入口在南侧，建议提前十分钟到达。" \
-  --title "步道停车安排" \
-  --tag 出行 \
-  --source-url https://example.org/trail-notice
+  uv run memory-hub --db "$source_context_db" add "步道通知：停车场入口在南侧。" \
+    --source-url https://example.org/trail-notice --created-at 2026-12-07T08:00:00+08:00
+  uv run memory-hub --db "$source_context_db" add "步道通知：东门开放时间为早上八点。" \
+    --source-url https://example.org/trail-notice --created-at 2026-12-07T09:00:00+08:00
+  uv run memory-hub --db "$source_context_db" add "步道通知：东门外新增一处饮水点。" \
+    --source-url https://example.org/trail-notice --created-at 2026-12-07T10:00:00+08:00
+  uv run memory-hub --db "$source_context_db" add "游客中心通知：服务台在一楼。" \
+    --source-url https://example.org/visitor-center --created-at 2026-12-07T09:00:00+08:00
 
-memory-hub --db "$source_context_db" search "开放时间"
-memory-hub --db "$source_context_db" source-context 1
+  uv run memory-hub --db "$source_context_db" search "开放时间"
+  uv run memory-hub --db "$source_context_db" source-context 2
+)
 ```
 
-新建临时数据库时，这两条记忆的编号依次为 `1` 和 `2`。关键词搜索只命中编号 `1`；`source-context 1` 根据该记录的来源找回同一来源下未命中关键词的编号 `2`。如果所选记忆没有来源信息，命令会提示无法按来源查找上下文。此命令只读取记录，不会新增或修改记忆。换用已有数据库时，请传入搜索结果中实际显示的记忆编号，并确保搜索与上下文查询使用同一个数据库。
+搜索只命中编号 `2`。`source-context 2` 显示来源字段 `source_url` 和步道通知网址，依次列出编号 `3`、`2`、`1`，并标明中间的命中项。编号 `4` 来自游客中心通知，单独查询它时会显示该条记忆并提示此来源只有这一条记录。
+
+无来源的记忆也会单独显示，并提示无法查找同源记录。编号不存在时，命令会报错并以非零状态退出。换用已有数据库时，请传入搜索结果中实际显示的编号，并确保搜索和上下文查询使用同一数据库。
 
 ### 从搜索结果更正记忆
 
@@ -1354,6 +1359,7 @@ uv run python scripts/smoke-inbox.py
 uv run python scripts/smoke-markdown-bundle.py
 uv run python scripts/smoke_memory_markdown_export.py
 uv run python scripts/smoke_memory_markdown_import.py
+uv run python scripts/smoke_memory_source_context.py
 python scripts/smoke_memory_timeline.py
 uv run python scripts/smoke_memory_weekly_review.py
 uv run python scripts/smoke_review_cards.py
@@ -1364,6 +1370,8 @@ uv run python scripts/smoke-reading-queue.py
 记忆 Markdown 导出冒烟脚本会在临时 SQLite 数据库中通过真实 CLI 验证全量导出、单标签筛选、标签与日期组合筛选和空结果文件，核对 Markdown 中的标题、正文、来源、标签和记录时间，并确认导出前后的 SQLite 记录快照完全一致。脚本不会改动默认数据库。
 
 `smoke_memory_markdown_import.py` 通过真实 CLI 导出并导入 Markdown 归档，再从隔离 SQLite 数据库核对导入内容、标签、来源和时间，同时验证已有记录保持不变及空归档提示；脚本会自动清理临时文件。
+
+`smoke_memory_source_context.py` 用真实 CLI 在临时 SQLite 数据库中写入两个来源的记录，检查搜索命中项位于同源列表中间或首尾时的标识与顺序，验证仅一条同源记录、无来源或编号不存在时的输出，并核对查询前后数据库中的数据。
 
 联系人真实应用冒烟脚本使用虚构联系人和原创沟通笔记，并在临时数据库中检查关联、回顾及持久化流程，不会写入默认个人数据库。
 

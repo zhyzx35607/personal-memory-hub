@@ -28,6 +28,7 @@ def test_source_context_displays_matching_records_and_marks_current_hit(
 ) -> None:
     database = tmp_path / "source-context.sqlite3"
     earlier, hit = make_source_records(database)
+    before = database.read_bytes()
 
     result = cli.main(["source-context", str(hit["id"]), "--db", str(database)])
 
@@ -45,6 +46,7 @@ def test_source_context_displays_matching_records_and_marks_current_hit(
     assert f"详情：memory-hub show {earlier['id']}" in output
     assert f"详情：memory-hub show {hit['id']}" in output
     assert output.count("【当前命中项】") == 1
+    assert database.read_bytes() == before
 
     store = MemoryStore(database)
     try:
@@ -66,6 +68,44 @@ def test_source_context_json_returns_the_store_context(tmp_path: Path, capsys) -
 
     assert result == 0
     assert json.loads(capsys.readouterr().out) == expected
+
+
+def test_source_context_with_only_the_hit_shows_chinese_hint(tmp_path: Path, capsys) -> None:
+    database = tmp_path / "source-context-singleton.sqlite3"
+    store = MemoryStore(database)
+    try:
+        hit = store.add(
+            "当前会话的正文。",
+            source_file="chat-export.json",
+            source_conversation_id="conversation-a",
+        )
+        store.add(
+            "另一会话的正文。",
+            source_file="chat-export.json",
+            source_conversation_id="conversation-b",
+        )
+    finally:
+        store.close()
+
+    args = ["source-context", str(hit["id"]), "--db", str(database)]
+    message = "该来源仅有当前记忆，没有同源前后记录。"
+
+    assert cli.main(args) == 0
+    output = capsys.readouterr().out
+    assert "来源字段：source_conversation_id" in output
+    assert "来源值：conversation-a" in output
+    assert message in output
+    assert f"【当前命中项】 #{hit['id']}" in output
+    assert "正文：当前会话的正文。" in output
+    assert "另一会话的正文。" not in output
+
+    assert cli.main([*args, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "source_field": "source_conversation_id",
+        "source_value": "conversation-a",
+        "records": [hit],
+        "message": message,
+    }
 
 
 def test_source_context_without_source_shows_chinese_hint_and_hit(
@@ -111,11 +151,22 @@ def test_source_context_json_without_source_includes_chinese_message(
 
 def test_source_context_missing_id_reports_chinese_error(tmp_path: Path, capsys) -> None:
     database = tmp_path / "missing-source-context.sqlite3"
+    MemoryStore(database).close()
 
     result = cli.main(["source-context", "29", "--db", str(database)])
 
     assert result == 1
     assert "未找到编号为 29 的记忆。" in capsys.readouterr().err
+
+
+def test_source_context_does_not_create_a_missing_database(tmp_path: Path, capsys) -> None:
+    database = tmp_path / "not-created" / "missing-source-context.sqlite3"
+
+    result = cli.main(["source-context", "29", "--db", str(database)])
+
+    assert result == 1
+    assert "未找到编号为 29 的记忆。" in capsys.readouterr().err
+    assert not database.parent.exists()
 
 
 def test_search_text_result_shows_source_context_command(capsys) -> None:
