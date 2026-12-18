@@ -1443,7 +1443,13 @@ class MemoryStore:
                     else "capture"
                 ),
             })
-        filtered.sort(key=lambda item: (str(item["effective_date"]), int(item["id"])))
+        filtered.sort(key=lambda item: (
+            str(item["effective_date"]),
+            datetime.fromisoformat(str(item["created_at"]).replace("Z", "+00:00")).astimezone(
+                timezone.utc
+            ),
+            int(item["id"]),
+        ))
         grouped: dict[str, list[dict[str, object]]] = {}
         for result in filtered:
             grouped.setdefault(str(result["effective_date"]), []).append(result)

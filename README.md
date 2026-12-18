@@ -1127,24 +1127,44 @@ memory-hub --db "$bookmark_db" search "MDN 中文文档" --folder "学习资料/
 uv run python scripts/smoke-daily-review.py
 ```
 
-“按日回顾”可通过 `timeline` 命令或 JSON API 按记录日期查找记忆。命令默认使用本机本地日期，`--today` 查看今天保存的记录，`--last-seven-days` 查看包含今天在内的最近七个日历日。使用 `--after` 和 `--before` 可指定包含首尾日期的范围，也能叠加关键词、标签和来源筛选；`--basis occurrence` 则按事件日期回顾，没有事件日期的记忆会使用记录日期。结果按日期从早到晚分组，终端预览会显示来源和完整正文。加上 `--format markdown` 可生成相同内容的 Markdown 时间线，搭配 `--out PATH` 写入文件；省略 `--out` 时输出到终端。没有匹配项时会明确显示“未找到匹配的记忆”；日期必须严格采用 `YYYY-MM-DD`，无效日期或起始日期晚于结束日期时 CLI 会说明错误并退出。以下示例使用脱敏的客户与项目代称，并在独立 SQLite 数据库中演练日期查找与 Markdown 导出：
+“按日回顾”使用现有的 `timeline` 命令按记录日期查找记忆（默认 `--basis capture`）。查看某一天时，将 `--after` 和 `--before` 设为同一天；连续一周则指定起日及六天后的结束日期。默认采用系统本地时区，也可用 `--timezone Asia/Shanghai` 指定 IANA 时区。日期范围包含首尾两天：从所选时区起日的 `00:00`（含）至结束日期次日的 `00:00`（不含）；跨夏令时仍按日历日计算，不将每天固定为 24 小时。`--today` 查看该时区今天保存的记录，`--last-seven-days` 查看包含今天的最近七个日历日。
+
+结果按日期、真实记录时刻、记录 ID 稳定升序排列，显示带时区偏移的记录时间、ID、标题、完整正文和已有来源；没有匹配项或没有来源时会明确提示。查询只读打开已有 SQLite 数据库，不新建或迁移数据库、不修改记忆，也不调用模型。日期必须为 `YYYY-MM-DD`，无效日期或起始日期晚于结束日期时会报错退出。以下示例只向 `$TMPDIR` 下的独立临时库写入两条完全虚构的记忆，演示 2026 年 12 月 7 日单日和 12 月 7 至 13 日连续七天的回看；安装项目依赖后可整段运行，结束时自动清理：
 
 ```sh
-demo_db=./date-review-demo.sqlite3
-uv run memory-hub --db "$demo_db" add \
-  "客户甲的项目乙备份恢复检查通过，耗时 12 分钟。客户和项目名称均为脱敏代称。" \
-  --title "备份检查" \
-  --tag 工作
-today=$(date +%F)
-uv run memory-hub --db "$demo_db" timeline --today
-uv run memory-hub --db "$demo_db" timeline --last-seven-days
-uv run memory-hub --db "$demo_db" timeline --after "$today" --before "$today"
-uv run memory-hub --db "$demo_db" timeline \
-  --after "$today" --before "$today" \
-  --format markdown --out ./date-review-timeline.md
+(
+  set -e
+  : "${TMPDIR:=/tmp}"
+  demo_dir=$(mktemp -d "$TMPDIR/memory-date-timeline.XXXXXX")
+  trap 'rm -rf "$demo_dir"' EXIT
+  demo_db="$demo_dir/memory.sqlite3"
+
+  uv run memory-hub --db "$demo_db" add \
+    "虚构演练：备份恢复检查通过，耗时 12 分钟。" \
+    --title "演练备份检查" --tag 工作 \
+    --created-at "2026-12-07T09:00:00+08:00" \
+    --source-url "https://example.com/date-review-demo"
+  uv run memory-hub --db "$demo_db" add \
+    "虚构演练：补充备份校验记录，留下两项待核对问题。" \
+    --title "演练复盘记录" --tag 工作 \
+    --created-at "2026-12-13T20:00:00+08:00" \
+    --source-url "https://example.com/date-review-demo"
+
+  uv run memory-hub --db "$demo_db" timeline \
+    --after 2026-12-07 --before 2026-12-07 --timezone Asia/Shanghai
+  uv run memory-hub --db "$demo_db" timeline \
+    --after 2026-12-07 --before 2026-12-13 --timezone Asia/Shanghai
+  uv run memory-hub --db "$demo_db" timeline \
+    --after 2026-12-07 --before 2026-12-13 --timezone Asia/Shanghai \
+    --format markdown --out "$demo_dir/timeline.md"
+  uv run memory-hub --db "$demo_db" show 1
+  uv run memory-hub --db "$demo_db" source-context 1
+)
 ```
 
-该命令会在终端直接预览正文；Markdown 文件也保留每条记忆的来源和完整正文，便于复盘或归档。若需要单独查看记录，可将 `timeline` 输出中的编号传给 `memory-hub show <记录编号>`。可运行 `python scripts/smoke_memory_timeline.py`，在临时 SQLite 数据库中验证日期边界筛选、时间顺序、正文与来源预览、Markdown 导出回读、无结果提示和日期错误；脚本不会改动默认数据库。
+全新临时库的两条记录编号依次为 `1`、`2`：单日查询命中 `1`，连续七天查询命中两条；`show 1` 查看完整记录，`source-context 1` 可找回同来源的另一条记忆。换用已有数据库时，应使用时间线实际显示的 ID，并保持各命令的 `--db` 一致。按已保存的来源网址、文件路径、对话编号或分支可回到原网页、文件或对话；没有保存来源时不会臆造来源。
+
+可叠加关键词、`--tag` 和 `--source` 筛选；`--basis occurrence` 改按事件日期回顾，缺失事件日期时回退到记录日期。`--format markdown` 保留正文和来源，搭配 `--out PATH` 导出；省略 `--out` 则在终端显示 Markdown。运行 `python3 scripts/smoke_memory_date_timeline.py` 可检查单日、连续七天、时区边界、顺序与只读行为；原有 `python3 scripts/smoke_memory_timeline.py` 还覆盖来源预览及 Markdown 导出。脚本均使用临时合成数据，不读取或改动默认记忆库。
 
 HTTP JSON API 提供相同的日期范围查询。启动服务后，`GET /api/timeline?range=today` 和 `GET /api/timeline?range=last-seven-days` 分别返回本地今天和最近七个日历日的分组结果；也可用 `after` 和 `before` 参数传入包含边界的 `YYYY-MM-DD` 日期。API 默认采用服务进程的本地时区，可通过 `timezone` 参数指定 IANA 时区：
 
