@@ -350,7 +350,13 @@ def build_parser() -> argparse.ArgumentParser:
     duplicates.set_defaults(duplicates_action="list")
     _add_common_options(duplicates)
 
-    timeline = commands.add_parser("timeline", help="按记录日期或事件日期浏览记忆")
+    timeline = commands.add_parser(
+        "timeline", help="按记录日期或事件日期浏览记忆",
+        description=(
+            "只读浏览个人记忆，不调用外部模型。日期范围包含首尾；"
+            "按单日回看时，将 --after 和 --before 设为同一天。"
+        ),
+    )
     timeline.add_argument("query", nargs="?", default="", help="要查找的记忆文本")
     timeline.add_argument("--tag", "-t", action="append", default=[], help="按标签筛选，可重复指定")
     timeline.add_argument("--source", help="按来源筛选")
@@ -365,14 +371,18 @@ def build_parser() -> argparse.ArgumentParser:
     timeline_ranges = timeline.add_mutually_exclusive_group()
     timeline_ranges.add_argument(
         "--today", dest="date_range", action="store_const", const="today",
-        help="只显示本地今天记录的记忆",
+        help="只显示所选时区今天的记忆",
     )
     timeline_ranges.add_argument(
         "--last-seven-days", dest="date_range", action="store_const", const="last-seven-days",
-        help="显示本地最近七个日历日（含今天）的记忆",
+        help="显示所选时区最近七个日历日（含今天）的记忆",
     )
     timeline.add_argument("--basis", choices=("capture", "occurrence"), default="capture",
                           help="按记录日期或事件日期分组筛选（默认：capture）")
+    timeline.add_argument(
+        "--timezone", dest="timezone_name", metavar="IANA",
+        help="筛选、分组和显示记录时间时使用的 IANA 时区；省略时使用本地时区",
+    )
     timeline.add_argument("--format", choices=("text", "markdown", "json"), default="text",
                           help="输出格式（默认：text）")
     timeline.add_argument("--out", type=Path, help="将 Markdown 写入此文件")
@@ -2014,12 +2024,21 @@ def _run_correction(args: argparse.Namespace, store: MemoryStore) -> int:
 
 
 def _timeline_markdown(
-    value: dict[str, object], after: str | None, before: str | None
+    value: dict[str, object], after: str | None, before: str | None,
+    timezone_name: str | None = None,
 ) -> str:
     basis_label = "事件日期" if value.get("basis") == "occurrence" else "记录日期"
-    lines = [f"# 记忆时间线（按{basis_label}）"]
-    if after or before:
-        lines.extend(["", f"日期范围：{after or '最早'} 至 {before or '最近'}"])
+    output_timezone = (
+        timezone_name
+        or _local_timezone_name()
+        or f"系统本地时区（{datetime.now().astimezone().tzinfo}）"
+    )
+    lines = [
+        f"# 记忆时间线（按{basis_label}）",
+        "",
+        f"日期范围：{after or '最早'} 至 {before or '最近'}（含首尾）",
+        f"时区：{output_timezone}",
+    ]
     count = int(value.get("count", 0))
     lines.extend(["", f"共 {count} 条记忆"])
     for group in value.get("groups", []):
@@ -2029,7 +2048,9 @@ def _timeline_markdown(
             title = str(record.get("title") or f"记忆 #{identifier}")
             link_title = title.replace("\\", "\\\\").replace("]", "\\]")
             lines.extend(["", f"### [{link_title}](/records/{identifier})"])
-            lines.append(f"记录时间：{_timeline_created_at(record)} · 编号：{identifier}")
+            lines.append(
+                f"记录时间：{_timeline_created_at(record, timezone_name)} · 编号：{identifier}"
+            )
             lines.extend(_timeline_source_lines(record))
             content = str(record.get("content") or "").strip()
             lines.extend(["", "正文：", "", content or "（正文为空）"])
@@ -2038,7 +2059,9 @@ def _timeline_markdown(
     return "\n".join(lines).rstrip() + "\n"
 
 
-def _timeline_created_at(record: dict[str, object]) -> str:
+def _timeline_created_at(
+    record: dict[str, object], timezone_name: str | None = None
+) -> str:
     created_at = str(record.get("created_at") or "")
     if not created_at:
         return "记录时间不可用"
@@ -2046,7 +2069,8 @@ def _timeline_created_at(record: dict[str, object]) -> str:
         parsed = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
     except ValueError:
         return created_at
-    return parsed.astimezone().strftime("%Y-%m-%d %H:%M %Z")
+    selected_timezone = ZoneInfo(timezone_name) if timezone_name is not None else None
+    return parsed.astimezone(selected_timezone).isoformat(sep=" ", timespec="seconds")
 
 
 def _timeline_source_lines(record: dict[str, object]) -> list[str]:
@@ -2063,7 +2087,7 @@ def _timeline_source_lines(record: dict[str, object]) -> list[str]:
     if branch:
         lines.append(f"来源对话分支：{branch}")
     if not lines:
-        lines.append("来源：（无来源）")
+        lines.append(f"来源：{record.get('source') or '（无来源）'}")
     return lines
 
 
@@ -2103,9 +2127,9 @@ def _timeline_date_bounds(
     return after.isoformat(), local_today.isoformat()
 
 
-def _run_timeline(
-    args: argparse.Namespace, store: MemoryStore, parser: argparse.ArgumentParser
-) -> int:
+def _validate_timeline_arguments(
+    args: argparse.Namespace, parser: argparse.ArgumentParser
+) -> None:
     if args.after and args.before and args.after > args.before:
         parser.error("起始日期 --after 不能晚于结束日期 --before")
     if args.date_range and (args.after is not None or args.before is not None):
@@ -2114,7 +2138,18 @@ def _run_timeline(
         parser.error("使用 --out 时必须指定 --format markdown")
     if args.out and args.json_output:
         parser.error("--out 不能与 --json 同时使用")
-    timezone_name = _local_timezone_name()
+    if args.timezone_name is not None:
+        try:
+            ZoneInfo(args.timezone_name)
+        except (ValueError, ZoneInfoNotFoundError):
+            parser.error("时区必须是有效的 IANA 时区名称")
+
+
+def _run_timeline(
+    args: argparse.Namespace, store: MemoryStore, parser: argparse.ArgumentParser
+) -> int:
+    _validate_timeline_arguments(args, parser)
+    timezone_name = args.timezone_name or _local_timezone_name()
     after, before = _timeline_date_bounds(args, timezone_name)
     timeline = store.timeline(
         args.query,
@@ -2128,16 +2163,23 @@ def _run_timeline(
     if args.json_output or args.format == "json":
         _print_json(timeline)
     elif args.format == "markdown":
-        markdown = _timeline_markdown(timeline, after, before)
+        markdown = _timeline_markdown(timeline, after, before, timezone_name)
         if args.out:
-            args.out.parent.mkdir(parents=True, exist_ok=True)
-            args.out.write_text(markdown, encoding="utf-8")
-            print(f"已将时间线 Markdown 写入：{args.out}")
+            destination = args.out.expanduser()
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(markdown, encoding="utf-8")
+            print(f"已将时间线 Markdown 写入：{destination}")
         else:
             print(markdown, end="")
     else:
         basis_label = "事件日期" if args.basis == "occurrence" else "记录日期"
         print(f"按{basis_label}排列：共 {timeline['count']} 条记忆")
+        print(f"日期范围：{after or '最早'} 至 {before or '最近'}（含首尾）")
+        output_timezone = (
+            timezone_name
+            or f"系统本地时区（{datetime.now().astimezone().tzinfo}）"
+        )
+        print(f"时区：{output_timezone}")
         if not timeline["count"]:
             print("未找到匹配的记忆。")
         for group in timeline["groups"]:
@@ -2145,7 +2187,7 @@ def _run_timeline(
             for record in group["results"]:
                 identifier = record.get("id")
                 title = str(record.get("title") or f"记忆 #{identifier}")
-                print(f"#{identifier}  {_timeline_created_at(record)}  {title}")
+                print(f"#{identifier}  {_timeline_created_at(record, timezone_name)}  {title}")
                 for source_line in _timeline_source_lines(record):
                     print(f"  {source_line}")
                 print("  正文：")
@@ -3793,6 +3835,8 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = build_parser()
     args = parser.parse_args(arguments)
+    if args.command == "timeline":
+        _validate_timeline_arguments(args, parser)
     if (args.command == "export" and args.query is not None
             and args.query_option is not None):
         parser.error("关键词只能使用位置参数或 --query 指定一次")
@@ -3959,7 +4003,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"错误：{error}", file=sys.stderr)
             return 2
 
-    if (args.command in {"export", "weekly-review", "period-review"} and args.out is not None
+    if (args.command in {"export", "timeline", "weekly-review", "period-review"}
+            and args.out is not None
             and _export_destination_is_database(args.out, db_path)):
         print("错误：导出文件不能与 SQLite 数据库相同。", file=sys.stderr)
         return 2
@@ -3971,10 +4016,12 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             preview_store.close()
 
-    if args.command == "period-review":
+    if args.command in {"timeline", "period-review"}:
         try:
             store = MemoryStore(db_path, read_only=True)
             try:
+                if args.command == "timeline":
+                    return _run_timeline(args, store, parser)
                 return _run_period_review(args, store, parser)
             finally:
                 store.close()
@@ -4127,8 +4174,6 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(f"已将 {len(records)} 条记忆导出到 {destination}")
             return 0
-        if args.command == "timeline":
-            return _run_timeline(args, store, parser)
         if args.command == "weekly-review":
             return _run_weekly_review(args, store, parser)
         if args.command == "on-this-day":
