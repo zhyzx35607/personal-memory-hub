@@ -526,6 +526,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common_options(source_context)
 
+    relocate_sources = commands.add_parser(
+        "relocate-sources", help="预览或迁移本地来源文件路径"
+    )
+    relocate_sources.add_argument("--old-root", type=Path, required=True, help="原本地来源根目录")
+    relocate_sources.add_argument("--new-root", type=Path, required=True, help="新的本地来源根目录")
+    relocate_sources.add_argument(
+        "--confirm", action="store_true", help="明确确认迁移并写入数据库；省略时只预览"
+    )
+    _add_common_options(relocate_sources)
+
     markdown_export = commands.add_parser(
         "export-markdown", help="将选中的记忆打包导出为 Markdown"
     )
@@ -915,6 +925,106 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _print_json(value: object) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2))
+
+
+def _print_local_source_relocation_plan(
+    plan: list[dict[str, object]],
+    *,
+    heading: str,
+    old_root: Path,
+    new_root: Path,
+    applied: bool = False,
+) -> None:
+    count = sum(item["status"] == ("updated" if applied else "ready") for item in plan)
+    action = "已更新" if applied else "可迁移"
+    untouched = "未更新" if applied else "未迁移"
+    print(f"{heading}：{action} {count} 条，{untouched} {len(plan) - count} 条。")
+    print(f"迁移范围：{old_root} → {new_root}")
+    for item in plan:
+        source = item.get("source_url") or item["source_file"]
+        target = item["target_file"]
+        target_exists = item["target_exists"]
+        if target_exists is True:
+            existence = "是"
+        elif target_exists is False:
+            existence = "否"
+        else:
+            existence = "不适用"
+        status_text = {
+            "ready": "可迁移",
+            "missing": "目标缺失",
+            "skipped": "跳过",
+            "updated": "已更新",
+        }[item["status"]]
+        line = f"- 记忆 #{item['id']}：原来源：{source}；目标存在：{existence}"
+        if target is not None:
+            line += f"；目标来源：{target}"
+        line += f"；状态：{status_text}"
+        if item["reason"] and item["status"] != "updated":
+            line += f"；失败原因：{item['reason']}"
+        print(line)
+
+
+def _run_local_source_relocation(
+    args: argparse.Namespace, db_path: str | Path
+) -> int:
+    old_root = Path(os.path.abspath(args.old_root.expanduser()))
+    new_root = Path(os.path.abspath(args.new_root.expanduser()))
+    preview_store = MemoryStore(db_path, read_only=True)
+    try:
+        preview = preview_store.preview_local_source_relocation(old_root, new_root)
+    finally:
+        preview_store.close()
+
+    if args.json_output:
+        output: dict[str, object] = {
+            "preview": preview,
+            "old_root": str(old_root),
+            "new_root": str(new_root),
+            "confirmed": bool(args.confirm),
+            "scope_note": (
+                "绝对路径仅迁移旧目录内的本地来源；相对来源标识按旧目录下的相对路径解释。"
+                "范围外绝对路径、网页来源和不支持的 Windows 路径会列为跳过并保持不变。"
+            ),
+            "relative_source_note": (
+                "相对 source_file 按 --old-root 下的相对路径解释并映射到 --new-root；"
+                "预览保留数据库中的原始 source_file 值。"
+            ),
+        }
+        if not args.confirm:
+            _print_json(output)
+            return 0
+    else:
+        _print_local_source_relocation_plan(
+            preview,
+            heading="本地来源迁移预览",
+            old_root=old_root,
+            new_root=new_root,
+        )
+        print(
+            "绝对路径仅迁移旧目录内的本地来源；相对来源标识按旧目录下的相对路径解释。"
+            "范围外绝对路径、网页来源和不支持的 Windows 路径会列为跳过且不会修改。"
+        )
+        if not args.confirm:
+            print("当前为纯预览，数据库未修改；如确认迁移，请添加 --confirm。")
+            return 0
+        count = sum(item["status"] == "ready" for item in preview)
+        print(f"将按 --confirm 明确授权迁移 {count} 条记忆。")
+
+    store = MemoryStore(db_path)
+    try:
+        result = store.apply_local_source_relocation(old_root, new_root)
+    finally:
+        store.close()
+
+    if args.json_output:
+        output["result"] = result
+        _print_json(output)
+    else:
+        _print_local_source_relocation_plan(
+            result, heading="迁移结果", old_root=old_root, new_root=new_root, applied=True
+        )
+    return 0
 
 
 def _markdown_filename_date(filename: object) -> str | None:
@@ -3755,6 +3865,12 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     if args.command == "backup":
         return _run_backup(args, db_path)
+    if args.command == "relocate-sources":
+        try:
+            return _run_local_source_relocation(args, db_path)
+        except (OSError, sqlite3.Error, ValueError) as error:
+            print(f"错误：{error}", file=sys.stderr)
+            return 2
 
     if (args.command in {"export", "weekly-review", "period-review"} and args.out is not None
             and _export_destination_is_database(args.out, db_path)):

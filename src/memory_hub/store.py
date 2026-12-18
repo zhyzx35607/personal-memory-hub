@@ -8,7 +8,7 @@ import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Iterable, Iterator
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -1804,6 +1804,156 @@ class MemoryStore:
                 "source_value": source_value,
                 "records": [self._note(row, connection) for row in rows],
             }
+
+    @staticmethod
+    def _local_source_relocation_roots(
+        old_root: str | Path, new_root: str | Path
+    ) -> tuple[Path, Path]:
+        if not str(old_root).strip() or not str(new_root).strip():
+            raise ValueError("请提供旧目录和新目录")
+        try:
+            return (
+                Path(os.path.abspath(Path(old_root).expanduser())),
+                Path(os.path.abspath(Path(new_root).expanduser())),
+            )
+        except (TypeError, ValueError) as error:
+            raise ValueError("旧目录和新目录必须是有效路径") from error
+
+    @staticmethod
+    def _local_source_relocation_target(
+        source_file: str, old_root: Path, new_root: Path
+    ) -> tuple[Path | None, str | None, str]:
+        if source_file.casefold().startswith(("https://", "http://")):
+            return None, "网页来源不属于本地来源，未迁移", "web"
+        source_path = Path(source_file)
+        if source_path.is_absolute():
+            try:
+                relative_path = source_path.relative_to(old_root)
+            except ValueError:
+                return None, "来源路径不在旧目录内", "absolute"
+            if ".." in relative_path.parts:
+                return None, "来源路径包含越界组件", "absolute"
+            relative_parts = relative_path.parts
+            source_path_kind = "absolute"
+        else:
+            windows_path = PureWindowsPath(source_file)
+            if windows_path.drive or windows_path.root:
+                return None, "Windows 路径格式暂不支持迁移", "unsupported_windows"
+            relative_path = PurePosixPath(source_file)
+            if relative_path.is_absolute() or not relative_path.parts:
+                return None, "来源相对路径无效", "relative_identifier"
+            if ".." in relative_path.parts:
+                return None, "来源相对路径包含 ..", "relative_identifier"
+            relative_parts = relative_path.parts
+            source_path_kind = "relative_identifier"
+
+        return new_root.joinpath(*relative_parts), None, source_path_kind
+
+    @classmethod
+    def _local_source_relocation_plan(
+        cls,
+        connection: sqlite3.Connection,
+        old_root: Path,
+        new_root: Path,
+    ) -> list[dict[str, object]]:
+        rows = connection.execute(
+            "SELECT id, source_file, source_url FROM notes "
+            "WHERE (source_file IS NOT NULL AND trim(source_file) <> '') "
+            "OR (source_url IS NOT NULL AND trim(source_url) <> '') ORDER BY id"
+        ).fetchall()
+        plan: list[dict[str, object]] = []
+        for row in rows:
+            source_file = str(row["source_file"] or "")
+            source_url = str(row["source_url"] or "")
+            if source_url.strip():
+                plan.append({
+                    "id": int(row["id"]),
+                    "source_file": source_file or None,
+                    "source_url": source_url,
+                    "source_path_kind": "web",
+                    "target_file": None,
+                    "target_exists": None,
+                    "status": "skipped",
+                    "reason": "网页来源不属于本地来源，未迁移",
+                })
+                continue
+            if not source_file.strip():
+                continue
+            target_path, reason, source_path_kind = cls._local_source_relocation_target(
+                source_file, old_root, new_root
+            )
+            if target_path is None or reason is not None:
+                plan.append({
+                    "id": int(row["id"]),
+                    "source_file": source_file,
+                    "source_path_kind": source_path_kind,
+                    "target_file": None,
+                    "target_exists": None,
+                    "status": "skipped",
+                    "reason": reason,
+                })
+                continue
+
+            target_file = str(target_path)
+            target_exists = target_path.is_file()
+            item: dict[str, object] = {
+                "id": int(row["id"]),
+                "source_file": source_file,
+                "source_path_kind": source_path_kind,
+                "target_file": target_file,
+                "target_exists": target_exists,
+                "status": "ready" if target_exists else "missing",
+                "reason": None if target_exists else "目标文件不存在",
+            }
+            plan.append(item)
+        return plan
+
+    def preview_local_source_relocation(
+        self, old_root: str | Path, new_root: str | Path
+    ) -> list[dict[str, object]]:
+        """Preview source paths matched beneath an old root.
+
+        Absolute paths must be component-wise inside ``old_root``. Relative
+        source identifiers are treated as legacy paths rooted at ``old_root``;
+        their original values are retained in the plan. Web sources and paths
+        outside the supported scope appear as skipped entries and are never
+        relocated.
+        """
+        old_root_path, new_root_path = self._local_source_relocation_roots(
+            old_root, new_root
+        )
+        with self._connection() as connection:
+            return self._local_source_relocation_plan(
+                connection, old_root_path, new_root_path
+            )
+
+    def apply_local_source_relocation(
+        self, old_root: str | Path, new_root: str | Path
+    ) -> list[dict[str, object]]:
+        """Update local source paths whose corresponding target files exist."""
+        if self.read_only:
+            raise ValueError("只读模式下无法应用来源路径搬迁")
+        old_root_path, new_root_path = self._local_source_relocation_roots(
+            old_root, new_root
+        )
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            report = self._local_source_relocation_plan(
+                connection, old_root_path, new_root_path
+            )
+            for item in report:
+                if item["status"] == "missing":
+                    item["reason"] = "目标文件不存在，未更新"
+                    continue
+                if item["status"] != "ready":
+                    continue
+                connection.execute(
+                    "UPDATE notes SET source_file = ? WHERE id = ?",
+                    (item["target_file"], item["id"]),
+                )
+                item["status"] = "updated"
+                item["reason"] = "已更新"
+            return report
 
     @staticmethod
     def _knowledge_link_ids(memory_id: int | str, related_id: int | str) -> tuple[int, int]:
