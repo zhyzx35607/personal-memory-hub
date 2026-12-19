@@ -1,4 +1,4 @@
-"""Read-only export of current memories tagged with a topic."""
+"""Read-only export of memories tagged with a topic."""
 
 from __future__ import annotations
 
@@ -31,7 +31,9 @@ def _source(record: Mapping[str, object]) -> str | None:
     return None
 
 
-def _normalize_record(record: Mapping[str, object]) -> dict[str, object]:
+def _normalize_record(
+    record: Mapping[str, object], *, is_current: bool = True
+) -> dict[str, object]:
     content = record.get("content")
     if content is None:
         content = record.get("body", "")
@@ -48,18 +50,32 @@ def _normalize_record(record: Mapping[str, object]) -> dict[str, object]:
         "created_at": record.get("created_at"),
         "updated_at": record.get("updated_at"),
         "supersedes_id": record.get("supersedes_id"),
-        "is_current": True,
+        "is_current": is_current,
     }
 
 
-def export_topic_memories(store: Any, topic: str) -> list[dict[str, object]]:
-    """Return current records with an exact topic tag, without changing the store."""
+def export_topic_memories(
+    store: Any, topic: str, *, include_history: bool = False
+) -> list[dict[str, object]]:
+    """Return records with an exact topic tag, without changing the store."""
     selected_topic = str(topic or "").strip()
     if not selected_topic:
         raise ValueError("主题不能为空")
 
-    records = store.search("", tags=[selected_topic], limit=None)
-    return [_normalize_record(record) for record in records]
+    records = store.search(
+        "", tags=[selected_topic], limit=None, include_superseded=include_history
+    )
+    if not include_history:
+        return [_normalize_record(record) for record in records]
+
+    current_ids = {
+        record.get("id")
+        for record in store.search("", tags=[selected_topic], limit=None)
+    }
+    return [
+        _normalize_record(record, is_current=record.get("id") in current_ids)
+        for record in records
+    ]
 
 
 def _single_line(value: object) -> str:

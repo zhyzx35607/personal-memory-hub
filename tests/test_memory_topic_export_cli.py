@@ -119,6 +119,57 @@ def test_topic_export_cli_writes_markdown_and_json_without_modifying_database(
     assert database_snapshot(database) == before_export
 
 
+def test_topic_export_cli_include_history_is_json_only(tmp_path: Path) -> None:
+    database = tmp_path / "memories.sqlite3"
+    original_id, corrected_id = seed_memories(database)
+    json_path = tmp_path / "project-history.json"
+
+    result = run_cli(
+        database,
+        "export",
+        "--topic",
+        "项目",
+        "--format",
+        "json",
+        "--include-history",
+        "--output",
+        str(json_path),
+    )
+
+    assert result.returncode == 0, result.stderr
+    records = json.loads(json_path.read_text(encoding="utf-8"))
+    by_id = {record["id"]: record for record in records}
+    assert set(by_id) == {original_id, corrected_id}
+    assert by_id[original_id]["is_current"] is False
+    assert by_id[corrected_id]["is_current"] is True
+
+    markdown_result = run_cli(
+        database,
+        "export",
+        "--topic",
+        "项目",
+        "--format",
+        "markdown",
+        "--include-history",
+        "--output",
+        str(tmp_path / "project-history.md"),
+    )
+    assert markdown_result.returncode == 2
+    assert "仅支持 JSON 主题导出" in markdown_result.stderr
+
+    non_topic_result = run_cli(
+        database,
+        "export",
+        "--format",
+        "json",
+        "--include-history",
+        "--output",
+        str(tmp_path / "all-history.json"),
+    )
+    assert non_topic_result.returncode == 2
+    assert "仅支持 JSON 主题导出" in non_topic_result.stderr
+
+
 def test_topic_export_with_no_matches_does_not_create_or_overwrite_output(
     tmp_path: Path,
 ) -> None:
