@@ -625,6 +625,13 @@ def build_parser() -> argparse.ArgumentParser:
     history.add_argument("id", type=_parse_positive_id, help="记忆编号")
     _add_common_options(history)
 
+    diff = commands.add_parser(
+        "diff", help="只读比较同一记忆两个历史版本的正文差异"
+    )
+    diff.add_argument("old_id", type=_parse_positive_id, help="对比前版本的记忆编号")
+    diff.add_argument("new_id", type=_parse_positive_id, help="对比后版本的记忆编号")
+    _add_common_options(diff)
+
     delete = commands.add_parser("delete", help="按编号删除记忆")
     delete.add_argument("id", help="记忆编号")
     _add_common_options(delete)
@@ -1977,6 +1984,9 @@ def _correction_metadata(record: dict[str, object]) -> list[str]:
 def _print_correction_record(label: str, record: dict[str, object]) -> None:
     title = record.get("title") or "（无标题）"
     print(f"{label} #{record['id']}：{title}")
+    time_label = "更正时间" if record.get("supersedes_id") is not None else "创建时间"
+    print(f"{time_label}：{record.get('created_at') or '（未知）'}")
+    print(f"最近更新时间：{record.get('updated_at') or '（未知）'}")
     print(f"正文：{record.get('content') or ''}")
     for line in _correction_metadata(record):
         print(line)
@@ -1990,8 +2000,12 @@ def _run_correction(args: argparse.Namespace, store: MemoryStore) -> int:
             print(f"未找到记忆 #{args.memory_id}，无法更正。", file=sys.stderr)
             return 1
         history = store.version_history(selected["id"])
-        if history and history[-1]["id"] != selected["id"]:
-            current_id = history[-1]["id"]
+        current = next(
+            (version for version in history if version.get("is_current") is True),
+            None,
+        )
+        if current is not None and current["id"] != selected["id"]:
+            current_id = current["id"]
             print(
                 f"无法更正记忆 #{selected['id']}：该版本已被取代；"
                 f"请更正当前版本 #{current_id}。",
@@ -2086,9 +2100,14 @@ def _run_history(args: argparse.Namespace, store: MemoryStore) -> int:
         _print_json(history)
         return 0
 
-    print(f"记忆 #{args.id} 的版本历史（{len(history)} 个版本，按时间从旧到新）：")
+    print(f"记忆 #{args.id} 的版本历史（{len(history)} 个版本，按更正顺序从旧到新）：")
+    successors = {
+        int(record["supersedes_id"]): record
+        for record in history
+        if record.get("supersedes_id") is not None
+    }
     for position, record in enumerate(history, start=1):
-        is_current = position == len(history)
+        is_current = record.get("is_current") is True
         status = "当前版本" if is_current else "已被取代"
         print(f"\n版本 {position}/{len(history)}（{status}）：")
         _print_correction_record("历史版本", record)
@@ -2097,8 +2116,42 @@ def _run_history(args: argparse.Namespace, store: MemoryStore) -> int:
         if is_current:
             relation = "当前版本"
         else:
-            relation = f"后续由 #{history[position]['id']} 更正"
+            next_version = successors.get(int(record["id"]))
+            relation = (
+                f"后续由 #{next_version['id']} 更正"
+                if next_version is not None
+                else "后续更正版本不可用"
+            )
         print(f"更正关系：{origin}；{relation}。")
+    return 0
+
+
+def _run_diff(args: argparse.Namespace, store: MemoryStore) -> int:
+    for version_id in (args.old_id, args.new_id):
+        if store.get(version_id) is None:
+            print(f"未找到记忆 #{version_id}，无法比较版本。", file=sys.stderr)
+            return 1
+
+    result = store.version_diff(args.old_id, args.new_id)
+    if result is None:
+        print("未找到要比较的记忆版本。", file=sys.stderr)
+        return 1
+    if args.json_output:
+        _print_json(result)
+        return 0
+
+    current_id = result["current"]["id"]
+    print(f"记忆正文差异：#{args.old_id} → #{args.new_id}")
+    print(f"当前版本：#{current_id}")
+    for label, version_id in (("对比前", args.old_id), ("对比后", args.new_id)):
+        status = "当前版本" if version_id == current_id else "已被取代"
+        print(f"{label}：#{version_id}（{status}）")
+    if not result["unified_diff"]:
+        print("两个版本的正文相同，没有差异。")
+        return 0
+
+    print("差异标记：- 为对比前正文，+ 为对比后正文。")
+    print("\n".join(result["unified_diff"]))
     return 0
 
 
@@ -4325,7 +4378,7 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             preview_store.close()
 
-    if args.command in {"timeline", "period-review", "source-context"}:
+    if args.command in {"timeline", "period-review", "source-context", "history", "diff"}:
         try:
             if args.command == "source-context" and (
                 str(db_path) == ":memory:" or not Path(db_path).expanduser().exists()
@@ -4337,6 +4390,10 @@ def main(argv: list[str] | None = None) -> int:
                     return _run_timeline(args, store, parser)
                 if args.command == "source-context":
                     return _run_source_context(args, store)
+                if args.command == "history":
+                    return _run_history(args, store)
+                if args.command == "diff":
+                    return _run_diff(args, store)
                 return _run_period_review(args, store, parser)
             finally:
                 store.close()
@@ -4645,8 +4702,6 @@ def main(argv: list[str] | None = None) -> int:
             _print_result(result, args.json_output)
         elif args.command == "correct":
             return _run_correction(args, store)
-        elif args.command == "history":
-            return _run_history(args, store)
         elif args.command == "delete":
             deleted = store.delete(args.id)
             if not deleted:

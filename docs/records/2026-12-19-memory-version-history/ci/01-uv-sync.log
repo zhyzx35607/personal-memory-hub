@@ -1,0 +1,18 @@
+$ uv sync --locked --group dev
+started_at: 2026-12-19T11:00:04.374181+00:00
+--- complete stdout + stderr ---
+Using CPython 3.12.16
+Creating virtual environment at: .venv
+Resolved 80 packages in 16ms
+   Building memory-hub @ file:///data/factory-workspaces/auto-20261219-memory-version-history-diff
+error: Failed to download `httpx2==2.18.1`
+  cause: Request failed after 3 retries in 124.0s
+  cause: Failed to fetch: https://files.pythonhosted.org/packages/ec/bc/be583006efe6a5bd50d64d3bbbea90d2bd42a5541868eda4d13359e17d18/httpx2-2.18.1-py3-none-any.whl
+  cause: error sending request for url (https://files.pythonhosted.org/packages/ec/bc/be583006efe6a5bd50d64d3bbbea90d2bd42a5541868eda4d13359e17d18/httpx2-2.18.1-py3-none-any.whl)
+  cause: operation timed out
+
+hint: `httpx2` (v2.18.1) was included because `memory-hub` (v1.0.0) depends on `faster-whisper` (v1.2.1) which depends on `huggingface-hub` (v2.7.0) which depends on `httpx2`
+
+--- end output ---
+exit_code: 2
+finished_at: 2026-12-19T11:02:09.779827+00:00

@@ -447,9 +447,13 @@ memory-hub --db "$search_db" show 1
 
 无来源的记忆也会单独显示，并提示无法查找同源记录。编号不存在时，命令会报错并以非零状态退出。换用已有数据库时，请传入搜索结果中实际显示的编号，并确保搜索和上下文查询使用同一数据库。
 
-### 更正过时记忆
+### 版本历史快速示例：创建、连续更正、查看与对比
 
-`correct --id <编号>` 直接指定需要更正的记忆，并交互输入新正文。更正会保留原正文及其历史关系和来源；普通 `search` 默认只显示当前事实，`history <编号>` 可查看该记忆的历史版本、版本关系与来源。先在仓库根目录安装项目依赖（`uv sync --locked --group dev`），再复制下面整段命令运行。示例使用独立临时 SQLite 数据库，结束时自动清理，不会修改默认个人数据库：
+`correct --id <编号>` 直接指定需要更正的记忆，并交互输入新正文。每次更正都会创建新的版本编号，不会原地覆盖旧版本；旧正文、历史关系和来源都会保留。普通 `search` 默认只显示当前版本。`history <编号>` 按从旧到新的顺序列出整条更正历史，展示每版编号、初始版本的创建时间、后续版本的更正时间，并标明当前版本；`history <编号> --json` 的每条记录包含 `is_current`，只有当前版本为 `true`。`diff <起点版本编号> <终点版本编号>` 比较同一条更正链中两个版本的正文差异，也支持逆向比较。历史和差异查询不会修改记忆。
+
+下面的完整流程依次完成四件事：用 `add --json` 创建初始记忆并取得编号；连续更正两次；用 `history` 查看全部版本；用 `diff` 对比初始版本和最新版本。由于 `correct` 是交互命令，示例用标准输入依次提供新正文和确认词“是”；它不支持 `--json`。
+
+先在仓库根目录安装项目依赖（`uv sync --locked --group dev`），再复制下面整段命令运行。示例使用独立临时 SQLite 数据库，结束时自动清理，不会修改默认个人数据库：
 
 ```sh
 set -eu
@@ -457,14 +461,25 @@ correction_dir="$(mktemp -d)"
 correction_db="$correction_dir/memory.db"
 trap 'rm -rf "$correction_dir"' EXIT
 
-target_id="$(uv run memory-hub --db "$correction_db" add "北岸步道东入口每日 08:00 开放。" --title "东入口开放时间" --tag 出行 --source-url https://example.org/north-bank-trail --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')"
-uv run memory-hub --db "$correction_db" add "北岸步道游客中心每日 09:00 开放。" --title "游客中心开放时间" --tag 出行 --source-url https://example.org/north-bank-center
+target_id="$(uv run memory-hub --db "$correction_db" add "北岸步道东入口每日 08:00 开放。" --title "东入口开放时间" --tag 出行 --source-url https://example.org/north-bank-trail --json | uv run python -c 'import json, sys; print(json.load(sys.stdin)["id"])')"
 printf '%s\n' "北岸步道东入口每日 09:00 开放。" "是" | uv run memory-hub --db "$correction_db" correct --id "$target_id"
+revision_id="$(uv run memory-hub --db "$correction_db" history "$target_id" --json | uv run python -c 'import json, sys; print(json.load(sys.stdin)[-1]["id"])')"
+printf '%s\n' "北岸步道东入口每日 09:30 开放。" "是" | uv run memory-hub --db "$correction_db" correct --id "$revision_id"
 uv run memory-hub --db "$correction_db" search "北岸步道东入口"
 uv run memory-hub --db "$correction_db" history "$target_id"
+latest_id="$(uv run memory-hub --db "$correction_db" history "$target_id" --json | uv run python -c 'import json, sys; print(json.load(sys.stdin)[-1]["id"])')"
+uv run memory-hub --db "$correction_db" diff "$target_id" "$latest_id"
 ```
 
-这里通过 `add --json` 读取目标编号，并把新正文和确认答复送入交互式命令，因此整段可直接复制运行。搜索结果应只显示更正后的东入口事实；游客中心记忆仍独立保留。实际使用时，请将示例数据库换成已备份的目标数据库路径，并在运行更正前核对原文、来源和候选正文。
+这里通过 `add --json` 和 `history --json` 读取版本编号，并把每次更正的正文和确认答复送入交互式命令，因此整段可直接复制运行。历史会显示初始版本及两次更正；最后以初始版本为起点、最新版本为终点比较正文。`--- #编号` 和 `+++ #编号` 标明两端版本，`-` 表示从起点正文中删除的行，`+` 表示终点正文中新增的行。交换两个版本编号即可逆向比较。实际使用时，请将示例数据库换成已备份的目标数据库路径，并在运行更正前核对原文、来源和候选正文。
+
+若所选版本的正文相同（包括起点和终点为同一版本），`diff` 提示“两个版本的正文相同，没有差异。”并正常成功退出。版本不存在时，`history` 提示“未找到记忆 #N。”，`diff` 提示“未找到记忆 #N，无法比较版本。”，其中 `N` 为传入的编号。两个版本必须属于同一条记忆更正链；比较无关记忆时会提示“只能比较同一条记忆更正链中的版本。”。版本不存在和跨更正链比较均以非零状态退出。
+
+在仓库根目录运行以下冒烟检查，可用临时数据库验证版本历史、差异隔离和只读查询：
+
+```sh
+uv run python scripts/smoke_memory_version_history.py
+```
 
 ## 按时间线浏览记忆
 
