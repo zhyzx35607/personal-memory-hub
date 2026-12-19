@@ -62,14 +62,14 @@ def test_last_seven_days_uses_requested_timezone_and_inclusive_local_dates(
         assert timeline["basis"] == "capture"
         assert timeline["count"] == 2
         assert [group["date"] for group in timeline["groups"]] == [
-            (today - timedelta(days=6)).isoformat(),
             today.isoformat(),
+            (today - timedelta(days=6)).isoformat(),
         ]
         assert [
             record["id"]
             for group in timeline["groups"]
             for record in group["results"]
-        ] == [first_day["id"], today_record["id"]]
+        ] == [today_record["id"], first_day["id"]]
     finally:
         server.shutdown()
         server.server_close()

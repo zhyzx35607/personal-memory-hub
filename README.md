@@ -517,15 +517,15 @@ python scripts/smoke_memory_version_restore.py
 
 ## 按时间线浏览记忆
 
-运行 `memory-hub serve`，在网页导航中打开“时间线”。页面会按日期归组记忆，并显示标题、摘要、标签和关联人物。选择“记录日期”可按保存时间回看；选择“事件发生日期”可按记忆中记录的事件日期回看，没有事件日期的记忆仍按保存时间显示。
+运行 `memory-hub serve`，在网页导航中打开“时间线”。页面会按日期归组记忆，并显示标题、摘要、标签和关联人物。选择“记录日期”可按保存时间回看；选择“事件发生日期”可按记忆中记录的事件日期回看，没有事件日期的记忆仍按保存时间显示。时间线按日期和记录时刻从新到旧排列。
 
-在“年份和月份”中选择月份并点击“跳转到月份”，或在“具体日期”中选择日期并点击“跳转到日期”，即可查看对应时段。也可以填写人物姓名或标签，并与关键词、日期依据及日期范围组合筛选。点击记忆标题下方的“打开记忆”可进入详情页；返回时间线时会恢复当时的筛选条件和滚动位置。
+在“年份和月份”中选择月份并点击“跳转到月份”，或在“具体日期”中选择日期并点击“跳转到日期”，即可查看对应时段。也可以填写人物姓名或标签，并与关键词、日期依据及日期范围组合筛选。点击记忆标题下方的“打开记忆”可进入详情页查看完整正文和来源；返回时间线时会恢复当时的筛选条件和滚动位置。
 
-命令行也可按日期范围查看分组结果，或导出 Markdown：
+命令行 `timeline [关键词]` 支持关键词、可重复的 `--tag`、`--source` 和包含首尾日期的 `--after`/`--before`（也可写作 `--from`/`--to`）筛选。默认按记录日期分组；`--basis occurrence` 改按事件日期筛选和分组，缺少事件日期时回退到记录日期。可用 `--today` 或 `--last-seven-days` 选择所选时区的日期范围，`--timezone IANA` 指定时区；`--format` 可选 `text`、`markdown` 或 `json`，Markdown 可用 `--out PATH` 保存到文件。结果按日期、记录时刻和 ID 稳定地从新到旧排列；文本和 Markdown 会保留完整正文及已有来源，并显示最近更新时间和 `memory-hub history <记录编号>` 版本历史命令。
 
 ```sh
-memory-hub timeline --after 2026-06-01 --before 2026-06-30
-memory-hub timeline --tag 旅行 --after 2026-06-01 --before 2026-06-30 --basis occurrence --format markdown --out 六月旅行记忆.md
+memory-hub timeline "河岸步道" --tag 旅行 --after 2026-06-01 --before 2026-06-30
+memory-hub timeline --tag 旅行 --today --format markdown --out 今日旅行记忆.md
 ```
 
 网页时间线支持人物筛选；命令行如需同时按人物筛选，可使用 `search --timeline`：
@@ -533,6 +533,8 @@ memory-hub timeline --tag 旅行 --after 2026-06-01 --before 2026-06-30 --basis 
 ```sh
 memory-hub search "" --person "联系人甲" --tag 沟通 --after 2026-06-01 --before 2026-06-30 --timeline
 ```
+
+命令行结果已包含完整正文；需要单独查看或维护某条记忆时，可用 `show <记录编号>` 查看详情、`edit <记录编号> "修订后的正文"` 更新正文、`history <记录编号>` 查看版本历史。若记录有来源，`source-context <记录编号>` 可查找同一来源下的其他记忆；没有保存来源时不会臆造来源。没有匹配项时，终端和 Markdown 显示“未找到匹配的记忆。”，JSON 返回 `count: 0` 和空的 `groups`；无效日期或起始日期晚于结束日期会报错。不存在的标签是有效筛选条件，会得到空结果而不是报错。
 
 ### 从空库找回某月的旅行记忆
 
@@ -1237,7 +1239,7 @@ uv run python scripts/smoke-daily-review.py
 
 “按日回顾”使用现有的 `timeline` 命令按记录日期查找记忆（默认 `--basis capture`）。查看某一天时，将 `--after` 和 `--before` 设为同一天；连续一周则指定起日及六天后的结束日期。默认采用系统本地时区，也可用 `--timezone Asia/Shanghai` 指定 IANA 时区。日期范围包含首尾两天：从所选时区起日的 `00:00`（含）至结束日期次日的 `00:00`（不含）；跨夏令时仍按日历日计算，不将每天固定为 24 小时。`--today` 查看该时区今天保存的记录，`--last-seven-days` 查看包含今天的最近七个日历日。
 
-结果按日期、真实记录时刻、记录 ID 稳定升序排列，显示带时区偏移的记录时间、ID、标题、完整正文和已有来源；没有匹配项或没有来源时会明确提示。查询只读打开已有 SQLite 数据库，不新建或迁移数据库、不修改记忆，也不调用模型。日期必须为 `YYYY-MM-DD`，无效日期或起始日期晚于结束日期时会报错退出。以下示例只向 `$TMPDIR` 下的独立临时库写入两条完全虚构的记忆，演示 2026 年 12 月 7 日单日和 12 月 7 至 13 日连续七天的回看；安装项目依赖后可整段运行，结束时自动清理：
+结果按日期、真实记录时刻和记录 ID 稳定降序排列，显示带时区偏移的记录时间、ID、标题、完整正文和已有来源；没有匹配项或没有来源时会明确提示。查询只读打开已有 SQLite 数据库，不新建或迁移数据库、不修改记忆，也不调用模型。日期必须为 `YYYY-MM-DD`，无效日期或起始日期晚于结束日期时会报错退出。以下示例只向 `$TMPDIR` 下的独立临时库写入两条完全虚构的记忆，演示 2026 年 12 月 7 日单日和 12 月 7 至 13 日连续七天的回看；安装项目依赖后可整段运行，结束时自动清理：
 
 ```sh
 (
@@ -1272,15 +1274,18 @@ uv run python scripts/smoke-daily-review.py
 
 全新临时库的两条记录编号依次为 `1`、`2`：单日查询命中 `1`，连续七天查询命中两条；`show 1` 查看完整记录，`source-context 1` 可找回同来源的另一条记忆。换用已有数据库时，应使用时间线实际显示的 ID，并保持各命令的 `--db` 一致。按已保存的来源网址、文件路径、对话编号或分支可回到原网页、文件或对话；没有保存来源时不会臆造来源。
 
-可叠加关键词、`--tag` 和 `--source` 筛选；`--basis occurrence` 改按事件日期回顾，缺失事件日期时回退到记录日期。`--format markdown` 保留正文和来源，搭配 `--out PATH` 导出；省略 `--out` 则在终端显示 Markdown。运行 `python3 scripts/smoke_memory_date_timeline.py` 可检查单日、连续七天、时区边界、顺序与只读行为；原有 `python3 scripts/smoke_memory_timeline.py` 还覆盖来源预览及 Markdown 导出。脚本均使用临时合成数据，不读取或改动默认记忆库。
+可叠加关键词、`--tag` 和 `--source` 筛选；`--basis occurrence` 改按事件日期回顾，缺失事件日期时回退到记录日期。`--format markdown` 保留正文和来源，搭配 `--out PATH` 导出；省略 `--out` 则在终端显示 Markdown。运行 `python3 scripts/smoke_memory_date_timeline.py` 可检查单日、连续七天、时区边界、降序排列与只读行为；原有 `python3 scripts/smoke_memory_timeline.py` 还覆盖来源预览及 Markdown 导出。脚本均使用临时合成数据，不读取或改动默认记忆库。
 
-HTTP JSON API 提供相同的日期范围查询。启动服务后，`GET /api/timeline?range=today` 和 `GET /api/timeline?range=last-seven-days` 分别返回本地今天和最近七个日历日的分组结果；也可用 `after` 和 `before` 参数传入包含边界的 `YYYY-MM-DD` 日期。API 默认采用服务进程的本地时区，可通过 `timezone` 参数指定 IANA 时区：
+HTTP JSON API 的 `GET /api/timeline` 也支持关键词（`q`、`query` 或 `text`）、重复的 `tag`、`person`、`source`、包含边界的 `after`/`before`（别名 `from`/`to`）、`date` 单日查询，以及 `range=today|last-seven-days`。`basis=occurrence` 或 `date_basis=occurrence` 可按事件日期查询；默认按记录日期。API 默认采用服务进程的本地时区，可通过 `timezone` 参数指定 IANA 时区。分组和组内结果按日期、记录时刻和 ID 从新到旧排列：
 
 ```sh
 curl 'http://127.0.0.1:8000/api/timeline?range=today'
 curl 'http://127.0.0.1:8000/api/timeline?range=last-seven-days'
-curl 'http://127.0.0.1:8000/api/timeline?after=2026-12-07&before=2026-12-15&timezone=Asia%2FShanghai'
+curl 'http://127.0.0.1:8000/api/timeline?date=2026-12-07&timezone=Asia%2FShanghai'
+curl 'http://127.0.0.1:8000/api/timeline?q=河岸步道&tag=旅行&tag=工作&person=联系人甲&source=example.com&after=2026-12-07&before=2026-12-15&basis=occurrence&timezone=Asia%2FShanghai'
 ```
+
+API 无匹配时返回 `count: 0` 和空的 `groups`；无效日期、日期边界逆序或互斥参数同时使用时返回 HTTP 400。不存在的标签仍是有效筛选条件，只会得到空结果。
 
 周回顾页可选择起始日期并生成连续 7 天的回顾，页面会按主题整理该周的记忆。每条回顾内容保留原记忆详情入口，点击后可查看完整正文、标签和来源信息。也可通过 `?week_start=YYYY-MM-DD` 指定周起始日，例如 `/weekly-review?week_start=2026-12-01`。
 

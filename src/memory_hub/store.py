@@ -1061,6 +1061,8 @@ class MemoryStore:
                 return []
         after_text = self._date_filter(after)
         before_text = self._date_filter(before)
+        if after_text is not None and before_text is not None and after_text > before_text:
+            raise ValueError("开始日期不能晚于结束日期")
         expires_after_text = self._expiry_date_filter(expires_after)
         expires_before_text = self._expiry_date_filter(expires_before)
         if (
@@ -1508,6 +1510,16 @@ class MemoryStore:
                 str(result["created_at"]), selected_timezone
             ).isoformat()
             grouped.setdefault(day, []).append(result)
+        for records in grouped.values():
+            records.sort(
+                key=lambda result: (
+                    datetime.fromisoformat(
+                        str(result["created_at"]).replace("Z", "+00:00")
+                    ).astimezone(timezone.utc),
+                    int(result["id"]),
+                ),
+                reverse=True,
+            )
         return {
             "query": query,
             "count": len(results),
@@ -1577,7 +1589,7 @@ class MemoryStore:
                 timezone.utc
             ),
             int(item["id"]),
-        ))
+        ), reverse=True)
         grouped: dict[str, list[dict[str, object]]] = {}
         for result in filtered:
             grouped.setdefault(str(result["effective_date"]), []).append(result)
@@ -1587,7 +1599,7 @@ class MemoryStore:
             "count": len(filtered),
             "groups": [
                 {"date": day, "results": items}
-                for day, items in sorted(grouped.items())
+                for day, items in sorted(grouped.items(), reverse=True)
             ],
         }
 

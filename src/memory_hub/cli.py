@@ -225,9 +225,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--folder",
         help="按书签文件夹筛选；文件夹名可匹配任一层，完整路径会包含子目录，例如 工作/资料",
     )
-    search.add_argument("--after", "--from", "--date-from", dest="after",
+    search.add_argument("--after", "--from", "--date-from", dest="after", type=_parse_export_date,
                         help="包含此日期及之后的记忆（YYYY-MM-DD）")
-    search.add_argument("--before", "--to", "--date-to", dest="before",
+    search.add_argument("--before", "--to", "--date-to", dest="before", type=_parse_export_date,
                         help="包含此日期及之前的记忆（YYYY-MM-DD）")
     search.add_argument("--timeline", action="store_true",
                         help="按日期分组结果并显示相邻事件")
@@ -1894,10 +1894,16 @@ def _run_restore_command(args: argparse.Namespace, store: MemoryStore) -> int:
     return 0
 
 
-def _format_search_card(card: dict[str, object]) -> str:
+def _format_search_card(card: dict[str, object], *, timeline: bool = False) -> str:
     """Render an enriched search result while retaining the familiar note layout."""
     note = dict(card)
     rendered = [_format_note(note).rstrip()]
+    if timeline:
+        for source_line in _timeline_source_lines(card):
+            if source_line not in rendered[0]:
+                rendered.append(source_line)
+        rendered.append(f"最近更新时间：{card.get('updated_at') or '（未知）'}")
+        rendered.append(f"版本历史：memory-hub history {card.get('id')}")
     matched_terms = card.get("matched_terms")
     if matched_terms:
         rendered.append(f"命中词：{'、'.join(str(term) for term in matched_terms)}")
@@ -1985,7 +1991,7 @@ def _print_search_result(
         for group in groups:
             cards = group.get("results", [])
             rendered = [f"{group.get('date', 'Undated')}"]
-            rendered.extend(_format_search_card(card) for card in cards)
+            rendered.extend(_format_search_card(card, timeline=True) for card in cards)
             sections.append("\n\n".join(rendered))
         print("\n\n".join(sections))
         return
@@ -2392,6 +2398,8 @@ def _timeline_markdown(
             lines.append(
                 f"记录时间：{_timeline_created_at(record, timezone_name)} · 编号：{identifier}"
             )
+            lines.append(f"最近更新时间：{record.get('updated_at') or '（未知）'}")
+            lines.append(f"版本历史：memory-hub history {identifier}")
             lines.extend(_timeline_source_lines(record))
             content = str(record.get("content") or "").strip()
             lines.extend(["", "正文：", "", content or "（正文为空）"])
@@ -2531,6 +2539,8 @@ def _run_timeline(
                 print(f"#{identifier}  {_timeline_created_at(record, timezone_name)}  {title}")
                 for source_line in _timeline_source_lines(record):
                     print(f"  {source_line}")
+                print(f"  最近更新时间：{record.get('updated_at') or '（未知）'}")
+                print(f"  版本历史：memory-hub history {identifier}")
                 print("  正文：")
                 content = str(record.get("content") or "")
                 print("\n".join(f"  {line}" for line in content.splitlines()) or "  （正文为空）")
@@ -4370,6 +4380,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(arguments)
     if args.command == "timeline":
         _validate_timeline_arguments(args, parser)
+    if args.command == "search" and args.after and args.before and args.after > args.before:
+        parser.error("起始日期 --after 不能晚于结束日期 --before")
     if (args.command == "export" and args.query is not None
             and args.query_option is not None):
         parser.error("关键词只能使用位置参数或 --query 指定一次")
