@@ -19,6 +19,7 @@ DATE_FROM = "2024-06-10"
 DATE_TO = "2024-06-15"
 NO_MATCH_NOTICE = "没有找到符合条件的记忆。"
 NO_MATCH_MARKDOWN = "未找到符合条件的记忆。"
+SOURCE_URL_LINE = r"- **Source URL:** https://example\.com/river\-walk?source=smoke"
 
 
 def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
@@ -77,22 +78,24 @@ def add_test_records(database: Path) -> None:
                 title = "河岸步道周末路线"
                 content = "河岸步道备份：从北门出发，带上水和地图。"
                 created_at = "2024-06-15T10:20:30+08:00"
+                source_url = "https://example.com/river-walk?source=smoke"
             else:
                 title = f"批量归档记忆 {index:04d}"
                 content = f"批量归档正文 {index:04d}。"
                 created_at = f"2024-06-{(index % 28) + 1:02d}T10:20:30+08:00"
+                source_url = None
             store.add(
                 content,
                 title=title,
                 tags=(ARCHIVE_TAG, "research"),
                 created_at=created_at,
+                source_url=source_url,
             )
 
         for index in range(UNTAGGED_RECORD_COUNT):
             store.add(
                 f"未归档正文 {index + 1}。",
                 title=f"未归档记忆 {index + 1}",
-                tags=("misc",),
                 created_at="2024-06-15T11:00:00+08:00",
             )
     finally:
@@ -169,8 +172,12 @@ def main() -> int:
             raise AssertionError("全量 Markdown 缺少预期记录时间")
         if "- **Tags:** archive, research" not in all_markdown:
             raise AssertionError("全量 Markdown 缺少预期标签")
+        if SOURCE_URL_LINE not in all_markdown:
+            raise AssertionError("全量 Markdown 缺少预期来源网址")
         if "## 未归档记忆 1" not in all_markdown:
             raise AssertionError("全量 Markdown 缺少未归档记录")
+        if "- **Tags:**" in all_markdown.split("## 未归档记忆 1", 1)[1].split("\n## ", 1)[0]:
+            raise AssertionError("全量 Markdown 不应为无标签记录臆造标签")
         print(f"Unfiltered Markdown: verified {len(all_ids)} records")
 
         tagged_destination = temporary_path / "exports" / "tagged.md"
@@ -189,6 +196,8 @@ def main() -> int:
             raise AssertionError("标签 Markdown 缺少预期记录时间")
         if "- **Tags:** archive, research" not in tagged_markdown:
             raise AssertionError("标签 Markdown 缺少预期标签")
+        if SOURCE_URL_LINE not in tagged_markdown:
+            raise AssertionError("标签 Markdown 缺少预期来源网址")
         if "## 未归档记忆 1" in tagged_markdown:
             raise AssertionError("标签 Markdown 包含标签范围外的记录")
         print(f"Single-tag Markdown: verified {len(tagged_ids)} records")
