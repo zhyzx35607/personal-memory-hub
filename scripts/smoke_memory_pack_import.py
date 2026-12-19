@@ -15,7 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 TOPIC = "pack-import-smoke"
 ORIGINAL_CONTENT = "packimportsmoke original release location is North Gate."
 CORRECTED_CONTENT = "packimportsmoke corrected release location is West Gate."
-TARGET_CORRECTION = "packimportsmoke post-import correction confirms persistence."
+TARGET_CORRECTION = (
+    "packimportsmoke post-import correction confirms release location is South Gate."
+)
 SOURCE_UNRELATED_CONTENT = "packimportsmoke source unrelated topic must remain unchanged."
 TARGET_UNRELATED_CONTENT = "packimportsmoke target unrelated record must remain unchanged."
 SOURCE_URL = "https://example.invalid/pack-import-source"
@@ -240,26 +242,31 @@ def run_smoke() -> None:
         pack_records = json.loads(pack_path.read_text(encoding="utf-8"))
         if not isinstance(pack_records, list) or not pack_records:
             raise SmokeFailure(f"主题 JSON 记忆包内容为空或格式异常：{pack_records!r}")
-        exported_contents = [
-            _record_content(record) for record in pack_records if isinstance(record, dict)
-        ]
-        if len(exported_contents) != len(pack_records):
+        if any(not isinstance(record, dict) for record in pack_records):
             raise SmokeFailure("主题 JSON 记忆包含有格式错误的记录")
+        pack_records_by_id = {int(record["id"]): record for record in pack_records}
+        if set(pack_records_by_id) != {source_original_id, source_corrected_id}:
+            raise SmokeFailure(
+                "主题 JSON 包中的记录编号与源记忆更正历史不符："
+                f"{sorted(pack_records_by_id)!r}"
+            )
+        original_pack_record = pack_records_by_id[source_original_id]
+        corrected_pack_record = pack_records_by_id[source_corrected_id]
+        exported_contents = [
+            _record_content(original_pack_record),
+            _record_content(corrected_pack_record),
+        ]
         if exported_contents != [ORIGINAL_CONTENT, CORRECTED_CONTENT]:
-            raise SmokeFailure(f"主题 JSON 包未按顺序导出完整更正历史：{exported_contents!r}")
-        if pack_records[0].get("id") != source_original_id:
-            raise SmokeFailure("主题 JSON 包的原始版本编号与源 CLI 记录不一致")
-        if pack_records[0].get("is_current") is not False:
+            raise SmokeFailure(f"主题 JSON 包未导出完整更正历史：{exported_contents!r}")
+        if original_pack_record.get("is_current") is not False:
             raise SmokeFailure("主题 JSON 包未将原始版本标记为非当前版本")
-        if pack_records[0].get("supersedes_id") is not None:
+        if original_pack_record.get("supersedes_id") is not None:
             raise SmokeFailure("主题 JSON 包的原始版本不应包含更正来源编号")
-        if pack_records[-1].get("id") != source_corrected_id:
-            raise SmokeFailure("主题 JSON 包的当前版本编号与源 CLI 搜索不一致")
-        if pack_records[-1].get("is_current") is not True:
+        if corrected_pack_record.get("is_current") is not True:
             raise SmokeFailure("主题 JSON 包未将更正版本标记为当前版本")
-        if pack_records[-1].get("supersedes_id") != source_original_id:
+        if corrected_pack_record.get("supersedes_id") != source_original_id:
             raise SmokeFailure("主题 JSON 包的更正版本未引用原始版本编号")
-        if pack_records[-1].get("source_url") != SOURCE_URL:
+        if corrected_pack_record.get("source_url") != SOURCE_URL:
             raise SmokeFailure("主题 JSON 包未保留来源网址")
         source_snapshot = _snapshot(source_database)
 
@@ -345,6 +352,46 @@ def run_smoke() -> None:
         if _snapshot(target_database) != imported_snapshot:
             raise SmokeFailure("重复导入改变了目标 SQLite 数据，导入不具备幂等性")
 
+        conflict_pack_path = root / "exports" / "conflicting-topic-pack.json"
+        conflict_pack_path.write_text(
+            json.dumps([*pack_records, dict(pack_records[0])], ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        before_conflict_report = _snapshot(target_database)
+        conflict_result = _run_cli(
+            target_database,
+            home,
+            "import-topic",
+            "apply",
+            str(conflict_pack_path),
+            label="topic pack conflict report",
+        )
+        if (
+            "冲突 2 条" not in conflict_result.stdout
+            or "冲突和无法导入记录详情：" not in conflict_result.stdout
+            or "主题包内存在重复 id" not in conflict_result.stdout
+        ):
+            raise SmokeFailure(f"CLI 未输出包含冲突原因的报告：{conflict_result.stdout!r}")
+        if _snapshot(target_database) != before_conflict_report:
+            raise SmokeFailure("冲突主题包在报告期间修改了目标 SQLite 数据")
+
+        latest_imported = _search(
+            target_database,
+            home,
+            "packimportsmoke release location",
+            label="default search returns imported latest version",
+        )
+        if len(latest_imported) != 1 or _record_content(latest_imported[0]) != CORRECTED_CONTENT:
+            raise SmokeFailure(f"默认检索未只返回导入后的最新版本：{latest_imported!r}")
+        superseded_search = _search(
+            target_database,
+            home,
+            "packimportsmoke original",
+            label="default search excludes superseded version",
+        )
+        if superseded_search:
+            raise SmokeFailure(f"默认检索仍返回已被更正的旧版本：{superseded_search!r}")
+
         target_correction_result = _run_cli(
             target_database,
             home,
@@ -364,6 +411,19 @@ def run_smoke() -> None:
         )
         if len(corrected_target) != 1 or _record_content(corrected_target[0]) != TARGET_CORRECTION:
             raise SmokeFailure(f"导入后更正未持久化或无法跨进程搜索：{corrected_target!r}")
+        latest_after_correction = _search(
+            target_database,
+            home,
+            "packimportsmoke release location",
+            label="default search returns post-import correction",
+        )
+        if (
+            len(latest_after_correction) != 1
+            or _record_content(latest_after_correction[0]) != TARGET_CORRECTION
+        ):
+            raise SmokeFailure(
+                f"导入后再次更正后默认检索未返回最新版本：{latest_after_correction!r}"
+            )
         final_target_history = _history(
             target_database,
             home,
@@ -394,6 +454,8 @@ def run_smoke() -> None:
             f"{exported_contents!r}；源更正历史 2 个版本，导入编号 #{imported_id}。"
         )
         print("[证据] 预览前后目标数据库快照一致；重复导入后目标快照一致。")
+        print("[证据] 冲突导入返回重复 ID 详情且没有改写目标数据库。")
+        print("[证据] 默认检索排除旧版本，并在导入后再次更正后切换至新正文。")
         print("[证据] 导入后可搜索、更正并读取版本历史；两侧无关记录和源数据库均未变。")
         print(f"[证据] 导出命令：{export_result.stdout.strip() or '（仅生成文件）'}")
 
