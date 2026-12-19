@@ -83,6 +83,14 @@ def require_success(result: subprocess.CompletedProcess[str], label: str) -> Non
         )
 
 
+def print_cli_result(label: str, result: subprocess.CompletedProcess[str]) -> None:
+    print(f"[CLI] {label}（退出码 {result.returncode}）")
+    if result.stdout.strip():
+        print(f"stdout: {result.stdout.strip()}")
+    if result.stderr.strip():
+        print(f"stderr: {result.stderr.strip()}")
+
+
 def run_smoke() -> None:
     with TemporaryDirectory(prefix="memory-topic-export-") as temporary_directory:
         root = Path(temporary_directory)
@@ -105,6 +113,7 @@ def run_smoke() -> None:
             str(markdown_path),
         )
         require_success(markdown_result, "Markdown 导出")
+        print_cli_result("Markdown 导出", markdown_result)
         if not markdown_path.is_file():
             raise RuntimeError("Markdown 导出未创建输出文件")
         markdown = unescape_markdown(markdown_path.read_text(encoding="utf-8"))
@@ -135,6 +144,7 @@ def run_smoke() -> None:
             str(json_path),
         )
         require_success(json_result, "JSON 导出")
+        print_cli_result("JSON 导出", json_result)
         if not json_path.is_file():
             raise RuntimeError("JSON 导出未创建输出文件")
         json_records = json.loads(json_path.read_text(encoding="utf-8"))
@@ -171,6 +181,7 @@ def run_smoke() -> None:
         )
         if empty_topic_result.returncode == 0:
             raise RuntimeError("空主题导出应以失败状态退出")
+        print_cli_result("空主题导出", empty_topic_result)
         empty_message = empty_topic_result.stdout + empty_topic_result.stderr
         if "不能为空" not in empty_message:
             raise RuntimeError(f"空主题失败时缺少清晰中文提示：{empty_message!r}")
@@ -190,6 +201,7 @@ def run_smoke() -> None:
         )
         if unknown_result.returncode == 0:
             raise RuntimeError("未知主题导出应以失败状态退出")
+        print_cli_result("不存在主题导出", unknown_result)
         message = unknown_result.stdout + unknown_result.stderr
         if not any(phrase in message for phrase in ("没有找到", "未找到", "不存在", "无匹配")):
             raise RuntimeError(f"未知主题失败时缺少清晰中文提示：{message!r}")
@@ -198,6 +210,18 @@ def run_smoke() -> None:
 
         if database_snapshot(database) != before_exports:
             raise RuntimeError("主题导出修改了原 SQLite 数据")
+
+        print(
+            "[证据] Markdown/JSON 均只导出主题「项目」的当前更正版本；"
+            f"ID={corrected_id}，supersedes_id={record['supersedes_id']}，"
+            f"created_at={record['created_at']}，updated_at={record['updated_at']}，"
+            f"source_url={record['source_url']}。"
+        )
+        print(
+            "[证据] 已排除旧版本和其他主题；空主题与不存在主题均未创建文件："
+            f"{not empty_topic_path.exists()}、{not unknown_path.exists()}。"
+        )
+        print("[证据] 导出前后原 SQLite 数据库快照一致，数据库未被修改。")
 
 
 if __name__ == "__main__":
