@@ -716,6 +716,7 @@ class MemoryStore:
                     "id": added["id"],
                     "title": added["title"],
                 })
+                matches[key].append((int(added["id"]), added["title"]))
         return results
 
     def _add_with_connection(

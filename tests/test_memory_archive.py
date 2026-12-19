@@ -58,6 +58,26 @@ def test_archive_column_migrates_legacy_notes_as_active(tmp_path: Path) -> None:
     assert store.search("legacy searchable", archive_status="archived") == []
 
 
+def test_markdown_archive_deduplicates_records_within_one_import(
+    tmp_path: Path,
+) -> None:
+    store = MemoryStore(tmp_path / "markdown-archive-dedup.sqlite3")
+    records = [
+        {
+            "title": "Repeated archive entry",
+            "content": "The same exported memory appears twice.",
+            "tags": ["archive"],
+            "created_at": "2025-06-10T12:00:00+00:00",
+            "source_file": "notes/repeated.md",
+        }
+    ] * 2
+
+    results = store.import_markdown_archive(records)
+
+    assert [result["status"] for result in results] == ["added", "skipped"]
+    assert len(store.search("same exported memory")) == 1
+
+
 def test_archive_combines_keyword_tag_and_inclusive_date_filters(tmp_path: Path) -> None:
     store = MemoryStore(tmp_path / "archive-filters.sqlite3")
     first = store.add(
