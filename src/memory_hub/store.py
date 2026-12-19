@@ -1783,6 +1783,96 @@ class MemoryStore:
             ).fetchone()
             return self._note(corrected, connection)
 
+    @staticmethod
+    def _clone_version(
+        connection: sqlite3.Connection, source_id: int, supersedes_id: int
+    ) -> dict[str, object] | None:
+        now = _timestamp()
+        cursor = connection.execute(
+            """INSERT INTO notes(
+                   title, content, created_at, updated_at, people_json, project,
+                   record_type, source_url, folder_path, source_conversation_id,
+                   source_conversation_branch, source_file, conversation_messages,
+                   occurrence_date, bookmark_folder, bookmark_folders_json,
+                   bookmark_titles_json, bookmark_note, pinned_at, expires_on,
+                   reviewed_at, archived_at, supersedes_id
+               )
+               SELECT title, content, ?, ?, people_json, project, record_type,
+                      source_url, folder_path, source_conversation_id,
+                      source_conversation_branch, source_file, conversation_messages,
+                      occurrence_date, bookmark_folder, bookmark_folders_json,
+                      bookmark_titles_json, bookmark_note, pinned_at, expires_on,
+                      reviewed_at, archived_at, ?
+               FROM notes WHERE id = ?""",
+            (now, now, supersedes_id, source_id),
+        )
+        if cursor.rowcount == 0:
+            return None
+        restored_id = int(cursor.lastrowid)
+        connection.execute(
+            "INSERT INTO note_tags(note_id, tag_id) "
+            "SELECT ?, tag_id FROM note_tags WHERE note_id = ?",
+            (restored_id, source_id),
+        )
+        connection.execute(
+            "INSERT INTO bookmark_folders(note_id, folder_path) "
+            "SELECT ?, folder_path FROM bookmark_folders WHERE note_id = ? ORDER BY id",
+            (restored_id, source_id),
+        )
+        restored = connection.execute(
+            "SELECT * FROM notes WHERE id = ?", (restored_id,)
+        ).fetchone()
+        return MemoryStore._note(restored, connection)
+
+    def restore_version(
+        self, current_id: int | str, source_version_id: int | str
+    ) -> dict[str, object] | None:
+        """Append a new current version by restoring a version from its history."""
+        try:
+            current_identifier = int(current_id)
+            source_identifier = int(source_version_id)
+        except (TypeError, ValueError):
+            return None
+
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            current = connection.execute(
+                "SELECT id, supersedes_id FROM notes WHERE id = ?",
+                (current_identifier,),
+            ).fetchone()
+            source = connection.execute(
+                "SELECT id FROM notes WHERE id = ?", (source_identifier,)
+            ).fetchone()
+            if current is None or source is None:
+                return None
+            successor = connection.execute(
+                "SELECT id FROM notes WHERE supersedes_id = ?",
+                (current_identifier,),
+            ).fetchone()
+            if successor is not None:
+                raise ValueError("只能从当前版本恢复；该记录已被取代")
+
+            chain_ids: set[int] = set()
+            ancestor = current
+            while ancestor is not None:
+                ancestor_id = int(ancestor["id"])
+                if ancestor_id in chain_ids:
+                    raise ValueError("记忆更正链无效，无法恢复版本")
+                chain_ids.add(ancestor_id)
+                parent_id = ancestor["supersedes_id"]
+                if parent_id is None:
+                    break
+                ancestor = connection.execute(
+                    "SELECT id, supersedes_id FROM notes WHERE id = ?",
+                    (int(parent_id),),
+                ).fetchone()
+            if source_identifier not in chain_ids:
+                raise ValueError("只能恢复同一条记忆更正链中的版本")
+
+            return self._clone_version(
+                connection, source_identifier, current_identifier
+            )
+
     def version_history(self, note_id: int | str) -> list[dict[str, object]]:
         """Return a note's complete correction chain, ordered from oldest to newest."""
         try:
