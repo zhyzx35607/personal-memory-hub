@@ -640,7 +640,7 @@ memory-hub export --tag 旅行 --tag 亲子 --format markdown --out ./backup/亲
 memory-hub export "河岸步道" --tag 旅行 --source example.com --after 2026-06-01 --before 2026-06-30 --format markdown --out ./backup/六月旅行记忆.md
 ```
 
-如需先检查筛选结果再写出复盘 Markdown，可使用 `--confirm`。CLI 会先预览匹配内容，并要求交互确认；确认后才写入 `--out` 指定的文件。关键词、`--source` 和日期范围可组合筛选，Markdown 保留标题、日期、来源、记录 ID 和正文。没有匹配结果时不会生成文件。`YYYY-MM-DD` 是日期占位格式，执行前请替换为实际日期；不使用 `--confirm` 的既有 `export` 命令用法保持兼容：
+如需先检查筛选结果再写出复盘 Markdown，可使用 `--confirm`。CLI 会先预览匹配内容，并要求交互确认；确认后才写入 `--out` 指定的文件。关键词、`--source` 和日期范围可组合筛选，Markdown 保留标题、日期、来源、记录 ID 和正文。使用 `--confirm` 且没有匹配结果时不会生成文件。`YYYY-MM-DD` 是日期占位格式，执行前请替换为实际日期；不使用 `--confirm` 的既有 `export` 命令用法保持兼容：
 
 ```sh
 memory-hub --db ./memory.sqlite3 export '关键词' --source '来源' --after 2026-06-01 --before 2026-06-30 --out ./复盘包.md --confirm
