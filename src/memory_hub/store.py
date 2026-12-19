@@ -8,6 +8,7 @@ import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
+from difflib import unified_diff
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Iterable, Iterator
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -1712,7 +1713,50 @@ class MemoryStore:
                 if successor is None:
                     break
                 current_id = int(successor["id"])
+            for index, version in enumerate(history):
+                version["is_current"] = index == len(history) - 1
             return history
+
+    def version_diff(
+        self, old_id: int | str, new_id: int | str
+    ) -> dict[str, object] | None:
+        """Compare two versions in one correction chain without changing either."""
+        try:
+            old_identifier = int(old_id)
+            new_identifier = int(new_id)
+        except (TypeError, ValueError):
+            return None
+
+        history = self.version_history(old_identifier)
+        if not history:
+            return None
+        versions = {int(version["id"]): version for version in history}
+        if new_identifier not in versions:
+            if self.get(new_identifier) is None:
+                return None
+            raise ValueError("只能比较同一条记忆更正链中的版本。")
+
+        before = versions[old_identifier]
+        after = versions[new_identifier]
+        before_content = str(before["content"])
+        after_content = str(after["content"])
+        diff = [
+            line.removesuffix("\n")
+            for line in unified_diff(
+                before_content.splitlines(keepends=True),
+                after_content.splitlines(keepends=True),
+                fromfile=f"#{old_identifier}",
+                tofile=f"#{new_identifier}",
+                lineterm="",
+            )
+        ]
+        return {
+            "before": before,
+            "after": after,
+            "current": history[-1],
+            "changed": before_content != after_content,
+            "unified_diff": diff,
+        }
 
     def archive_memories(
         self,
