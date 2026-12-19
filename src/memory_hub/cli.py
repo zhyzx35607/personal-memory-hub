@@ -301,6 +301,11 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("--before", type=_parse_export_date,
                         help="包含此日期及之前的记忆（YYYY-MM-DD）")
     export.add_argument("--topic", help="按完全匹配的主题标签导出；需要指定 --out/--output")
+    export.add_argument(
+        "--include-history",
+        action="store_true",
+        help="在 JSON 主题导出中包含已被更正的历史版本",
+    )
     export.add_argument("--format", type=_parse_export_format, choices=("markdown", "json", "csv"),
                         default="markdown",
                         help="导出格式可选 markdown、json 或 csv，默认使用 markdown")
@@ -719,6 +724,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     bookmark_apply.add_argument("file", help="浏览器导出的 Netscape 书签 HTML 文件")
     _add_common_options(bookmark_apply)
+
+    topic_import = commands.add_parser(
+        "import-topic", help="预览或导入主题记忆包"
+    )
+    topic_import_actions = topic_import.add_subparsers(
+        dest="topic_import_action", required=True
+    )
+    topic_import_preview = topic_import_actions.add_parser(
+        "preview", help="预览主题记忆包，不写入记忆库"
+    )
+    topic_import_preview.add_argument("file", help="主题记忆包 JSON 文件")
+    _add_common_options(topic_import_preview)
+    topic_import_apply = topic_import_actions.add_parser(
+        "apply", help="导入主题记忆包"
+    )
+    topic_import_apply.add_argument("file", help="主题记忆包 JSON 文件")
+    _add_common_options(topic_import_apply)
 
     commands.add_parser("demo", help="在临时数据库中运行交互示例")
 
@@ -3352,7 +3374,9 @@ def _run_topic_export(args: argparse.Namespace, db_path: str | Path) -> int:
     try:
         store = MemoryStore(db_path, read_only=True)
         try:
-            records = export_topic_memories(store, args.topic)
+            records = export_topic_memories(
+                store, args.topic, include_history=args.include_history
+            )
             if not records:
                 print(f"主题「{args.topic}」下没有找到匹配的记忆。", file=sys.stderr)
                 return 1
@@ -3371,6 +3395,160 @@ def _run_topic_export(args: argparse.Namespace, db_path: str | Path) -> int:
     except (OSError, sqlite3.Error, ValueError, TypeError) as error:
         print(f"错误：{error}", file=sys.stderr)
         return 2
+
+
+def _topic_import_counts(result: Mapping[str, object]) -> dict[str, int]:
+    count_sources = result.get("counts", result)
+    if not isinstance(count_sources, Mapping):
+        count_sources = result
+
+    fields = {
+        "新记录": ("new_count", "new", "new_records", "to_import_count"),
+        "已存在": (
+            "already_present_count", "already_present", "already_imported",
+            "existing_count", "existing",
+        ),
+        "冲突": ("conflicting_count", "conflicting", "conflict_count", "conflicts"),
+        "无法导入": ("unimportable_count", "unimportable", "invalid_count", "invalid"),
+    }
+    counts: dict[str, int] = {}
+    for label, keys in fields.items():
+        value = next((count_sources[key] for key in keys if key in count_sources), 0)
+        if isinstance(value, Mapping):
+            counts[label] = len(value)
+        elif isinstance(value, (list, tuple, set)):
+            counts[label] = len(value)
+        else:
+            counts[label] = int(value) if isinstance(value, int) else 0
+    return counts
+
+
+def _print_topic_import_records(
+    result: Mapping[str, object],
+    source_records: list[dict[str, object]],
+    *,
+    include_all: bool,
+) -> None:
+    records = result.get("records")
+    if not isinstance(records, list):
+        return
+
+    labels = {
+        "new": "新记录",
+        "imported": "已导入",
+        "already_present": "已存在",
+        "conflict": "冲突",
+        "unimportable": "无法导入",
+    }
+    selected = [
+        (index, item)
+        for index, item in enumerate(records)
+        if isinstance(item, Mapping)
+        and (
+            include_all
+            or item.get("status") in {"conflict", "unimportable"}
+        )
+    ]
+    if not selected:
+        return
+
+    print("记录详情：" if include_all else "冲突和无法导入记录详情：")
+    for index, item in selected:
+        source_index = item.get("index", index)
+        source_record: Mapping[str, object] = {}
+        if isinstance(source_index, int) and 0 <= source_index < len(source_records):
+            source_record = source_records[source_index]
+        elif isinstance(item.get("record"), Mapping):
+            source_record = item["record"]
+
+        memory_id = source_record.get("id", item.get("id", "?"))
+        title = source_record.get("title") or item.get("title") or "（无标题）"
+        status = str(item.get("status", item.get("classification", "未知")))
+        print(f"- #{memory_id} [{labels.get(status, status)}] {title}")
+
+        content = source_record.get("content")
+        if content is not None:
+            print("  正文：")
+            print(textwrap.indent(str(content) if str(content) else "（空）", "    "))
+
+        tags = source_record.get("tags")
+        if tags:
+            if isinstance(tags, str):
+                rendered_tags = tags
+            elif isinstance(tags, (list, tuple)):
+                rendered_tags = ", ".join(str(tag) for tag in tags)
+            else:
+                rendered_tags = str(tags)
+            print(f"  标签：{rendered_tags}")
+
+        sources = [
+            str(source_record[field])
+            for field in (
+                "source_url",
+                "source_file",
+                "source_conversation_id",
+                "source_conversation_branch",
+                "source",
+            )
+            if source_record.get(field) not in (None, "")
+        ]
+        if sources:
+            print(f"  来源：{'；'.join(sources)}")
+
+        errors = item.get("errors", item.get("reason"))
+        if errors:
+            if isinstance(errors, (list, tuple)):
+                rendered_errors = "；".join(str(error) for error in errors)
+            else:
+                rendered_errors = str(errors)
+            print(f"  说明：{rendered_errors}")
+
+
+def _run_topic_import(args: argparse.Namespace, db_path: str | Path) -> int:
+    from memory_hub.topic_import import (
+        apply_topic_import,
+        load_topic_pack,
+        preview_topic_import,
+    )
+
+    records = load_topic_pack(args.file)
+    is_preview = args.topic_import_action == "preview"
+    if is_preview and str(db_path) != ":memory:" and not Path(db_path).expanduser().exists():
+        store = MemoryStore(":memory:")
+    else:
+        store = MemoryStore(db_path, read_only=is_preview)
+    try:
+        result = (
+            preview_topic_import(store, records)
+            if is_preview
+            else apply_topic_import(store, records)
+        )
+    finally:
+        store.close()
+
+    if args.json_output:
+        result_records = result.get("records")
+        if isinstance(result_records, list):
+            result = {
+                **result,
+                "records": [
+                    {**item, "record": records[index]}
+                    if isinstance(item, Mapping) and index < len(records)
+                    else item
+                    for index, item in enumerate(result_records)
+                ],
+            }
+        _print_json(result)
+        return 0
+
+    counts = _topic_import_counts(result)
+    action = "主题记忆包预览" if is_preview else "主题记忆包导入完成"
+    print(
+        f"{action}：新记录 {counts['新记录']} 条，已存在 {counts['已存在']} 条，"
+        f"冲突 {counts['冲突']} 条，无法导入 {counts['无法导入']} 条。"
+    )
+    _print_topic_import_records(result, records, include_all=is_preview)
+    return 0
 
 
 def _run_topic_pack(args: argparse.Namespace, db_path: str | Path) -> int:
@@ -3940,6 +4118,8 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("主题导出需要同时指定 --out 或 --output")
         if args.format not in {"markdown", "json"}:
             parser.error("主题导出仅支持 Markdown 或 JSON 格式")
+        if args.include_history and args.format != "json":
+            parser.error("--include-history 仅支持 JSON 主题导出")
         if args.confirm:
             parser.error("主题导出不支持 --confirm")
         if any((
@@ -3955,6 +4135,8 @@ def main(argv: list[str] | None = None) -> int:
             args.before,
         )):
             parser.error("--topic 不能与其他导出筛选条件组合使用")
+    if args.command == "export" and args.include_history and args.topic is None:
+        parser.error("--include-history 仅支持 JSON 主题导出")
     if args.command == "export" and args.confirm:
         if args.out is None:
             parser.error("--confirm 需要同时指定 --out")
@@ -3989,6 +4171,12 @@ def main(argv: list[str] | None = None) -> int:
             people_args.insert(0, "--json")
         return people_main(people_args)
     db_path = getattr(args, "db_path", None) or default_db_path()
+    if args.command == "import-topic":
+        try:
+            return _run_topic_import(args, db_path)
+        except (OSError, sqlite3.Error, ValueError) as error:
+            print(f"错误：{error}", file=sys.stderr)
+            return 2
     if args.command == "topic-pack":
         return _run_topic_pack(args, db_path)
     if args.command in {"reading", "reading-queue"}:

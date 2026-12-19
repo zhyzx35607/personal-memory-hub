@@ -46,6 +46,23 @@ def test_export_topic_memories_uses_exact_tag_and_includes_version_metadata(tmp_
     store.close()
 
 
+def test_export_topic_memories_can_include_full_history(tmp_path) -> None:
+    database = tmp_path / "topic-export-history.sqlite3"
+    store = MemoryStore(database)
+    original = store.add("The original project release plan.", tags=["Project"])
+    corrected = store.create_correction(original["id"], "The corrected project release plan.")
+    assert corrected is not None
+
+    records = export_topic_memories(store, "project", include_history=True)
+
+    by_id = {record["id"]: record for record in records}
+    assert set(by_id) == {original["id"], corrected["id"]}
+    assert by_id[original["id"]]["is_current"] is False
+    assert by_id[corrected["id"]]["is_current"] is True
+    assert by_id[original["id"]]["content"] == "The original project release plan."
+    store.close()
+
+
 def test_topic_renderers_preserve_content_and_metadata() -> None:
     record = {
         "id": 15,
