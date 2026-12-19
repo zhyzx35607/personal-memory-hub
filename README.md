@@ -604,14 +604,14 @@ memory-hub --db ./memory.sqlite3 export-markdown 12 18 --out 河岸步道.md
 
 普通导出适合分享或后续处理；可移植备份则包含全部记忆记录，可预览并恢复到另一 SQLite 数据库。普通 Markdown、JSON、CSV 导出只包含选中的记录，不提供还原数据库的功能。
 
-需要迁移设备或恢复 Markdown 归档时，可将导出文件导入目标数据库。导入会为归档中的每条有效记忆新建记录，不覆盖目标库中已有的记忆；重复导入会再次新增这些记录。空归档不会修改数据库，并会提示没有可导入的有效记忆：
+需要迁移设备或恢复 Markdown 记忆归档时，先从源数据库导出，再用正式 CLI 命令 `import-markdown-archive` 导入目标数据库。导入保留标题、正文、标签、记录时间和来源信息，不覆盖目标库已有记忆；结果会报告新增与跳过的数量。同一归档重复导入时，已导入的记录会被跳过，不会重复新增，因此可安全重试：
 
 ```sh
 memory-hub --db ./旧设备.sqlite3 export --format markdown --out ./全部记忆.md
 memory-hub --db ./新设备.sqlite3 import-markdown-archive ./全部记忆.md
 ```
 
-命令会显示新增记忆数量和记录编号。归档应使用 `memory-hub export` 生成的 Markdown 格式；完整备份仍建议保留原 SQLite 数据库。
+归档应使用 `memory-hub export` 生成的 Markdown 格式。Markdown 归档便于跨数据库恢复；完整备份仍建议保留原 SQLite 数据库。
 
 ### 普通导出
 
