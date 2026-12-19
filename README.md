@@ -77,6 +77,8 @@ uv run memory-hub serve --db ./quickstart.sqlite3
 
 等终端显示服务地址后，在浏览器打开 `http://127.0.0.1:8000`。服务会持续占用当前终端；按 `Ctrl+C` 可正常停止。
 
+后文中直接运行的 `memory-hub` 命令假设已激活项目的 `.venv` 或已单独安装 CLI；直接运行的 `python scripts/...` 命令假设已激活 `.venv`。在源码目录中未激活环境时，可使用 `uv run memory-hub ...` 或 `uv run python scripts/...`。
+
 ### 周期回顾快速入口
 
 安装好 Git、`uv` 和 Python 3.10+ 后，在仓库根目录执行 `uv sync --locked --group dev`，即可使用命令行回看已经保存的内容。周期回顾只读取本地 SQLite，不改写原记忆，也不会调用模型生成摘要；每条结果会保留记录编号、日期、原文、标签和来源（来源网址、文件或对话，没有来源时会明确标注）。
@@ -1454,8 +1456,10 @@ MCP 工具 `export_memories` 支持关键词、来源、标签、人物、项目
 
 ## 开发与验证
 
+以下是常用的本地验证命令示例，并非 CI 的完整检查清单：
+
 ```sh
-uv sync --dev
+uv sync --locked --group dev
 uv run ruff check .
 uv run pytest
 uv run python scripts/smoke-inbox.py
@@ -1464,7 +1468,7 @@ uv run python scripts/smoke_memory_markdown_export.py
 uv run python scripts/smoke_memory_markdown_import.py
 uv run python scripts/smoke_memory_source_context.py
 uv run python scripts/smoke_memory_correction.py
-python scripts/smoke_memory_timeline.py
+uv run python scripts/smoke_memory_timeline.py
 uv run python scripts/smoke_memory_weekly_review.py
 uv run python scripts/smoke_review_cards.py
 uv run python scripts/smoke-contact-context.py
