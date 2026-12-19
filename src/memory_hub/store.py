@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+from collections import defaultdict, deque
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from difflib import unified_diff
@@ -603,6 +604,119 @@ class MemoryStore:
         """Add multiple notes atomically and return their serialized records."""
         with self._connection() as connection:
             return [self._add_with_connection(connection, **record) for record in records]
+
+    def import_markdown_archive(
+        self, records: Iterable[dict[str, object]]
+    ) -> list[dict[str, object]]:
+        """Restore exported Markdown records without duplicating exact matches.
+
+        Generic ``Source`` values are not persisted because the notes schema only
+        stores structured source fields. Archive IDs are informational and are
+        never reused in the target database.
+        """
+
+        def optional_text(value: object) -> str | None:
+            return value.strip() if isinstance(value, str) and value.strip() else None
+
+        def match_key(
+            content: object,
+            title: object,
+            tags: Iterable[str] | str | None,
+            created_at: object,
+            source_url: object,
+            source_file: object,
+            source_conversation_id: object,
+            source_conversation_branch: object,
+        ) -> tuple[object, ...]:
+            return (
+                str(content or "").strip(),
+                optional_text(title),
+                tuple(_clean_tags(tags)),
+                optional_text(created_at),
+                optional_text(source_url),
+                optional_text(source_file),
+                optional_text(source_conversation_id),
+                optional_text(source_conversation_branch),
+            )
+
+        matches: dict[tuple[object, ...], deque[tuple[int, str | None]]] = defaultdict(deque)
+        results: list[dict[str, object]] = []
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            note_rows = connection.execute(
+                """SELECT id, title, content, created_at, source_url, source_file,
+                          source_conversation_id, source_conversation_branch
+                   FROM notes ORDER BY id"""
+            ).fetchall()
+            tag_rows = connection.execute(
+                """SELECT note_tags.note_id, tags.name
+                   FROM note_tags JOIN tags ON tags.id = note_tags.tag_id
+                   ORDER BY note_tags.note_id, tags.name COLLATE NOCASE"""
+            ).fetchall()
+            tags_by_note: dict[int, list[str]] = defaultdict(list)
+            for tag_row in tag_rows:
+                tags_by_note[int(tag_row["note_id"])].append(str(tag_row["name"]))
+            for row in note_rows:
+                note_id = int(row["id"])
+                key = match_key(
+                    row["content"],
+                    row["title"],
+                    tags_by_note[note_id],
+                    row["created_at"],
+                    row["source_url"],
+                    row["source_file"],
+                    row["source_conversation_id"],
+                    row["source_conversation_branch"],
+                )
+                matches[key].append((note_id, row["title"]))
+
+            for record in records:
+                content = record.get("content")
+                if not isinstance(content, str) or not content.strip():
+                    continue
+                title = optional_text(record.get("title"))
+                tags = record.get("tags", [])
+                created_at = record.get("created_at")
+                source_url = record.get("source_url")
+                source_file = record.get("source_file")
+                source_conversation_id = record.get("source_conversation_id")
+                source_conversation_branch = record.get("source_conversation_branch")
+                key = match_key(
+                    content,
+                    title,
+                    tags,
+                    created_at,
+                    source_url,
+                    source_file,
+                    source_conversation_id,
+                    source_conversation_branch,
+                )
+                if matches[key]:
+                    note_id, matched_title = matches[key].popleft()
+                    results.append({
+                        "status": "skipped",
+                        "id": note_id,
+                        "title": matched_title,
+                    })
+                    continue
+
+                added = self._add_with_connection(
+                    connection,
+                    content,
+                    tags=tags,
+                    title=title,
+                    created_at=created_at,
+                    source_url=source_url,
+                    source_file=source_file,
+                    source_conversation_id=source_conversation_id,
+                    source_conversation_branch=source_conversation_branch,
+                )
+                results.append({
+                    "status": "added",
+                    "id": added["id"],
+                    "title": added["title"],
+                })
+        return results
 
     def _add_with_connection(
         self,

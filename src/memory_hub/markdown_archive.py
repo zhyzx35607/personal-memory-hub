@@ -38,8 +38,16 @@ def read_markdown_archive(path: str | Path) -> list[dict[str, object]]:
     for position, start in enumerate(starts):
         end = starts[position + 1] if position + 1 < len(starts) else len(lines)
         section = lines[start:end]
+        archive_id = _ID_LINE.fullmatch(section[2])
+        if archive_id is None:
+            continue
+        archive_id_value = int(archive_id.group(1))
+        title = _unescape(section[0][3:])
+        if title == f"Untitled memory #{archive_id_value}":
+            title = ""
         record: dict[str, object] = {
-            "title": _unescape(section[0][3:]),
+            "id": archive_id_value,
+            "title": title,
             "tags": [],
         }
         cursor = 3
@@ -61,6 +69,8 @@ def read_markdown_archive(path: str | Path) -> list[dict[str, object]]:
                 record["source_conversation_id"] = value
             elif label == "Conversation branch":
                 record["source_conversation_branch"] = value
+            elif label == "Source":
+                record["source"] = value
             cursor += 1
 
         if cursor < len(section) and section[cursor] == "":

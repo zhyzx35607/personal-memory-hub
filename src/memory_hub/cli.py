@@ -1224,30 +1224,26 @@ def _run_markdown_archive_import(args: argparse.Namespace, store: MemoryStore) -
     from memory_hub.markdown_archive import read_markdown_archive
 
     records = read_markdown_archive(args.path)
-    imported = []
-    for record in records:
-        saved = store.add(
-            str(record["content"]),
-            title=str(record.get("title") or "") or None,
-            tags=record.get("tags"),
-            source_url=record.get("source_url"),
-            source_file=record.get("source_file"),
-            source_conversation_id=record.get("source_conversation_id"),
-            source_conversation_branch=record.get("source_conversation_branch"),
-            created_at=record.get("created_at"),
-        )
-        imported.append({"id": saved["id"], "title": saved["title"]})
+    results = store.import_markdown_archive(records)
+    added = [result for result in results if result.get("status") == "added"]
+    skipped = sum(result.get("status") == "skipped" for result in results)
 
     if args.json_output:
-        result = {"added": len(imported), "records": imported}
-        if not imported:
-            result["message"] = "归档中没有可导入的有效记忆，新增记忆 0 条。"
-        _print_json(result)
-    elif not imported:
-        print("归档中没有可导入的有效记忆，新增记忆 0 条。")
+        output = {
+            "added": len(added),
+            "skipped": skipped,
+            "records": [{"id": result["id"], "title": result["title"]} for result in added],
+            "items": results,
+        }
+        if not results:
+            output["message"] = "归档中没有可导入的有效记忆，新增记忆 0 条，跳过 0 条。"
+        _print_json(output)
     else:
-        print(f"已从 Markdown 归档新增 {len(imported)} 条记忆：")
-        for record in imported:
+        if not results:
+            print("归档中没有可导入的有效记忆，新增记忆 0 条，跳过 0 条。")
+            return 0
+        print(f"Markdown 归档导入完成：新增 {len(added)} 条记忆，跳过 {skipped} 条。")
+        for record in added:
             title = record["title"] or "（无标题）"
             print(f"- {title}：记忆 #{record['id']}")
     return 0
