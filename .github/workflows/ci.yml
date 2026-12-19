@@ -32,6 +32,7 @@ jobs:
       - run: uv run python scripts/smoke_memory_tag_groups.py
       - run: uv run python scripts/smoke_memory_search.py
       - run: uv run python scripts/smoke_memory_source_context.py
+      - run: uv run python scripts/smoke_memory_correction.py
       - run: uv run python scripts/smoke_memory_weekly_review.py
       - run: uv run python scripts/smoke_memory_period_review.py
       - run: uv run python scripts/smoke_memory_markdown_import.py

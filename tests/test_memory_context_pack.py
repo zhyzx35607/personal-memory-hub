@@ -21,7 +21,11 @@ from memory_hub.web import create_handler
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+def run_cli(
+    database: Path,
+    *arguments: str,
+    input_text: str | None = None,
+) -> subprocess.CompletedProcess[str]:
     environment = os.environ.copy()
     environment["PYTHONPATH"] = str(ROOT / "src")
     return subprocess.run(
@@ -29,6 +33,7 @@ def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]
         cwd=ROOT,
         env=environment,
         text=True,
+        input=input_text,
         capture_output=True,
         check=False,
     )
@@ -337,6 +342,58 @@ def test_cli_previews_and_exports_copyable_markdown_with_source_and_empty_hint(
 
     assert empty.returncode == 0, empty.stderr
     assert "没有找到符合条件的记忆。" in empty.stdout
+
+
+def test_memory_pack_uses_corrected_memory_and_omits_outdated_fact(tmp_path: Path) -> None:
+    database = tmp_path / "corrected-memory-context-pack.sqlite3"
+    store = MemoryStore(database)
+    original = store.add(
+        "The planning team meets at East Gate on Friday.",
+        title="Planning meetup",
+        tags=["planning"],
+        source_url="https://example.test/planning-meetup",
+    )
+    store.close()
+    corrected_content = "The planning team meets at West Gate on Friday."
+
+    corrected = run_cli(
+        database,
+        "correct",
+        "planning team meets",
+        input_text=f"1\n{corrected_content}\n是\n",
+    )
+
+    assert corrected.returncode == 0, corrected.stderr
+    assert "更正已保存。" in corrected.stdout
+
+    current_pack = run_cli(
+        database,
+        "memory",
+        "pack",
+        "--keyword",
+        "West Gate",
+        "--format",
+        "json",
+    )
+    assert current_pack.returncode == 0, current_pack.stderr
+    current_records = json.loads(current_pack.stdout)
+    assert len(current_records) == 1
+    assert current_records[0]["id"] != original["id"]
+    assert current_records[0]["content"] == corrected_content
+    assert current_records[0]["tags"] == ["planning"]
+    assert current_records[0]["source_url"] == "https://example.test/planning-meetup"
+
+    outdated_pack = run_cli(
+        database,
+        "memory",
+        "pack",
+        "--keyword",
+        "East Gate",
+        "--format",
+        "json",
+    )
+    assert outdated_pack.returncode == 0, outdated_pack.stderr
+    assert json.loads(outdated_pack.stdout) == []
 
 
 @pytest.mark.parametrize(

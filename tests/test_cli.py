@@ -417,6 +417,7 @@ def test_cli_correct_by_id_creates_version_and_copies_metadata(tmp_path: Path) -
     )
 
     assert corrected.returncode == 0, corrected.stderr
+    assert "重新搜索" not in corrected.stdout
     searched = run_cli(database, "search", "Thursday", "--json")
     assert searched.returncode == 0, searched.stderr
     matches = json.loads(searched.stdout)
@@ -425,7 +426,7 @@ def test_cli_correct_by_id_creates_version_and_copies_metadata(tmp_path: Path) -
     assert corrected_id != original["id"]
     assert matches[0]["content"] == corrected_content
     assert matches[0]["title"] == "Migration review"
-    assert matches[0]["tags"] == ["work", "planning"]
+    assert matches[0]["tags"] == ["planning", "work"]
     assert matches[0]["source_url"] == "https://example.com/migration-review"
 
     current_search = run_cli(database, "search", "migration review", "--json")
@@ -441,6 +442,39 @@ def test_cli_correct_by_id_creates_version_and_copies_metadata(tmp_path: Path) -
     assert str(corrected_id) in history.stdout
     assert old_record["content"] in history.stdout
     assert corrected_content in history.stdout
+
+    human_history = run_cli(database, "history", str(original["id"]))
+    assert human_history.returncode == 0, human_history.stderr
+    assert "版本 1/2（已被取代）" in human_history.stdout
+    assert f"后续由 #{corrected_id} 更正" in human_history.stdout
+    assert "版本 2/2（当前版本）" in human_history.stdout
+    assert f"更正自 #{original['id']}；当前版本" in human_history.stdout
+    assert "来源网址：https://example.com/migration-review" in human_history.stdout
+    assert "标签：planning、work" in human_history.stdout
+    assert old_record["content"] in human_history.stdout
+    assert corrected_content in human_history.stdout
+
+
+def test_cli_correct_by_id_rejects_superseded_version(tmp_path: Path) -> None:
+    database = tmp_path / "correct-superseded.sqlite3"
+    store = MemoryStore(database)
+    original = store.add("The migration review is scheduled for Tuesday.")
+    current = store.create_correction(original["id"], "The migration review is scheduled for Thursday.")
+    store.close()
+    assert current is not None
+
+    corrected = run_cli(
+        database,
+        "correct",
+        "--id",
+        str(original["id"]),
+        input_text="This should not be requested.\n是\n",
+    )
+
+    assert corrected.returncode == 1
+    assert f"记忆 #{original['id']}：该版本已被取代" in corrected.stderr
+    assert f"当前版本 #{current['id']}" in corrected.stderr
+    assert "请输入更正后的正文" not in corrected.stdout
 
 
 def test_cli_correct_confirmation_can_cancel_without_changing_record(tmp_path: Path) -> None:

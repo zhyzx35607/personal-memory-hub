@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
+import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
@@ -13,8 +15,35 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from memory_hub.context_packs import ContextPackStore
+from memory_hub.store import MemoryStore
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _correct_memory(database: Path, memory_id: int, content: str) -> None:
+    environment = os.environ.copy()
+    environment["PYTHONPATH"] = os.pathsep.join(
+        part for part in (str(ROOT / "src"), environment.get("PYTHONPATH", "")) if part
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "memory_hub",
+            "--db",
+            str(database),
+            "correct",
+            "--id",
+            str(memory_id),
+        ],
+        cwd=ROOT,
+        env=environment,
+        input=f"{content}\n是\n",
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def _tool_json(result: object) -> object:
@@ -97,6 +126,86 @@ def test_mcp_remember_search_forget_with_real_stdio_client(tmp_path: Path) -> No
                     )
                 )
                 assert all(note["id"] != note_id for note in remaining)
+
+    asyncio.run(exercise_tools())
+    assert db_path.is_file()
+
+
+def test_mcp_search_and_timeline_hide_outdated_corrected_memory(tmp_path: Path) -> None:
+    db_path = tmp_path / "mcp-correction.sqlite3"
+    store = MemoryStore(db_path)
+    original = store.add(
+        "The northern route correction probe starts at East Gate.",
+        title="Northern route meetup",
+        tags=["correction-smoke"],
+    )
+    store.close()
+    corrected_content = "The northern route correction probe starts at West Gate."
+    _correct_memory(db_path, int(original["id"]), corrected_content)
+
+    env = os.environ.copy()
+    env["MEMORY_HUB_DB"] = str(db_path)
+    params = StdioServerParameters(
+        command="uv",
+        args=["run", "--project", str(ROOT), "memory-hub", "mcp"],
+        env=env,
+    )
+
+    async def exercise_tools() -> None:
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+
+                matches = _tool_json(
+                    await session.call_tool(
+                        "search", {"query": "northern route correction probe"}
+                    )
+                )
+                assert len(matches) == 1
+                corrected_id = matches[0]["id"]
+                assert corrected_id != original["id"]
+                assert matches[0]["snippet"]
+                assert corrected_content in matches[0]["snippet"]
+
+                outdated_matches = _tool_json(
+                    await session.call_tool("search", {"query": "East Gate"})
+                )
+                assert outdated_matches == []
+
+                timeline = _tool_json(
+                    await session.call_tool(
+                        "timeline", {"query": "northern route correction probe"}
+                    )
+                )
+                timeline_cards = [
+                    card
+                    for group in timeline["groups"]
+                    for card in group["results"]
+                ]
+                assert [card["id"] for card in timeline_cards] == [corrected_id]
+                assert all(
+                    neighbor["id"] != original["id"]
+                    for card in timeline_cards
+                    for neighbor in card.get("neighbors", [])
+                )
+
+                historical = _tool_json(
+                    await session.call_tool("get", {"note_id": original["id"]})
+                )
+                assert historical["content"] == (
+                    "The northern route correction probe starts at East Gate."
+                )
+                current = _tool_json(
+                    await session.call_tool("get", {"note_id": corrected_id})
+                )
+                assert current["content"] == corrected_content
+                assert current["supersedes_id"] == original["id"]
+
+                outdated_timeline = _tool_json(
+                    await session.call_tool("timeline", {"query": "East Gate"})
+                )
+                assert outdated_timeline["count"] == 0
+                assert outdated_timeline["groups"] == []
 
     asyncio.run(exercise_tools())
     assert db_path.is_file()

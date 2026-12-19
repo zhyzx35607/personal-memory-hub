@@ -117,7 +117,8 @@ class MemoryStore:
                     pinned_at TEXT,
                     expires_on TEXT,
                     reviewed_at TEXT,
-                    archived_at TEXT
+                    archived_at TEXT,
+                    supersedes_id INTEGER REFERENCES notes(id) ON DELETE SET NULL
                 );
                 CREATE TABLE IF NOT EXISTS tags (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -168,11 +169,16 @@ class MemoryStore:
                 ("expires_on", "TEXT"),
                 ("reviewed_at", "TEXT"),
                 ("archived_at", "TEXT"),
+                ("supersedes_id", "INTEGER REFERENCES notes(id) ON DELETE SET NULL"),
             ):
                 if name not in columns:
                     connection.execute(f"ALTER TABLE notes ADD COLUMN {name} {declaration}")
             connection.execute("CREATE INDEX IF NOT EXISTS notes_expires_on ON notes(expires_on)")
             connection.execute("CREATE INDEX IF NOT EXISTS notes_archived_at ON notes(archived_at)")
+            connection.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS notes_supersedes_unique "
+                "ON notes(supersedes_id) WHERE supersedes_id IS NOT NULL"
+            )
 
             bookmark_migration_changed = self._migrate_bookmarks(connection)
 
@@ -230,7 +236,7 @@ class MemoryStore:
                 "source_conversation_id", "source_conversation_branch", "source_file",
                 "conversation_messages", "occurrence_date", "bookmark_folder",
                 "bookmark_folders_json", "bookmark_titles_json", "bookmark_note",
-                "pinned_at", "expires_on", "reviewed_at", "archived_at",
+                "pinned_at", "expires_on", "reviewed_at", "archived_at", "supersedes_id",
             },
             "tags": {"id", "name"},
             "note_tags": {"note_id", "tag_id"},
@@ -463,6 +469,7 @@ class MemoryStore:
             "expires_on": row["expires_on"],
             "reviewed_at": row["reviewed_at"],
             "archived_at": row["archived_at"],
+            "supersedes_id": row["supersedes_id"],
             "merged_sources": merged_sources,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -908,6 +915,7 @@ class MemoryStore:
         expires_after: str | date | None = None,
         expires_before: str | date | None = None,
         archive_status: str = "active",
+        include_superseded: bool = False,
     ) -> list[dict[str, object]]:
         """Find memory records with relevance ranking and optional metadata filters."""
         if limit is not None and not 1 <= limit <= 500:
@@ -978,6 +986,11 @@ class MemoryStore:
 
         filters: list[str] = []
         filter_parameters: list[object] = []
+        if not include_superseded:
+            filters.append(
+                "NOT EXISTS (SELECT 1 FROM notes AS successor "
+                "WHERE successor.supersedes_id = notes.id)"
+            )
         if normalized_archive_status == "active":
             filters.append("notes.archived_at IS NULL")
         elif normalized_archive_status == "archived":
@@ -1479,12 +1492,18 @@ class MemoryStore:
                 return []
             before = connection.execute(
                 "SELECT * FROM notes WHERE (created_at < ? OR (created_at = ? AND id < ?)) "
-                f"AND {status_filter} ORDER BY created_at DESC, id DESC LIMIT ?",
+                f"AND {status_filter} AND NOT EXISTS ("
+                "SELECT 1 FROM notes AS successor "
+                "WHERE successor.supersedes_id = notes.id) "
+                "ORDER BY created_at DESC, id DESC LIMIT ?",
                 (current["created_at"], current["created_at"], note_id, count),
             ).fetchall()
             after = connection.execute(
                 "SELECT * FROM notes WHERE (created_at > ? OR (created_at = ? AND id > ?)) "
-                f"AND {status_filter} ORDER BY created_at ASC, id ASC LIMIT ?",
+                f"AND {status_filter} AND NOT EXISTS ("
+                "SELECT 1 FROM notes AS successor "
+                "WHERE successor.supersedes_id = notes.id) "
+                "ORDER BY created_at ASC, id ASC LIMIT ?",
                 (current["created_at"], current["created_at"], note_id, count),
             ).fetchall()
             neighbors = [self._note(row, connection) for row in (*before, *after)]
@@ -1543,6 +1562,157 @@ class MemoryStore:
         with self._connection() as connection:
             row = connection.execute("SELECT * FROM notes WHERE id = ?", (identifier,)).fetchone()
             return self._note(row, connection) if row is not None else None
+
+    def create_correction(
+        self, note_id: int | str, content: str
+    ) -> dict[str, object] | None:
+        """Create a corrected version of the current note without changing its history."""
+        try:
+            identifier = int(note_id)
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(content, str):
+            raise ValueError("更正正文必须是文本")
+        cleaned_content = content.strip()
+        if not cleaned_content:
+            raise ValueError("更正正文不能为空")
+
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            original = connection.execute(
+                "SELECT * FROM notes WHERE id = ?", (identifier,)
+            ).fetchone()
+            if original is None:
+                return None
+            successor = connection.execute(
+                "SELECT id FROM notes WHERE supersedes_id = ?", (identifier,)
+            ).fetchone()
+            if successor is not None:
+                raise ValueError("只能更正当前版本；该记录已被取代")
+
+            tags = [
+                str(row["name"])
+                for row in connection.execute(
+                    "SELECT tags.name FROM tags "
+                    "JOIN note_tags ON note_tags.tag_id = tags.id "
+                    "WHERE note_tags.note_id = ? ORDER BY tags.name COLLATE NOCASE",
+                    (identifier,),
+                ).fetchall()
+            ]
+            bookmark_folders: list[str] = []
+            bookmark_titles: list[str] = []
+            bookmark_note = str(original["bookmark_note"] or "")
+            corrected_content = cleaned_content
+            folder_path = str(original["folder_path"] or "")
+            if original["record_type"] == "bookmark":
+                bookmark_folders, bookmark_titles = self._bookmark_metadata(original, connection)
+                bookmark_note = cleaned_content
+                corrected_content = self._bookmark_content(
+                    str(original["source_url"] or ""),
+                    bookmark_folders,
+                    bookmark_titles,
+                    bookmark_note,
+                )
+                folder_path = "\n".join(bookmark_folders)
+
+            now = _timestamp()
+            cursor = connection.execute(
+                """INSERT INTO notes(
+                       title, content, created_at, updated_at, people_json, project,
+                       record_type, source_url, folder_path, source_conversation_id,
+                       source_conversation_branch, source_file, conversation_messages,
+                       occurrence_date, bookmark_folder, bookmark_folders_json,
+                       bookmark_titles_json, bookmark_note, pinned_at, expires_on,
+                       reviewed_at, archived_at, supersedes_id
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    original["title"],
+                    corrected_content,
+                    now,
+                    now,
+                    original["people_json"],
+                    original["project"],
+                    original["record_type"],
+                    original["source_url"],
+                    folder_path,
+                    original["source_conversation_id"],
+                    original["source_conversation_branch"],
+                    original["source_file"],
+                    original["conversation_messages"],
+                    original["occurrence_date"],
+                    bookmark_folders[0] if bookmark_folders else original["bookmark_folder"],
+                    json.dumps(
+                        bookmark_folders, ensure_ascii=False
+                    ) if original["record_type"] == "bookmark" else original["bookmark_folders_json"],
+                    json.dumps(
+                        bookmark_titles, ensure_ascii=False
+                    ) if original["record_type"] == "bookmark" else original["bookmark_titles_json"],
+                    bookmark_note,
+                    original["pinned_at"],
+                    original["expires_on"],
+                    original["reviewed_at"],
+                    original["archived_at"],
+                    identifier,
+                ),
+            )
+            corrected_id = int(cursor.lastrowid)
+            if original["record_type"] == "bookmark":
+                for folder in bookmark_folders:
+                    connection.execute(
+                        "INSERT OR IGNORE INTO bookmark_folders(note_id, folder_path) VALUES (?, ?)",
+                        (corrected_id, folder),
+                    )
+            self._save_tags(connection, corrected_id, tags)
+            corrected = connection.execute(
+                "SELECT * FROM notes WHERE id = ?", (corrected_id,)
+            ).fetchone()
+            return self._note(corrected, connection)
+
+    def version_history(self, note_id: int | str) -> list[dict[str, object]]:
+        """Return a note's complete correction chain, ordered from oldest to newest."""
+        try:
+            identifier = int(note_id)
+        except (TypeError, ValueError):
+            return []
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT id, supersedes_id FROM notes WHERE id = ?", (identifier,)
+            ).fetchone()
+            if row is None:
+                return []
+
+            root_id = identifier
+            ancestors = {identifier}
+            while row["supersedes_id"] is not None:
+                parent_id = int(row["supersedes_id"])
+                if parent_id in ancestors:
+                    break
+                ancestors.add(parent_id)
+                root_id = parent_id
+                row = connection.execute(
+                    "SELECT id, supersedes_id FROM notes WHERE id = ?", (root_id,)
+                ).fetchone()
+                if row is None:
+                    break
+
+            history: list[dict[str, object]] = []
+            seen: set[int] = set()
+            current_id = root_id
+            while current_id not in seen:
+                seen.add(current_id)
+                current = connection.execute(
+                    "SELECT * FROM notes WHERE id = ?", (current_id,)
+                ).fetchone()
+                if current is None:
+                    break
+                history.append(self._note(current, connection))
+                successor = connection.execute(
+                    "SELECT id FROM notes WHERE supersedes_id = ?", (current_id,)
+                ).fetchone()
+                if successor is None:
+                    break
+                current_id = int(successor["id"])
+            return history
 
     def archive_memories(
         self,

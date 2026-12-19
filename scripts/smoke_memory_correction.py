@@ -17,9 +17,11 @@ OLD_TOKEN = "oldrevisiononlysmoke"
 NEW_TOKEN = "newrevisiononlysmoke"
 OTHER_TOKEN = "unrelatedmemorysmoke"
 SOURCE_URL = "https://example.invalid/memory-correction-source"
+TARGET_TAG = "correction-smoke"
 ORIGINAL = f"{SEARCH_TOKEN} {OLD_TOKEN} original memory text."
 REPLACEMENT = f"{SEARCH_TOKEN} {NEW_TOKEN} corrected memory text."
 UNRELATED = f"{OTHER_TOKEN} independent memory must remain unchanged."
+TARGET_TITLE = "Correction smoke target"
 
 
 class SmokeFailure(RuntimeError):
@@ -84,10 +86,13 @@ def _add_memory(
     *,
     title: str,
     source_url: str | None = None,
+    tags: tuple[str, ...] = (),
 ) -> dict[str, object]:
     arguments = ["add", content, "--title", title]
     if source_url:
         arguments.extend(("--source-url", source_url))
+    for tag in tags:
+        arguments.extend(("--tag", tag))
     arguments.append("--json")
     payload = _json_output(
         _run_cli(database, isolated_home, *arguments, phase="添加记忆"), "添加记忆"
@@ -124,19 +129,37 @@ def _stable_record_fields(record: dict[str, object]) -> dict[str, object]:
     return {field: record.get(field) for field in fields}
 
 
+def _history_records(payload: object) -> list[dict[str, object]]:
+    records: list[dict[str, object]] = []
+
+    def visit(value: object) -> None:
+        if isinstance(value, dict):
+            records.append(value)
+            for nested in value.values():
+                visit(nested)
+        elif isinstance(value, list):
+            for nested in value:
+                visit(nested)
+
+    visit(payload)
+    return records
+
+
 def _run_smoke(database: Path, isolated_home: Path) -> None:
     target = _add_memory(
         database,
         isolated_home,
         ORIGINAL,
-        title="Correction smoke target",
+        title=TARGET_TITLE,
         source_url=SOURCE_URL,
+        tags=(TARGET_TAG,),
     )
     unrelated = _add_memory(
         database,
         isolated_home,
         UNRELATED,
         title="Correction smoke unrelated memory",
+        tags=("unrelated-smoke",),
     )
     target_id = int(target["id"])
     unrelated_id = int(unrelated["id"])
@@ -156,13 +179,37 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
     )
     _require(ORIGINAL in correction.stdout, "更正流程未显示原记忆")
     _require(REPLACEMENT in correction.stdout, "更正流程未显示新版本预览")
+    _require(
+        f"原文预览 #{target_id}：{TARGET_TITLE}" in correction.stdout,
+        "更正流程未通过真实 CLI 显示目标编号和标题",
+    )
+    _require("候选更正预览：" in correction.stdout, "更正流程未显示候选预览标题")
+    _require("确认保存请输入“是”" in correction.stdout, "更正流程未显示确认提示")
+    _require("更正已保存。" in correction.stdout, "真实 CLI 未确认更正已保存")
+    _require(
+        correction.stdout.count(f"来源网址：{SOURCE_URL}") >= 3,
+        "更正流程未在原文、预览和更新结果中显示原始来源",
+    )
+    _require(
+        f"标签：{TARGET_TAG}" in correction.stdout,
+        "更正流程未显示将保留的目标标签",
+    )
 
     current = _search(database, isolated_home, SEARCH_TOKEN)
-    _require(_identifiers(current) == [target_id], "默认搜索未仅返回目标的当前版本")
+    _require(len(current) == 1, "默认搜索未仅返回目标的当前版本")
+    corrected_id = _identifiers(current)[0]
+    _require(corrected_id != target_id, "更正未创建新的记忆编号")
+    _require(
+        f"更新后的记录 #{corrected_id}" in correction.stdout,
+        "更正流程未显示新版本编号",
+    )
+    _require("重新搜索" not in correction.stdout, "按编号更正不应触发额外搜索")
     _require(current[0].get("content") == REPLACEMENT, "默认搜索返回的不是新版本")
+    _require(current[0].get("title") == TARGET_TITLE, "更正后标题未保留")
+    _require(current[0].get("tags") == [TARGET_TAG], "更正后标签未保留")
     _require(not _search(database, isolated_home, OLD_TOKEN), "默认搜索仍命中旧版本内容")
     _require(
-        _identifiers(_search(database, isolated_home, NEW_TOKEN)) == [target_id],
+        _identifiers(_search(database, isolated_home, NEW_TOKEN)) == [corrected_id],
         "更正后的正文未能跨进程搜索到",
     )
     _require(current[0].get("source_url") == SOURCE_URL, "更正后来源信息未保留")
@@ -180,7 +227,38 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
     )
     serialized_history = json.dumps(history, ensure_ascii=False)
     _require(ORIGINAL in serialized_history, "更正历史未保留旧正文")
-    _require(SOURCE_URL in serialized_history, "更正历史未保留来源关系")
+    _require(REPLACEMENT in serialized_history, "更正历史未包含当前正文")
+    versions = _history_records(history)
+    versions_by_content: dict[str, list[dict[str, object]]] = {}
+    for content, expected_id in ((ORIGINAL, target_id), (REPLACEMENT, corrected_id)):
+        matching_versions = [
+            record for record in versions if record.get("content") == content
+        ]
+        versions_by_content[content] = matching_versions
+        _require(matching_versions, "更正历史未以版本记录保留正文")
+        _require(
+            any(str(record.get("id")) == str(expected_id) for record in matching_versions),
+            "更正历史版本编号与原记录或新版本不符",
+        )
+        _require(
+            any(record.get("source_url") == SOURCE_URL for record in matching_versions),
+            "更正历史版本未关联原始来源",
+        )
+        _require(
+            any(record.get("title") == TARGET_TITLE for record in matching_versions),
+            "更正历史版本未保留原记忆标题",
+        )
+        _require(
+            any(record.get("tags") == [TARGET_TAG] for record in matching_versions),
+            "更正历史版本未保留原记忆标签",
+        )
+    _require(
+        any(
+            str(record.get("supersedes_id")) == str(target_id)
+            for record in versions_by_content[REPLACEMENT]
+        ),
+        "更正历史未记录新版本取代原记录的关系",
+    )
 
     unrelated_after = _search(database, isolated_home, OTHER_TOKEN)
     _require(_identifiers(unrelated_after) == [unrelated_id], "更正影响了无关记录")
