@@ -626,10 +626,24 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_options(history)
 
     diff = commands.add_parser(
-        "diff", help="只读比较同一记忆两个历史版本的正文差异"
+        "diff",
+        help="只读比较同一记忆两个历史版本的正文和来源变化",
+        description="按指定版本编号只读比较同一条记忆的正文逐行差异和来源变化；不会写入、恢复或新建版本。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "完整操作示例（请将编号替换为 history 输出中的实际编号）：\n"
+            "  memory-hub --db ./memory.sqlite3 add \"周三下午三点开会。\" "
+            "--title \"项目会议\" --source-url https://example.org/meeting\n"
+            "  memory-hub --db ./memory.sqlite3 correct --id 120\n"
+            "  memory-hub --db ./memory.sqlite3 history 120\n"
+            "  memory-hub --db ./memory.sqlite3 diff 120 121 123\n"
+            "命令参数依次为记忆编号、对比前版本编号和对比后版本编号。\n"
+            "更正时按提示输入新正文并确认；版本编号以 history 实际输出为准。"
+        ),
     )
-    diff.add_argument("old_id", type=_parse_positive_id, help="对比前版本的记忆编号")
-    diff.add_argument("new_id", type=_parse_positive_id, help="对比后版本的记忆编号")
+    diff.add_argument("memory_id", type=_parse_positive_id, help="记忆编号（history 输出中的任一版本）")
+    diff.add_argument("old_id", type=_parse_positive_id, help="对比前版本编号（history 输出）")
+    diff.add_argument("new_id", type=_parse_positive_id, help="对比后版本编号（history 输出）")
     _add_common_options(diff)
 
     restore_version = commands.add_parser(
@@ -640,7 +654,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=(
             "完整操作示例（请将编号替换为同一数据库 history 输出中的编号）：\n"
             "  memory-hub --db ./memory.sqlite3 history 120\n"
-            "  memory-hub --db ./memory.sqlite3 diff 121 123\n"
+            "  memory-hub --db ./memory.sqlite3 diff 120 121 123\n"
             "  memory-hub --db ./memory.sqlite3 restore-version --id 123 --version 121\n"
             "恢复命令会先显示预览；确认无误后输入“是”才会追加新版本。"
         ),
@@ -2148,16 +2162,61 @@ def _run_history(args: argparse.Namespace, store: MemoryStore) -> int:
     return 0
 
 
+def _version_sources(record: dict[str, object]) -> list[dict[str, str]]:
+    sources: list[dict[str, str]] = []
+    for field, label in (
+        ("source_url", "来源网址"),
+        ("source_file", "来源文件"),
+    ):
+        value = record.get(field)
+        if value:
+            sources.append({"field": field, "label": label, "value": str(value)})
+    conversation_id = record.get("source_conversation_id")
+    if conversation_id:
+        branch = record.get("source_conversation_branch")
+        value = str(conversation_id)
+        if branch:
+            value += f"（分支：{branch}）"
+        sources.append(
+            {"field": "source_conversation_id", "label": "来源对话", "value": value}
+        )
+    return sources
+
+
 def _run_diff(args: argparse.Namespace, store: MemoryStore) -> int:
-    for version_id in (args.old_id, args.new_id):
+    history = store.version_history(args.memory_id)
+    if not history:
+        print(f"未找到记忆 #{args.memory_id}，无法比较版本。", file=sys.stderr)
+        return 1
+
+    version_ids = {int(version["id"]) for version in history}
+    selected_ids = (args.old_id, args.new_id)
+    for version_id in selected_ids:
         if store.get(version_id) is None:
-            print(f"未找到记忆 #{version_id}，无法比较版本。", file=sys.stderr)
+            print(f"未找到版本 #{version_id}，无法比较。", file=sys.stderr)
+            return 1
+    for version_id in selected_ids:
+        if version_id not in version_ids:
+            print(
+                f"版本 #{version_id} 不属于指定记忆 #{args.memory_id}，无法比较。"
+                "只能比较同一条记忆更正链中的版本。",
+                file=sys.stderr,
+            )
             return 1
 
     result = store.version_diff(args.old_id, args.new_id)
     if result is None:
         print("未找到要比较的记忆版本。", file=sys.stderr)
         return 1
+    result["memory_id"] = args.memory_id
+    before_sources = _version_sources(result["before"])
+    after_sources = _version_sources(result["after"])
+    removed_sources = [source for source in before_sources if source not in after_sources]
+    added_sources = [source for source in after_sources if source not in before_sources]
+    result["source_changes"] = {
+        "removed": removed_sources,
+        "added": added_sources,
+    }
     if args.json_output:
         _print_json(result)
         return 0
@@ -2168,8 +2227,22 @@ def _run_diff(args: argparse.Namespace, store: MemoryStore) -> int:
     for label, version_id in (("对比前", args.old_id), ("对比后", args.new_id)):
         status = "当前版本" if version_id == current_id else "已被取代"
         print(f"{label}：#{version_id}（{status}）")
+        version = result["before"] if version_id == args.old_id else result["after"]
+        time_label = "更正时间" if version.get("supersedes_id") is not None else "创建时间"
+        print(f"{label}{time_label}：{version.get('created_at') or '（未知）'}")
+        print(f"{label}最近更新时间：{version.get('updated_at') or '（未知）'}")
+
+    print("来源变化：")
+    for source in removed_sources:
+        print(f"- {source['label']}：{source['value']}")
+    for source in added_sources:
+        print(f"+ {source['label']}：{source['value']}")
+    if not removed_sources and not added_sources:
+        print("来源无变化。")
     if not result["unified_diff"]:
         print("两个版本的正文相同，没有差异。")
+        if not removed_sources and not added_sources:
+            print("两个版本完全相同，无变化。")
         return 0
 
     print("差异标记：- 为对比前正文，+ 为对比后正文。")

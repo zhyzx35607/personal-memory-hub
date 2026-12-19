@@ -168,6 +168,7 @@ def test_diff_compares_selected_nonadjacent_versions_in_json_and_text(tmp_path: 
         database,
         "diff",
         str(original_id),
+        str(original_id),
         str(current_id),
         "--json",
         common_options_after=True,
@@ -183,15 +184,21 @@ def test_diff_compares_selected_nonadjacent_versions_in_json_and_text(tmp_path: 
     assert diff["after"]["is_current"] is True
     assert diff["current"]["id"] == current_id
     assert diff["changed"] is True
+    assert diff["before"]["created_at"]
+    assert diff["after"]["created_at"]
+    assert diff["source_changes"] == {"removed": [], "added": []}
     assert "-Open at 08:00." in diff["unified_diff"]
     assert "+Open at 10:00." in diff["unified_diff"]
 
-    text = run_cli(database, "diff", str(original_id), str(current_id))
+    text = run_cli(database, "diff", str(original_id), str(original_id), str(current_id))
     assert text.returncode == 0, text.stderr
     assert f"记忆正文差异：#{original_id} → #{current_id}" in text.stdout
     assert f"当前版本：#{current_id}" in text.stdout
     assert f"对比前：#{original_id}（已被取代）" in text.stdout
     assert f"对比后：#{current_id}（当前版本）" in text.stdout
+    assert "对比前创建时间：" in text.stdout
+    assert "对比后更正时间：" in text.stdout
+    assert "来源无变化。" in text.stdout
     assert "-Open at 08:00." in text.stdout.splitlines()
     assert "+Open at 10:00." in text.stdout.splitlines()
     assert "Open at 09:00." not in text.stdout
@@ -203,7 +210,9 @@ def test_diff_supports_reverse_direction_without_mislabeling_version_age(tmp_pat
     database = tmp_path / "reverse-diff.sqlite3"
     original_id, _, current_id, _ = create_history(database)
 
-    result = run_cli(database, "diff", str(current_id), str(original_id))
+    result = run_cli(
+        database, "diff", str(original_id), str(current_id), str(original_id)
+    )
 
     assert result.returncode == 0, result.stderr
     assert f"对比前：#{current_id}（当前版本）" in result.stdout
@@ -212,6 +221,88 @@ def test_diff_supports_reverse_direction_without_mislabeling_version_age(tmp_pat
     assert "+Open at 08:00." in result.stdout.splitlines()
     assert "较旧版本" not in result.stdout
     assert "较新版本" not in result.stdout
+
+
+def test_diff_shows_added_and_removed_sources_without_body_changes(tmp_path: Path) -> None:
+    database = tmp_path / "source-changes.sqlite3"
+    original_id, _, current_id, _ = create_history(database)
+    store = MemoryStore(database)
+    try:
+        same_body = store.create_correction(current_id, CURRENT)
+        assert same_body is not None
+        after_id = int(same_body["id"])
+    finally:
+        store.close()
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "UPDATE notes SET source_url = NULL, source_file = ? WHERE id = ?",
+            ("行程/新版.md", after_id),
+        )
+
+    result = run_cli(
+        database, "diff", str(current_id), str(current_id), str(after_id), "--json"
+    )
+
+    assert result.returncode == 0, result.stderr
+    diff = json.loads(result.stdout)
+    assert diff["changed"] is False
+    assert diff["source_changes"] == {
+        "removed": [
+            {
+                "field": "source_url",
+                "label": "来源网址",
+                "value": "https://example.org/entrance",
+            }
+        ],
+        "added": [
+            {"field": "source_file", "label": "来源文件", "value": "行程/新版.md"}
+        ],
+    }
+
+    text = run_cli(database, "diff", str(current_id), str(current_id), str(after_id))
+
+    assert text.returncode == 0, text.stderr
+    assert "- 来源网址：https://example.org/entrance" in text.stdout.splitlines()
+    assert "+ 来源文件：行程/新版.md" in text.stdout.splitlines()
+    assert "两个版本的正文相同，没有差异。" in text.stdout
+    assert "两个版本完全相同，无变化。" not in text.stdout
+
+
+@pytest.mark.parametrize(
+    ("before_content", "after_content", "expected_line"),
+    [("", "新增正文。", "+新增正文。"), ("原有正文。", "", "-原有正文。")],
+)
+def test_diff_displays_empty_bodies_in_text_output(
+    tmp_path: Path, before_content: str, after_content: str, expected_line: str
+) -> None:
+    database = tmp_path / "empty-body-diff.sqlite3"
+    original_id, _, current_id, _ = create_history(database)
+    with sqlite3.connect(database) as connection:
+        connection.executemany(
+            "UPDATE notes SET content = ? WHERE id = ?",
+            [(before_content, original_id), (after_content, current_id)],
+        )
+
+    result = run_cli(
+        database, "diff", str(original_id), str(original_id), str(current_id)
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert expected_line in result.stdout.splitlines()
+    assert f"对比前：#{original_id}" in result.stdout
+    assert f"对比后：#{current_id}" in result.stdout
+    assert "Traceback" not in result.stdout + result.stderr
+
+
+def test_diff_help_contains_copyable_chinese_workflow(tmp_path: Path) -> None:
+    result = run_cli(tmp_path / "help.sqlite3", "diff", "--help")
+
+    assert result.returncode == 0, result.stderr
+    assert "只读比较" in result.stdout
+    assert "memory-hub --db ./memory.sqlite3 add" in result.stdout
+    assert "memory-hub --db ./memory.sqlite3 history 120" in result.stdout
+    assert "memory-hub --db ./memory.sqlite3 diff 120 121 123" in result.stdout
+    assert "不会写入、恢复或新建版本" in result.stdout
 
 
 def test_diff_reports_unchanged_bodies_and_same_version(tmp_path: Path) -> None:
@@ -227,16 +318,27 @@ def test_diff_reports_unchanged_bodies_and_same_version(tmp_path: Path) -> None:
     before_queries = database.read_bytes()
 
     for after_id in (current_id, unchanged_id):
-        result = run_cli(database, "diff", str(current_id), str(after_id), "--json")
+        result = run_cli(
+            database,
+            "diff",
+            str(current_id),
+            str(current_id),
+            str(after_id),
+            "--json",
+        )
 
         assert result.returncode == 0, result.stderr
         diff = json.loads(result.stdout)
         assert diff["changed"] is False
         assert diff["unified_diff"] == []
+        assert diff["source_changes"] == {"removed": [], "added": []}
         assert diff["current"]["id"] == unchanged_id
-        text = run_cli(database, "diff", str(current_id), str(after_id))
+        text = run_cli(
+            database, "diff", str(current_id), str(current_id), str(after_id)
+        )
         assert text.returncode == 0, text.stderr
         assert "两个版本的正文相同，没有差异。" in text.stdout
+        assert "两个版本完全相同，无变化。" in text.stdout
         assert "@@" not in text.stdout
 
     assert database.read_bytes() == before_queries
@@ -247,22 +349,48 @@ def test_diff_rejects_another_chain_even_when_source_and_title_match(tmp_path: P
     original_id, _, _, unrelated_id = create_history(database)
     before_query = database.read_bytes()
 
-    result = run_cli(database, "diff", str(original_id), str(unrelated_id), "--json")
+    result = run_cli(
+        database,
+        "diff",
+        str(original_id),
+        str(original_id),
+        str(unrelated_id),
+        "--json",
+    )
 
     assert result.returncode != 0
     assert "同一条记忆更正链" in result.stderr
     assert "Traceback" not in result.stderr
     assert ORIGINAL not in result.stdout
     assert UNRELATED not in result.stdout
+
+    same_unrelated_chain = run_cli(
+        database,
+        "diff",
+        str(original_id),
+        str(unrelated_id),
+        str(unrelated_id),
+        "--json",
+    )
+    assert same_unrelated_chain.returncode != 0
+    assert "同一条记忆更正链" in same_unrelated_chain.stderr
+    assert "Traceback" not in same_unrelated_chain.stderr
+    assert ORIGINAL not in same_unrelated_chain.stdout + same_unrelated_chain.stderr
+    assert UNRELATED not in same_unrelated_chain.stdout + same_unrelated_chain.stderr
     assert database.read_bytes() == before_query
 
 
 @pytest.mark.parametrize(
-    "arguments",
-    [("history", "999999"), ("diff", "999999", "1"), ("diff", "1", "999999")],
+    ("arguments", "expected_message"),
+    [
+        (("history", "999999"), "未找到记忆 #999999"),
+        (("diff", "999999", "1", "2"), "未找到记忆 #999999"),
+        (("diff", "1", "999999", "2"), "未找到版本 #999999"),
+        (("diff", "1", "2", "999999"), "未找到版本 #999999"),
+    ],
 )
 def test_history_and_diff_report_missing_versions_without_writing(
-    tmp_path: Path, arguments: tuple[str, ...]
+    tmp_path: Path, arguments: tuple[str, ...], expected_message: str
 ) -> None:
     database = tmp_path / "missing-version.sqlite3"
     create_history(database)
@@ -271,7 +399,7 @@ def test_history_and_diff_report_missing_versions_without_writing(
     result = run_cli(database, *arguments)
 
     assert result.returncode != 0
-    assert "未找到记忆 #999999" in result.stderr
+    assert expected_message in result.stderr
     assert "Traceback" not in result.stderr
     assert database.read_bytes() == before_query
 
@@ -281,10 +409,12 @@ def test_history_and_diff_report_missing_versions_without_writing(
     [
         ("history", "not-an-id"),
         ("history", "0"),
-        ("diff", "not-an-id", "1"),
-        ("diff", "1", "not-an-id"),
-        ("diff", "-1", "1"),
-        ("diff", "1", "0"),
+        ("diff", "not-an-id", "1", "2"),
+        ("diff", "1", "not-an-id", "2"),
+        ("diff", "1", "2", "not-an-id"),
+        ("diff", "-1", "1", "2"),
+        ("diff", "1", "-1", "2"),
+        ("diff", "1", "2", "0"),
     ],
 )
 def test_history_and_diff_reject_invalid_ids_before_opening_a_database(
@@ -300,7 +430,9 @@ def test_history_and_diff_reject_invalid_ids_before_opening_a_database(
     assert not database.parent.exists()
 
 
-@pytest.mark.parametrize("arguments", [("history", "1"), ("diff", "1", "2")])
+@pytest.mark.parametrize(
+    "arguments", [("history", "1"), ("diff", "1", "2", "3")]
+)
 def test_history_and_diff_do_not_create_a_missing_database(
     tmp_path: Path, arguments: tuple[str, ...]
 ) -> None:

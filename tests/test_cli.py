@@ -488,7 +488,7 @@ def test_cli_restore_version_help_shows_complete_history_diff_restore_example(
     assert help_result.returncode == 0, help_result.stderr
     assert "先只读预览当前版本与来源版本的正文差异" in help_result.stdout
     assert "history 120" in help_result.stdout
-    assert "diff 121 123" in help_result.stdout
+    assert "diff 120 121 123" in help_result.stdout
     assert "restore-version --id 123 --version 121" in help_result.stdout
     assert "确认无误后输入“是”" in help_result.stdout
 

@@ -113,6 +113,45 @@ def test_version_diff_rejects_an_independent_memory_with_matching_metadata() -> 
 
 @pytest.mark.parametrize(
     ("before_content", "after_content"),
+    [("", "Non-empty body."), ("Non-empty body.", "")],
+)
+def test_version_diff_supports_empty_bodies(
+    tmp_path: Path, before_content: str, after_content: str
+) -> None:
+    database = tmp_path / "empty-body-diff.sqlite3"
+    writer = MemoryStore(database)
+    original = writer.add("Original body.")
+    correction = writer.create_correction(original["id"], "Corrected body.")
+    assert correction is not None
+    writer.close()
+
+    connection = sqlite3.connect(database)
+    with connection:
+        connection.executemany(
+            "UPDATE notes SET content = ? WHERE id = ?",
+            [(before_content, original["id"]), (after_content, correction["id"])],
+        )
+    connection.close()
+
+    reader = MemoryStore(database, read_only=True)
+    diff = reader.version_diff(original["id"], correction["id"])
+
+    assert diff is not None
+    assert diff["before"]["content"] == before_content
+    assert diff["after"]["content"] == after_content
+    assert diff["changed"] is True
+    assert diff["unified_diff"][:2] == [
+        f"--- #{original['id']}",
+        f"+++ #{correction['id']}",
+    ]
+    body_lines = diff["unified_diff"][2:]
+    assert any(line.startswith("-") for line in body_lines) is bool(before_content)
+    assert any(line.startswith("+") for line in body_lines) is bool(after_content)
+    reader.close()
+
+
+@pytest.mark.parametrize(
+    ("before_content", "after_content"),
     [
         ("First line.\nLast line.", "First line.\nLast line.\n"),
         ("First line.\nLast line.\n", "First line.\nLast line."),

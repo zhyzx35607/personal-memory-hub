@@ -221,6 +221,7 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
         database,
         isolated_home,
         "diff",
+        str(original_id),
         str(version_ids[0]),
         str(version_ids[2]),
     )
@@ -241,6 +242,7 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
             database,
             isolated_home,
             "diff",
+            str(original_id),
             str(version_ids[0]),
             str(version_ids[2]),
             "--json",
@@ -278,7 +280,14 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
         and any(line.startswith("+") and LATEST in line for line in unified_diff),
         "结构化差异未包含所选版本的正文变化",
     )
-    same_version = _run_cli(database, isolated_home, "diff", str(latest_id), str(latest_id))
+    same_version = _run_cli(
+        database,
+        isolated_home,
+        "diff",
+        str(original_id),
+        str(latest_id),
+        str(latest_id),
+    )
     unchanged_message = "两个版本的正文相同，没有差异。"
     _require(unchanged_message in same_version.stdout, "同版差异缺少明确的中文无差异提示")
 
@@ -303,6 +312,7 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
         database,
         isolated_home,
         "diff",
+        str(original_id),
         str(version_ids[0]),
         str(unrelated_id),
         allow_failure=True,
@@ -315,6 +325,7 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
         database,
         isolated_home,
         "diff",
+        str(original_id),
         str(version_ids[0]),
         str(invalid_version_id),
         allow_failure=True,
@@ -327,12 +338,16 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
         allow_failure=True,
     )
     failure_cases = (
-        ("跨链差异", foreign_version, "只能比较同一条记忆更正链中的版本。"),
+        (
+            "跨链差异",
+            foreign_version,
+            f"版本 #{unrelated_id} 不属于指定记忆 #{original_id}，无法比较。",
+        ),
         ("缺失历史", invalid_history, f"未找到记忆 #{invalid_version_id}。"),
         (
             "缺失差异版本",
             invalid_version,
-            f"未找到记忆 #{invalid_version_id}，无法比较版本。",
+            f"未找到版本 #{invalid_version_id}，无法比较。",
         ),
         ("非法历史编号", malformed_version, "记忆编号必须是正整数"),
     )
