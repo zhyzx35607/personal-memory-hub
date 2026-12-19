@@ -2198,7 +2198,8 @@ def _run_diff(args: argparse.Namespace, store: MemoryStore) -> int:
     for version_id in selected_ids:
         if version_id not in version_ids:
             print(
-                f"版本 #{version_id} 不属于指定记忆 #{args.memory_id}，无法比较。",
+                f"版本 #{version_id} 不属于指定记忆 #{args.memory_id}，无法比较。"
+                "只能比较同一条记忆更正链中的版本。",
                 file=sys.stderr,
             )
             return 1
