@@ -85,10 +85,14 @@ def require_success(result: subprocess.CompletedProcess[str], label: str) -> Non
 
 def print_cli_result(label: str, result: subprocess.CompletedProcess[str]) -> None:
     print(f"[CLI] {label}（退出码 {result.returncode}）")
-    if result.stdout.strip():
-        print(f"stdout: {result.stdout.strip()}")
-    if result.stderr.strip():
-        print(f"stderr: {result.stderr.strip()}")
+    print(f"stdout: {result.stdout.strip() or '（空）'}")
+    print(f"stderr: {result.stderr.strip() or '（空）'}")
+
+
+def print_export_file(label: str, path: Path) -> None:
+    print(f"[文件] {label}（{path.name}）内容开始")
+    print(path.read_text(encoding="utf-8"), end="")
+    print(f"[文件] {label}内容结束")
 
 
 def run_smoke() -> None:
@@ -131,6 +135,7 @@ def run_smoke() -> None:
             raise RuntimeError("Markdown 导出包含已被更正的旧版本")
         if f"**ID:** {corrected_id}" not in markdown:
             raise RuntimeError("Markdown 导出未包含当前更正版本的 ID")
+        print_export_file("Markdown", markdown_path)
 
         json_path = output_directory / "project.json"
         json_result = run_cli(
@@ -167,6 +172,7 @@ def run_smoke() -> None:
             raise RuntimeError("JSON 导出未标记当前更正版本")
         if record.get("source_url") != "https://example.test/project-release":
             raise RuntimeError("JSON 导出未保留项目记忆来源")
+        print_export_file("JSON", json_path)
 
         empty_topic_path = output_directory / "empty-topic.json"
         empty_topic_result = run_cli(
