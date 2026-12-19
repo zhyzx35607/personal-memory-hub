@@ -22,6 +22,7 @@
 - 按日期范围汇总新收藏的网页和笔记，按类型与标签筛选，并导出保留原始链接的 Markdown 周报。
 - 从搜索结果选择多条记忆，逐条补充个人备注，并下载保留标题、标签和原始链接的 Markdown 知识包。
 - 可按单条或多条编号导出 Markdown，也可按关键词、来源、标签和日期范围筛选后导出 Markdown、JSON 或 CSV；导出文件保留正文、来源、标签与时间，便于分享和检查，完整备份仍应保留 SQLite 数据库。
+- 可按主题从本地记忆库导出 Markdown 或 JSON；导出保留匹配记忆的原文及记录字段，没有匹配项时不会生成或覆盖输出文件。
 - 用 `memory-hub memory pack` 按关键词、标签、来源和到期日期筛选已有记忆，将条件保存为 JSON 供以后重用，并导出 Markdown 或 JSON；整个流程只读原记忆。
 - 按主题关键词预览交接包候选，由用户明确选择记忆编号后生成 Markdown；保留所选记忆的原文、来源和时间，不按时间范围自动汇总。
 - 按指定记忆编号生成 Markdown 上下文卡，集中整理选中记忆的正文、时间、标签和来源信息，便于携带或引用。
@@ -646,6 +647,41 @@ python -m json.tool ./backup/六月旅行记忆.json > ./backup/六月旅行记�
 ```
 
 导出的 JSON 是记忆记录列表，包含编号、标题、正文、标签、来源和记录时间等字段；它只包含筛选出的记忆，不保存应用中的全部关联数据。
+
+### 按主题导出本地记忆
+
+`export --topic` 按主题筛选当前数据库中的记忆，并将匹配记录写入本地文件。分别用 `--format markdown` 或 `--format json` 选择格式，`--output` 指定目标文件；需要使用非默认数据库时，在 `export` 前添加 `--db PATH`：
+
+```sh
+memory-hub --db ./memory.sqlite3 export --topic 项目 --format markdown --output ./项目记忆.md
+memory-hub --db ./memory.sqlite3 export --topic 项目 --format json --output ./项目记忆.json
+```
+
+Markdown 按记忆分节，展示标题、正文、记录编号、创建时间、更新时间、版本关系、标签和可用的来源信息。JSON 是记忆记录数组；每条记录包含 `id`、`title`、`content`、`tags`、`source`、`source_url`、`source_file`、`source_conversation_id`、`source_conversation_branch`、`created_at`、`updated_at`、`supersedes_id` 和 `is_current`。主题匹配使用完整标签名；更正后已被取代的旧版本不会出现在导出中。来源字段会按记录实际情况填写或为空：
+
+```json
+[
+  {
+    "id": 12,
+    "title": "发布检查清单",
+    "content": "发布后检查备份任务是否完成。",
+    "tags": ["项目", "发布"],
+    "source": "https://example.org/release-checklist",
+    "source_url": "https://example.org/release-checklist",
+    "source_file": null,
+    "source_conversation_id": null,
+    "source_conversation_branch": null,
+    "created_at": "2026-06-12T09:00:00+00:00",
+    "updated_at": "2026-06-12T09:00:00+00:00",
+    "supersedes_id": null,
+    "is_current": true
+  }
+]
+```
+
+若主题下没有匹配的记忆，CLI 会提示未找到结果，不会创建文件，也不会覆盖已有目标文件。导出只会在指定路径写出匹配内容，不会把它们合并成完整备份；需要完整备份时仍应保留 SQLite 数据库。
+
+主题导出的 Markdown 和 JSON 都可能含有记忆正文、来源网址、文件路径或对话标识。内容在本机处理，但导出文件是可直接阅读的普通文件；请将其保存到受控位置，留意目标目录是否会同步到云端，并在分享前检查和删去敏感内容。
 
 ### 组合筛选并导出 JSON 或 CSV
 
@@ -1396,4 +1432,4 @@ python scripts/smoke_month_tag_navigation.py
 
 ## 数据位置与隐私
 
-记录默认写入本机 `${XDG_DATA_HOME:-$HOME/.local/share}/memory-hub/memory.db`。使用 `MEMORY_HUB_DB` 或 `--db PATH` 可切换数据库。上下文卡和导出文件由本地命令生成，写入你指定的本地路径。应用不会主动上传或遥测记忆内容。分享导出文件时，其中包含的所选记忆内容会随文件一同分享。
+记录默认写入本机 `${XDG_DATA_HOME:-$HOME/.local/share}/memory-hub/memory.db`。使用 `MEMORY_HUB_DB` 或 `--db PATH` 可切换数据库。上下文卡和导出文件由本地命令生成，写入你指定的本地路径。应用不会主动上传或遥测记忆内容。分享导出文件时，其中包含的所选记忆内容会随文件一同分享；主题导出也可能包含来源网址、文件路径或对话标识，请检查访问权限与云同步设置，并在分享前审阅内容。
