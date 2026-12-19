@@ -4,6 +4,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+from memory_hub.cli import main
 from memory_hub.store import MemoryStore
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -475,6 +478,204 @@ def test_cli_correct_by_id_rejects_superseded_version(tmp_path: Path) -> None:
     assert f"记忆 #{original['id']}：该版本已被取代" in corrected.stderr
     assert f"当前版本 #{current['id']}" in corrected.stderr
     assert "请输入更正后的正文" not in corrected.stdout
+
+
+def test_cli_restore_version_help_shows_complete_history_diff_restore_example(
+    tmp_path: Path,
+) -> None:
+    help_result = run_cli(tmp_path / "restore-help.sqlite3", "restore-version", "--help")
+
+    assert help_result.returncode == 0, help_result.stderr
+    assert "先只读预览当前版本与来源版本的正文差异" in help_result.stdout
+    assert "history 120" in help_result.stdout
+    assert "diff 121 123" in help_result.stdout
+    assert "restore-version --id 123 --version 121" in help_result.stdout
+    assert "确认无误后输入“是”" in help_result.stdout
+
+
+def test_cli_restore_version_preview_cancel_validation_and_confirmation(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "restore-version.sqlite3"
+    store = MemoryStore(database)
+    original = store.add(
+        "The museum opens at 8 a.m.",
+        title="Museum hours",
+        tags=["travel"],
+        source_url="https://example.com/museum-hours",
+    )
+    current = store.create_correction(original["id"], "The museum opens at 9 a.m.")
+    unrelated = store.add("The library opens at 10 a.m.")
+    store.close()
+    assert current is not None
+
+    original_id = int(original["id"])
+    current_id = int(current["id"])
+    unrelated_id = int(unrelated["id"])
+    before_cancel = database.read_bytes()
+
+    cancelled = run_cli(
+        database,
+        "restore-version",
+        "--id",
+        str(current_id),
+        "--version",
+        str(original_id),
+        input_text="否\n",
+    )
+
+    assert cancelled.returncode == 0, cancelled.stderr
+    assert "恢复预览" in cancelled.stdout
+    assert "The museum opens at 8 a.m." in cancelled.stdout
+    assert "The museum opens at 9 a.m." in cancelled.stdout
+    assert "来源网址：https://example.com/museum-hours" in cancelled.stdout
+    assert "已取消恢复，记忆未修改。" in cancelled.stdout
+    assert database.read_bytes() == before_cancel
+
+    before_invalid = json.loads(
+        run_cli(database, "history", str(original_id), "--json").stdout
+    )
+    invalid_calls = (
+        (current_id, original_id + unrelated_id + 1000),
+        (current_id, unrelated_id),
+        (original_id, original_id),
+    )
+    for target_id, source_id in invalid_calls:
+        invalid = run_cli(
+            database,
+            "restore-version",
+            "--id",
+            str(target_id),
+            "--version",
+            str(source_id),
+            input_text="是\n",
+        )
+        assert invalid.returncode == 1
+        assert "Traceback" not in invalid.stderr
+        assert database.read_bytes() == before_cancel
+        after_invalid = json.loads(
+            run_cli(database, "history", str(original_id), "--json").stdout
+        )
+        assert after_invalid == before_invalid
+
+    restored = run_cli(
+        database,
+        "restore-version",
+        "--id",
+        str(current_id),
+        "--version",
+        str(original_id),
+        input_text="是\n",
+    )
+
+    assert restored.returncode == 0, restored.stderr
+    assert "恢复已保存" in restored.stdout
+    assert "已从来源版本" in restored.stdout
+    assert f"来源版本 #{original_id}" in restored.stdout
+    assert f"恢复记忆 #{current_id}" in restored.stdout
+    after_restore = json.loads(
+        run_cli(database, "history", str(original_id), "--json").stdout
+    )
+    assert f"新当前版本编号为 #{after_restore[-1]['id']}" in restored.stdout
+    assert [record["id"] for record in after_restore] == [
+        original_id,
+        current_id,
+        after_restore[-1]["id"],
+    ]
+    assert [record["content"] for record in after_restore] == [
+        "The museum opens at 8 a.m.",
+        "The museum opens at 9 a.m.",
+        "The museum opens at 8 a.m.",
+    ]
+    assert after_restore[-1]["supersedes_id"] == current_id
+    assert [record["is_current"] for record in after_restore] == [False, False, True]
+
+
+@pytest.mark.parametrize(
+    "confirmation_response", ["否", "", None, "是"], ids=["cancel", "empty", "eof", "confirm"],
+)
+def test_cli_restore_version_json_previews_before_confirmation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    confirmation_response: str | None,
+) -> None:
+    database = tmp_path / "restore-version-json.sqlite3"
+    store = MemoryStore(database)
+    original = store.add(
+        "The museum opens at 8 a.m.",
+        title="Museum hours",
+        tags=["travel"],
+        source_url="https://example.com/museum-hours",
+    )
+    current = store.create_correction(original["id"], "The museum opens at 9 a.m.")
+    store.close()
+    assert current is not None
+
+    original_id = int(original["id"])
+    current_id = int(current["id"])
+    before_confirmation = database.read_bytes()
+    confirmation_previews: list[str] = []
+
+    def confirm_restore() -> str:
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        confirmation_previews.append(captured.err)
+        prompt = "确认恢复请输入“是”；其他输入或直接回车将取消："
+        assert captured.err.endswith(prompt)
+        for preview_line in (
+            f"恢复预览：当前版本 #{current_id} → 来源版本 #{original_id}",
+            f"恢复来源版本 #{original_id}：Museum hours",
+            "正文：The museum opens at 8 a.m.",
+            "来源网址：https://example.com/museum-hours",
+            "标签：travel",
+            "差异标记：- 为当前版本正文，+ 为恢复来源版本正文。",
+            "-The museum opens at 9 a.m.",
+            "+The museum opens at 8 a.m.",
+        ):
+            assert captured.err.index(preview_line) < captured.err.index(prompt)
+        assert database.read_bytes() == before_confirmation
+        if confirmation_response is None:
+            raise EOFError
+        return confirmation_response
+
+    monkeypatch.setattr("builtins.input", confirm_restore)
+
+    exit_code = main([
+        "--db", str(database), "restore-version",
+        "--id", str(current_id), "--version", str(original_id), "--json",
+    ])
+
+    assert exit_code == 0
+    assert len(confirmation_previews) == 1
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert result["preview"]["current_id"] == current_id
+    assert result["preview"]["source_version_id"] == original_id
+    assert "-The museum opens at 9 a.m." in result["preview"]["diff"]["unified_diff"]
+    assert "+The museum opens at 8 a.m." in result["preview"]["diff"]["unified_diff"]
+    if confirmation_response != "是":
+        assert result["cancelled"] is True
+        assert "已取消恢复，记忆未修改。" in captured.err
+        assert database.read_bytes() == before_confirmation
+        return
+
+    assert captured.err == ""
+    assert result["restored"] is True
+    assert result["current_id"] == current_id
+    assert result["source_version_id"] == original_id
+    assert result["new_version_id"] == result["record"]["id"]
+    assert result["record"]["content"] == original["content"]
+    assert result["record"]["supersedes_id"] == current_id
+    store = MemoryStore(database, read_only=True)
+    try:
+        history = store.version_history(original_id)
+    finally:
+        store.close()
+    assert [record["id"] for record in history] == [
+        original_id, current_id, result["new_version_id"],
+    ]
+    assert [record["is_current"] for record in history] == [False, False, True]
 
 
 def test_cli_correct_confirmation_can_cancel_without_changing_record(tmp_path: Path) -> None:

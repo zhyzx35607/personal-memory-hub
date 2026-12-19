@@ -481,6 +481,36 @@ uv run memory-hub --db "$correction_db" diff "$target_id" "$latest_id"
 uv run python scripts/smoke_memory_version_history.py
 ```
 
+### 查看历史、预览差异并恢复指定版本
+
+在已有数据库中，按 `history` → `diff` → `restore-version` 的顺序操作：先从 `history` 输出中选定要恢复的来源版本编号和当前版本编号，再用 `diff` 只读比较两版正文。确认选对内容后，运行 `restore-version --id <当前版本编号> --version <来源版本编号>`。命令会先显示恢复预览，只有检查无误并在确认提示中输入“是”才会保存；其他输入或直接回车都会取消。
+
+恢复不会把旧记录直接设回当前，也不会覆盖历史，而是创建一个新的当前版本，并将其接在原当前版本之后。新版本的正文及标题、标签、来源、人物、项目等元数据来自所选来源版本，而不是当前版本；`diff` 只比较正文，不比较元数据。只能从当前版本恢复同一条更正链中的版本。
+
+下面以 `120`、`121`、`123` 作为同一条更正链的示例编号：请根据同一数据库的 `history` 输出替换它们，`120` 是用于查询历史的任一已知版本，`121` 是选定的旧版本，`123` 是当前版本；版本编号不必连续。所有命令都必须使用同一个 `--db` 路径：
+
+```sh
+uv run memory-hub --db ./memory.sqlite3 history 120
+uv run memory-hub --db ./memory.sqlite3 diff 121 123
+uv run memory-hub --db ./memory.sqlite3 restore-version --id 123 --version 121
+uv run memory-hub --db ./memory.sqlite3 history 120
+```
+
+运行恢复命令时，先核对预览中的当前版本和来源版本正文；只有确认无误后才输入“是”。保存后再次查看 `history`，确认原有版本仍在、恢复版本作为新的当前版本追加在末尾；需要核对恢复后的正文时，用 `show <恢复后版本编号>` 查看。若还未确认要恢复的内容，请停在 `history` 或 `diff`，它们不会修改记忆。
+
+先按安装步骤执行 `uv sync --locked --group dev`，再在仓库根目录运行恢复冒烟检查。脚本仅使用临时数据库，验证预览取消、非法版本拒绝、确认恢复和历史保留，不会修改默认个人数据库：
+
+```sh
+uv run python scripts/smoke_memory_version_restore.py
+```
+
+安装完成后，也可激活项目虚拟环境，直接使用 `python` 运行同一检查：
+
+```sh
+. .venv/bin/activate
+python scripts/smoke_memory_version_restore.py
+```
+
 ## 按时间线浏览记忆
 
 运行 `memory-hub serve`，在网页导航中打开“时间线”。页面会按日期归组记忆，并显示标题、摘要、标签和关联人物。选择“记录日期”可按保存时间回看；选择“事件发生日期”可按记忆中记录的事件日期回看，没有事件日期的记忆仍按保存时间显示。

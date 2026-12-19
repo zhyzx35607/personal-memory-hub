@@ -632,6 +632,30 @@ def build_parser() -> argparse.ArgumentParser:
     diff.add_argument("new_id", type=_parse_positive_id, help="对比后版本的记忆编号")
     _add_common_options(diff)
 
+    restore_version = commands.add_parser(
+        "restore-version",
+        help="预览差异并恢复记忆的指定历史版本",
+        description="先只读预览当前版本与来源版本的正文差异；仅在确认提示中输入“是”后写入新版本。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "完整操作示例（请将编号替换为同一数据库 history 输出中的编号）：\n"
+            "  memory-hub --db ./memory.sqlite3 history 120\n"
+            "  memory-hub --db ./memory.sqlite3 diff 121 123\n"
+            "  memory-hub --db ./memory.sqlite3 restore-version --id 123 --version 121\n"
+            "恢复命令会先显示预览；确认无误后输入“是”才会追加新版本。"
+        ),
+    )
+    restore_version.add_argument(
+        "--id", required=True, type=_parse_positive_id, dest="current_id",
+        metavar="CURRENT", help="要恢复的当前版本编号",
+    )
+    restore_version.add_argument(
+        "--version", required=True, type=_parse_positive_id,
+        dest="source_version_id", metavar="SOURCE",
+        help="同一更正链中要恢复的来源版本编号",
+    )
+    _add_common_options(restore_version)
+
     delete = commands.add_parser("delete", help="按编号删除记忆")
     delete.add_argument("id", help="记忆编号")
     _add_common_options(delete)
@@ -1977,15 +2001,17 @@ def _correction_metadata(record: dict[str, object]) -> list[str]:
     return lines
 
 
-def _print_correction_record(label: str, record: dict[str, object]) -> None:
+def _print_correction_record(
+    label: str, record: dict[str, object], *, file: TextIO | None = None,
+) -> None:
     title = record.get("title") or "（无标题）"
-    print(f"{label} #{record['id']}：{title}")
+    print(f"{label} #{record['id']}：{title}", file=file)
     time_label = "更正时间" if record.get("supersedes_id") is not None else "创建时间"
-    print(f"{time_label}：{record.get('created_at') or '（未知）'}")
-    print(f"最近更新时间：{record.get('updated_at') or '（未知）'}")
-    print(f"正文：{record.get('content') or ''}")
+    print(f"{time_label}：{record.get('created_at') or '（未知）'}", file=file)
+    print(f"最近更新时间：{record.get('updated_at') or '（未知）'}", file=file)
+    print(f"正文：{record.get('content') or ''}", file=file)
     for line in _correction_metadata(record):
-        print(line)
+        print(line, file=file)
 
 
 def _run_correction(args: argparse.Namespace, store: MemoryStore) -> int:
@@ -2148,6 +2174,120 @@ def _run_diff(args: argparse.Namespace, store: MemoryStore) -> int:
 
     print("差异标记：- 为对比前正文，+ 为对比后正文。")
     print("\n".join(result["unified_diff"]))
+    return 0
+
+
+def _run_restore_version(args: argparse.Namespace, db_path: str | Path) -> int:
+    try:
+        preview_store = MemoryStore(db_path, read_only=True)
+        try:
+            history = preview_store.version_history(args.current_id)
+            if not history:
+                print(f"未找到当前记忆版本 #{args.current_id}。", file=sys.stderr)
+                return 1
+
+            current = next(
+                (version for version in history if version.get("is_current") is True),
+                None,
+            )
+            if current is None:
+                print("记忆更正链无效，无法恢复版本。", file=sys.stderr)
+                return 1
+            if int(current["id"]) != args.current_id:
+                print(
+                    f"记忆 #{args.current_id} 已被取代；请使用当前版本 #{current['id']}。",
+                    file=sys.stderr,
+                )
+                return 1
+
+            source = next(
+                (
+                    version
+                    for version in history
+                    if int(version["id"]) == args.source_version_id
+                ),
+                None,
+            )
+            if source is None:
+                if preview_store.get(args.source_version_id) is None:
+                    print(f"未找到来源版本 #{args.source_version_id}。", file=sys.stderr)
+                else:
+                    print("来源版本必须属于当前记忆的同一条更正链。", file=sys.stderr)
+                return 1
+
+            preview = preview_store.version_diff(args.current_id, args.source_version_id)
+            if preview is None:
+                print("未找到要恢复的记忆版本。", file=sys.stderr)
+                return 1
+        finally:
+            preview_store.close()
+    except (OSError, sqlite3.Error, ValueError) as error:
+        print(f"错误：{error}", file=sys.stderr)
+        return 2
+
+    output = sys.stderr if args.json_output else sys.stdout
+    print(
+        f"恢复预览：当前版本 #{args.current_id} → 来源版本 #{args.source_version_id}",
+        file=output,
+    )
+    _print_correction_record("恢复来源版本", source, file=output)
+    if not preview["unified_diff"]:
+        print("两个版本的正文相同，没有差异。", file=output)
+    else:
+        print("差异标记：- 为当前版本正文，+ 为恢复来源版本正文。", file=output)
+        print("\n".join(preview["unified_diff"]), file=output)
+
+    print(
+        "确认恢复请输入“是”；其他输入或直接回车将取消：",
+        end="",
+        file=output,
+        flush=True,
+    )
+    try:
+        confirmation = input().strip()
+    except (EOFError, KeyboardInterrupt):
+        confirmation = ""
+    preview_result = {
+        "current_id": args.current_id,
+        "source_version_id": args.source_version_id,
+        "diff": preview,
+    }
+    if confirmation != "是":
+        if args.json_output:
+            print("已取消恢复，记忆未修改。", file=sys.stderr)
+            _print_json({"cancelled": True, "preview": preview_result})
+        else:
+            print("已取消恢复，记忆未修改。")
+        return 0
+
+    try:
+        store = MemoryStore(db_path)
+        try:
+            restored = store.restore_version(args.current_id, args.source_version_id)
+        finally:
+            store.close()
+    except (OSError, sqlite3.Error, ValueError) as error:
+        print(f"错误：无法恢复版本：{error}", file=sys.stderr)
+        return 2
+    if restored is None:
+        print("所选版本已不存在，无法恢复。", file=sys.stderr)
+        return 1
+
+    result = {
+        "restored": True,
+        "current_id": args.current_id,
+        "source_version_id": args.source_version_id,
+        "new_version_id": restored["id"],
+        "record": restored,
+        "preview": preview_result,
+    }
+    if args.json_output:
+        _print_json(result)
+    else:
+        print(
+            f"恢复已保存。已从来源版本 #{args.source_version_id} 恢复记忆 #{args.current_id}；"
+            f"新当前版本编号为 #{restored['id']}。"
+        )
     return 0
 
 
@@ -4373,6 +4513,9 @@ def main(argv: list[str] | None = None) -> int:
             return _run_markdown_import(args, preview_store)
         finally:
             preview_store.close()
+
+    if args.command == "restore-version":
+        return _run_restore_version(args, db_path)
 
     if args.command in {"timeline", "period-review", "source-context", "history", "diff"}:
         try:
