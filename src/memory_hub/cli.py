@@ -300,10 +300,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help="包含此日期及之后的记忆（YYYY-MM-DD）")
     export.add_argument("--before", type=_parse_export_date,
                         help="包含此日期及之前的记忆（YYYY-MM-DD）")
+    export.add_argument("--topic", help="按完全匹配的主题标签导出；需要指定 --out/--output")
     export.add_argument("--format", type=_parse_export_format, choices=("markdown", "json", "csv"),
                         default="markdown",
                         help="导出格式可选 markdown、json 或 csv，默认使用 markdown")
-    export.add_argument("--out", type=Path, help="导出文件路径；省略时输出到标准输出")
+    export.add_argument("--out", "--output", dest="out", type=Path,
+                        help="导出文件路径；省略时输出到标准输出")
     export.add_argument("--confirm", action="store_true",
                         help="先预览 Markdown 导出内容并确认后再写入文件")
     export.add_argument("--db", dest="db_path", default=argparse.SUPPRESS, help="SQLite 数据库路径")
@@ -3335,6 +3337,42 @@ def _run_memory_pack(args: argparse.Namespace, store: MemoryStore, db_path: str 
         return 2
 
 
+def _run_topic_export(args: argparse.Namespace, db_path: str | Path) -> int:
+    from memory_hub.topic_export import (
+        export_topic_memories,
+        render_topic_json,
+        render_topic_markdown,
+    )
+
+    destination = args.out.expanduser()
+    if _export_destination_is_database(destination, db_path):
+        print("错误：导出文件不能与 SQLite 数据库相同。", file=sys.stderr)
+        return 2
+
+    try:
+        store = MemoryStore(db_path, read_only=True)
+        try:
+            records = export_topic_memories(store, args.topic)
+            if not records:
+                print(f"主题「{args.topic}」下没有找到匹配的记忆。", file=sys.stderr)
+                return 1
+
+            if args.format == "json":
+                rendered = render_topic_json(records)
+            else:
+                rendered = render_topic_markdown(args.topic, records)
+
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(rendered, encoding="utf-8")
+            print(f"已导出主题「{args.topic}」的 {len(records)} 条记忆到：{destination}")
+            return 0
+        finally:
+            store.close()
+    except (OSError, sqlite3.Error, ValueError, TypeError) as error:
+        print(f"错误：{error}", file=sys.stderr)
+        return 2
+
+
 def _run_topic_pack(args: argparse.Namespace, db_path: str | Path) -> int:
     from memory_hub.export import export_memories, render_topic_handoff_markdown
 
@@ -3895,6 +3933,28 @@ def main(argv: list[str] | None = None) -> int:
     if (args.command == "export" and args.query is not None
             and args.query_option is not None):
         parser.error("关键词只能使用位置参数或 --query 指定一次")
+    if args.command == "export" and args.topic is not None:
+        if not args.topic.strip():
+            parser.error("--topic 不能为空")
+        if args.out is None:
+            parser.error("主题导出需要同时指定 --out 或 --output")
+        if args.format not in {"markdown", "json"}:
+            parser.error("主题导出仅支持 Markdown 或 JSON 格式")
+        if args.confirm:
+            parser.error("主题导出不支持 --confirm")
+        if any((
+            args.query is not None,
+            args.query_option is not None,
+            bool(args.ids),
+            bool(args.tag),
+            args.person,
+            args.project,
+            args.source,
+            args.folder,
+            args.after,
+            args.before,
+        )):
+            parser.error("--topic 不能与其他导出筛选条件组合使用")
     if args.command == "export" and args.confirm:
         if args.out is None:
             parser.error("--confirm 需要同时指定 --out")
@@ -4066,6 +4126,9 @@ def main(argv: list[str] | None = None) -> int:
             and _export_destination_is_database(args.out, db_path)):
         print("错误：导出文件不能与 SQLite 数据库相同。", file=sys.stderr)
         return 2
+
+    if args.command == "export" and args.topic is not None:
+        return _run_topic_export(args, db_path)
 
     if args.command in {"import-markdown", "import"} and args.preview_only:
         preview_store = MemoryStore(":memory:")
