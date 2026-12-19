@@ -605,10 +605,18 @@ def build_parser() -> argparse.ArgumentParser:
     edit.add_argument("--clear-tags", action="store_true", help="清除所有标签")
     _add_common_options(edit)
 
-    correct = commands.add_parser("correct", help="搜索并确认更正一条记忆")
-    correct.add_argument("query", help="用于查找待更正记忆的关键词")
-    correct.add_argument("--db", dest="db_path", default=argparse.SUPPRESS,
-                         help="SQLite 数据库路径")
+    correct = commands.add_parser(
+        "correct", help="按搜索结果或编号更正记忆，并保留历史版本"
+    )
+    correct.add_argument("query", nargs="?", help="用于查找待更正记忆的关键词")
+    correct.add_argument(
+        "--id", type=_parse_positive_id, dest="memory_id", help="直接指定要更正的记忆编号"
+    )
+    _add_common_options(correct)
+
+    history = commands.add_parser("history", help="查看记忆的历史版本、更正关系和来源")
+    history.add_argument("id", type=_parse_positive_id, help="记忆编号")
+    _add_common_options(history)
 
     delete = commands.add_parser("delete", help="按编号删除记忆")
     delete.add_argument("id", help="记忆编号")
@@ -1951,37 +1959,54 @@ def _print_correction_record(label: str, record: dict[str, object]) -> None:
 
 
 def _run_correction(args: argparse.Namespace, store: MemoryStore) -> int:
-    results = store.search(args.query, limit=20)
-    if not results:
-        print(f"没有找到与“{args.query}”匹配的记忆。")
-        return 0
+    query = args.query
+    if args.memory_id is not None:
+        selected = store.get(args.memory_id)
+        if selected is None:
+            print(f"未找到记忆 #{args.memory_id}，无法更正。", file=sys.stderr)
+            return 1
+        history = store.version_history(selected["id"])
+        if history and history[-1]["id"] != selected["id"]:
+            current_id = history[-1]["id"]
+            print(
+                f"无法更正记忆 #{selected['id']}：该版本已被取代；"
+                f"请更正当前版本 #{current_id}。",
+                file=sys.stderr,
+            )
+            return 1
+    else:
+        results = store.search(query, limit=20)
+        if not results:
+            print(f"没有找到与“{query}”匹配的记忆。")
+            return 0
 
-    print(f"搜索结果（{len(results)} 条）：")
-    for position, record in enumerate(results, start=1):
-        title = record.get("title") or "（无标题）"
-        snippet = record.get("snippet") or record.get("content") or ""
-        source = record.get("source_url") or record.get("source_file") or record.get(
-            "source_conversation_id"
-        ) or "（无来源）"
-        tags = record.get("tags") or []
-        tag_text = "、".join(str(tag) for tag in tags) if tags else "（无标签）"
-        print(f"[{position}] #{record['id']} {title}")
-        print(f"    预览：{snippet}")
-        print(f"    来源：{source}；标签：{tag_text}")
+        print(f"搜索结果（{len(results)} 条）：")
+        for position, record in enumerate(results, start=1):
+            title = record.get("title") or "（无标题）"
+            snippet = record.get("snippet") or record.get("content") or ""
+            source = record.get("source_url") or record.get("source_file") or record.get(
+                "source_conversation_id"
+            ) or "（无来源）"
+            tags = record.get("tags") or []
+            tag_text = "、".join(str(tag) for tag in tags) if tags else "（无标签）"
+            print(f"[{position}] #{record['id']} {title}")
+            print(f"    预览：{snippet}")
+            print(f"    来源：{source}；标签：{tag_text}")
 
-    try:
-        selection = input("请输入要更正的结果编号：").strip()
-    except EOFError:
-        print("未选择记录，已取消更正。")
-        return 0
-    if not selection.isdigit() or not 1 <= int(selection) <= len(results):
-        print("编号无效，已取消更正。")
-        return 0
+        try:
+            selection = input("请输入要更正的结果编号：").strip()
+        except EOFError:
+            print("未选择记录，已取消更正。")
+            return 0
+        if not selection.isdigit() or not 1 <= int(selection) <= len(results):
+            print("编号无效，已取消更正。")
+            return 0
 
-    selected = store.get(results[int(selection) - 1]["id"])
-    if selected is None:
-        print("所选记忆已不存在，无法更正。", file=sys.stderr)
-        return 1
+        selected = store.get(results[int(selection) - 1]["id"])
+        if selected is None:
+            print("所选记忆已不存在，无法更正。", file=sys.stderr)
+            return 1
+
     _print_correction_record("原文预览", selected)
 
     try:
@@ -2006,22 +2031,50 @@ def _run_correction(args: argparse.Namespace, store: MemoryStore) -> int:
         print("已取消更正，记忆未修改。")
         return 0
 
-    if selected.get("record_type") == "bookmark":
-        updated = store.save_bookmark_note(selected["id"], candidate)
-    else:
-        updated = store.edit(selected["id"], content=candidate)
+    try:
+        updated = store.create_correction(selected["id"], candidate)
+    except ValueError as error:
+        print(f"无法更正记忆：{error}", file=sys.stderr)
+        return 1
     if updated is None:
         print("所选记忆已不存在，无法保存更正。", file=sys.stderr)
         return 1
 
-    print("更正已保存。现在按原关键词重新搜索：")
-    refreshed = store.search(args.query, limit=20)
-    print(f"重新搜索找到 {len(refreshed)} 条记忆。")
-    if any(record.get("id") == updated["id"] for record in refreshed):
-        print(f"已在搜索结果中找到更正后的记忆 #{updated['id']}。")
-    else:
-        print(f"更正后的记忆 #{updated['id']} 不再匹配原关键词“{args.query}”。")
+    print("更正已保存。")
+    if query is not None:
+        print("现在按原关键词重新搜索：")
+        refreshed = store.search(query, limit=20)
+        print(f"重新搜索找到 {len(refreshed)} 条记忆。")
+        if any(record.get("id") == updated["id"] for record in refreshed):
+            print(f"已在搜索结果中找到更正后的记忆 #{updated['id']}。")
+        else:
+            print(f"更正后的记忆 #{updated['id']} 不匹配搜索词“{query}”。")
     _print_correction_record("更新后的记录", updated)
+    return 0
+
+
+def _run_history(args: argparse.Namespace, store: MemoryStore) -> int:
+    history = store.version_history(args.id)
+    if not history:
+        print(f"未找到记忆 #{args.id}。", file=sys.stderr)
+        return 1
+    if args.json_output:
+        _print_json(history)
+        return 0
+
+    print(f"记忆 #{args.id} 的版本历史（{len(history)} 个版本，按时间从旧到新）：")
+    for position, record in enumerate(history, start=1):
+        is_current = position == len(history)
+        status = "当前版本" if is_current else "已被取代"
+        print(f"\n版本 {position}/{len(history)}（{status}）：")
+        _print_correction_record("历史版本", record)
+        supersedes_id = record.get("supersedes_id")
+        origin = f"更正自 #{supersedes_id}" if supersedes_id is not None else "初始版本"
+        if is_current:
+            relation = "当前版本"
+        else:
+            relation = f"后续由 #{history[position]['id']} 更正"
+        print(f"更正关系：{origin}；{relation}。")
     return 0
 
 
@@ -3858,8 +3911,11 @@ def main(argv: list[str] | None = None) -> int:
     if (args.command in {"archive", "archived"}
             and args.after and args.before and args.after > args.before):
         parser.error("起始日期 --after 不能晚于结束日期 --before")
-    if args.command == "correct" and args.json_output:
-        parser.error("交互式更正命令不支持 --json")
+    if args.command == "correct":
+        if (args.query is None) == (args.memory_id is None):
+            parser.error("请提供搜索关键词或 --id 编号，且只能选择一种方式")
+        if args.json_output:
+            parser.error("交互式更正命令不支持 --json")
     if args.command == "demo":
         _run_demo()
         return 0
@@ -4338,6 +4394,8 @@ def main(argv: list[str] | None = None) -> int:
             _print_result(result, args.json_output)
         elif args.command == "correct":
             return _run_correction(args, store)
+        elif args.command == "history":
+            return _run_history(args, store)
         elif args.command == "delete":
             deleted = store.delete(args.id)
             if not deleted:

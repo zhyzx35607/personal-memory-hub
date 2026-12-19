@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 from http.server import HTTPServer
 from pathlib import Path
 from threading import Thread
@@ -14,6 +17,28 @@ from memory_hub.people import PeopleStore
 from memory_hub.projects import ProjectStore
 from memory_hub.store import MemoryStore
 from memory_hub.web import create_handler
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _correct_memory(database: Path, memory_id: int, content: str) -> None:
+    environment = os.environ.copy()
+    environment["PYTHONPATH"] = os.pathsep.join(
+        part for part in (str(ROOT / "src"), environment.get("PYTHONPATH", "")) if part
+    )
+    result = subprocess.run(
+        [
+            sys.executable, "-m", "memory_hub", "--db", str(database),
+            "correct", "--id", str(memory_id),
+        ],
+        cwd=ROOT,
+        env=environment,
+        input=f"{content}\n是\n",
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_phrase_ranking_date_range_and_linked_filters(tmp_path: Path) -> None:
@@ -78,6 +103,57 @@ def test_api_search_keeps_expired_records_and_returns_expiry_date(tmp_path: Path
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_api_search_returns_only_the_current_corrected_memory(tmp_path: Path) -> None:
+    database = tmp_path / "corrected-search.sqlite3"
+    store = MemoryStore(database)
+    original = store.add(
+        "North Shore trail group meets at the east entrance.",
+        title="North Shore trail meetup",
+    )
+    store.close()
+    corrected_content = "North Shore trail group meets at the west entrance."
+    _correct_memory(database, int(original["id"]), corrected_content)
+
+    store = MemoryStore(database)
+    server = HTTPServer(("127.0.0.1", 0), create_handler(store))
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        with urlopen(base + "/api/search?q=north+shore+trail") as response:
+            results = json.load(response)["results"]
+        assert len(results) == 1
+        assert results[0]["id"] != original["id"]
+        assert results[0]["content"] == corrected_content
+
+        with urlopen(base + "/api/search?q=east+entrance") as response:
+            outdated_results = json.load(response)["results"]
+        assert outdated_results == []
+
+        with urlopen(base + "/api/timeline?q=north+shore+trail") as response:
+            timeline = json.load(response)
+        timeline_cards = [
+            card for group in timeline["groups"] for card in group["results"]
+        ]
+        assert [card["id"] for card in timeline_cards] == [results[0]["id"]]
+        assert all(
+            neighbor["id"] != original["id"]
+            for card in timeline_cards
+            for neighbor in card.get("neighbors", [])
+        )
+
+        with urlopen(base + f"/api/records/{original['id']}") as response:
+            historical = json.load(response)
+        assert historical["content"] == (
+            "North Shore trail group meets at the east entrance."
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+        store.close()
 
 
 def test_browser_api_and_source_record_navigation(tmp_path: Path) -> None:

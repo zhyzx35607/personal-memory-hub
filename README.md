@@ -123,7 +123,7 @@ uv run memory-hub --db ./quickstart.sqlite3 export --tag 导出 --format markdow
 uv run python scripts/smoke_ci_memory_recovery.py
 uv run python scripts/smoke_memory_recovery.py
 uv run python scripts/smoke-memory-export.py
-uv run python scripts/smoke_correct_memory.py
+uv run python scripts/smoke_memory_correction.py
 uv run python scripts/smoke_source_context.py
 python scripts/smoke_memory_search.py
 python scripts/smoke_memory_filtered_search.py
@@ -138,7 +138,7 @@ python scripts/smoke_memory_expiry.py
 
 `smoke_memory_recovery.py` 还验证筛选后 JSON 导出；`smoke-memory-export.py` 验证 Markdown 和 JSON 导出。三个脚本结束时都会自动清理临时数据，不修改 `quickstart.sqlite3` 或默认个人数据库，也不需要安装浏览器。
 
-`smoke_correct_memory.py` 使用两个互相隔离的临时 SQLite 数据库，通过真实 CLI 验证按搜索结果编号选择、更正预览、确认保存、跨进程读取、按新正文再次搜索，以及取消后数据库快照不变；同时核对未选中的记忆、标签、来源和另一个数据库均未被更改。脚本仅输出通过信息，不打印记忆正文。
+`smoke_memory_correction.py` 使用隔离的临时 SQLite 数据库，通过真实 CLI 验证按编号更正、默认搜索只显示当前事实、旧正文仍可通过历史查询查看，以及无关记忆保持不变。脚本仅输出通过信息，不打印记忆正文。
 
 `smoke_source_context.py` 通过真实 CLI 和本机 HTTP API，在两个独立的临时 SQLite 数据库中写入分散笔记、执行关键词搜索，再按返回编号展开同源记录；它会检查未命中关键词的同源正文、异源与跨库隔离、无来源提示、详情入口，以及展开前后数据库记录不变。脚本结束后会清理临时数据库。
 
@@ -445,30 +445,24 @@ memory-hub --db "$search_db" show 1
 
 无来源的记忆也会单独显示，并提示无法查找同源记录。编号不存在时，命令会报错并以非零状态退出。换用已有数据库时，请传入搜索结果中实际显示的编号，并确保搜索和上下文查询使用同一数据库。
 
-### 从搜索结果更正记忆
+### 更正过时记忆
 
-`correct` 会先搜索候选记忆，再按结果编号选择。命令会展示选中记忆的原文和更正内容预览；确认前取消不会写入数据库。更正正文不会移除原有标签或来源。下面的流程只使用临时 SQLite 数据库，退出 shell 后自动清理：
+`correct --id <编号>` 直接指定需要更正的记忆，并交互输入新正文。更正会保留原正文及其历史关系和来源；普通 `search` 默认只显示当前事实，`history <编号>` 可查看该记忆的历史版本、版本关系与来源。先在仓库根目录安装项目依赖（`uv sync --locked --group dev`），再复制下面整段命令运行。示例使用独立临时 SQLite 数据库，结束时自动清理，不会修改默认个人数据库：
 
 ```sh
+set -eu
 correction_dir="$(mktemp -d)"
 correction_db="$correction_dir/memory.db"
 trap 'rm -rf "$correction_dir"' EXIT
 
-memory-hub --db "$correction_db" add "北岸步道东入口集合，出发前确认开放时间。" --title "北岸步道安排" --tag 出行 --source-url https://example.org/north-bank-trail
-memory-hub --db "$correction_db" search "北岸步道"
-memory-hub --db "$correction_db" correct "北岸步道"
+target_id="$(uv run memory-hub --db "$correction_db" add "北岸步道东入口每日 08:00 开放。" --title "东入口开放时间" --tag 出行 --source-url https://example.org/north-bank-trail --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')"
+uv run memory-hub --db "$correction_db" add "北岸步道游客中心每日 09:00 开放。" --title "游客中心开放时间" --tag 出行 --source-url https://example.org/north-bank-center
+printf '%s\n' "北岸步道东入口每日 09:00 开放。" "是" | uv run memory-hub --db "$correction_db" correct --id "$target_id"
+uv run memory-hub --db "$correction_db" search "北岸步道东入口"
+uv run memory-hub --db "$correction_db" history "$target_id"
 ```
 
-在 `correct` 交互中，输入搜索结果编号 `1`，核对原文预览并输入更正正文，例如“北岸步道西入口集合，出发前确认开放时间。”候选更正预览会再次展示正文，并列出将保留的来源和标签。第一次可直接回车取消；命令报告未修改记忆。再次搜索 `北岸步道`，原文仍在。重新运行同一条 `correct` 命令，选中 `1` 并再次输入更正正文，这次在预览后输入“是”确认保存：
-
-```sh
-memory-hub --db "$correction_db" search "北岸步道"
-memory-hub --db "$correction_db" correct "北岸步道"
-memory-hub --db "$correction_db" search "西入口"
-memory-hub --db "$correction_db" show 1
-```
-
-保存后，命令会按原关键词重新搜索并显示更新后的记录；最后的搜索也会找到更正后的正文。`show` 可核对 `出行` 标签和原始来源网址仍保留。实际使用时，将每条命令中的 `--db "$correction_db"` 换成你选定的数据库路径，确保搜索、更正和复查都指向同一数据库。
+这里通过 `add --json` 读取目标编号，并把新正文和确认答复送入交互式命令，因此整段可直接复制运行。搜索结果应只显示更正后的东入口事实；游客中心记忆仍独立保留。实际使用时，请将示例数据库换成已备份的目标数据库路径，并在运行更正前核对原文、来源和候选正文。
 
 ## 按时间线浏览记忆
 
@@ -1360,6 +1354,7 @@ uv run python scripts/smoke-markdown-bundle.py
 uv run python scripts/smoke_memory_markdown_export.py
 uv run python scripts/smoke_memory_markdown_import.py
 uv run python scripts/smoke_memory_source_context.py
+uv run python scripts/smoke_memory_correction.py
 python scripts/smoke_memory_timeline.py
 uv run python scripts/smoke_memory_weekly_review.py
 uv run python scripts/smoke_review_cards.py
@@ -1372,6 +1367,8 @@ uv run python scripts/smoke-reading-queue.py
 `smoke_memory_markdown_import.py` 通过真实 CLI 导出并导入 Markdown 归档，再从隔离 SQLite 数据库核对导入内容、标签、来源和时间，同时验证已有记录保持不变及空归档提示；脚本会自动清理临时文件。
 
 `smoke_memory_source_context.py` 用真实 CLI 在临时 SQLite 数据库中写入两个来源的记录，检查搜索命中项位于同源列表中间或首尾时的标识与顺序，验证仅一条同源记录、无来源或编号不存在时的输出，并核对查询前后数据库中的数据。
+
+`smoke_memory_correction.py` 通过多个独立 CLI 子进程验证更正前后的真实终端输出、当前版本的跨进程持久化、旧正文历史、各版本的来源与元数据，以及无关记录不变；只使用临时 SQLite 数据库并在结束时自动清理。
 
 联系人真实应用冒烟脚本使用虚构联系人和原创沟通笔记，并在临时数据库中检查关联、回顾及持久化流程，不会写入默认个人数据库。
 

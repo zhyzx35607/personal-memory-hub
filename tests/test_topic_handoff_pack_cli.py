@@ -17,7 +17,11 @@ NO_MATCH_KEYWORD = "missing-topic-handoff-pytest-cedar-742"
 NO_MATCH_NOTICE = "没有找到符合条件的记忆。"
 
 
-def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+def run_cli(
+    database: Path,
+    *arguments: str,
+    input_text: str | None = None,
+) -> subprocess.CompletedProcess[str]:
     environment = os.environ.copy()
     environment["PYTHONPATH"] = os.pathsep.join(
         part for part in (str(ROOT / "src"), environment.get("PYTHONPATH", "")) if part
@@ -28,6 +32,7 @@ def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]
         cwd=ROOT,
         env=environment,
         text=True,
+        input=input_text,
         capture_output=True,
         check=False,
         timeout=30,
@@ -227,3 +232,59 @@ def test_topic_pack_no_match_reports_notice_without_export_or_mutation(
     assert "更换主题关键词后重试" in no_match.stdout
     assert not output.exists()
     assert database_snapshot(database) == before_export
+
+
+def test_topic_pack_uses_corrected_memory_and_omits_outdated_fact(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "topic-corrected-memory.sqlite3"
+    output = tmp_path / "handoff" / "corrected-topic.md"
+    store = MemoryStore(database)
+    original = store.add(
+        "The cedar launch will happen at East Gate on Friday.",
+        title="Cedar launch location",
+        source_url="https://example.test/cedar-launch",
+    )
+    store.close()
+    corrected_content = "The cedar launch will happen at West Gate on Friday."
+
+    corrected = run_cli(
+        database,
+        "correct",
+        "cedar launch",
+        input_text=f"1\n{corrected_content}\n是\n",
+    )
+
+    assert corrected.returncode == 0, corrected.stderr
+    assert "更正已保存。" in corrected.stdout
+
+    preview = run_cli(database, "topic-pack", "cedar launch")
+    assert preview.returncode == 0, preview.stderr
+    assert corrected_content in preview.stdout
+    assert "East Gate" not in preview.stdout
+
+    current_store = MemoryStore(database)
+    try:
+        current_memories = current_store.search("cedar launch", limit=None)
+    finally:
+        current_store.close()
+    assert len(current_memories) == 1
+    assert current_memories[0]["id"] != original["id"]
+
+    exported = run_cli(
+        database,
+        "topic-pack",
+        "cedar launch",
+        "--id",
+        str(current_memories[0]["id"]),
+        "--out",
+        str(output),
+    )
+    assert exported.returncode == 0, exported.stderr
+    markdown = unescape_markdown(output.read_text(encoding="utf-8"))
+    assert corrected_content in markdown
+    assert "East Gate" not in markdown
+
+    outdated = run_cli(database, "topic-pack", "East Gate")
+    assert outdated.returncode == 0, outdated.stderr
+    assert NO_MATCH_NOTICE in outdated.stdout
