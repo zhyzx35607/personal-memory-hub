@@ -1,0 +1,504 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 535335e..a900228 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -33,6 +33,7 @@ jobs:
+       - run: uv run python scripts/smoke_memory_search.py
+       - run: uv run python scripts/smoke_memory_source_context.py
+       - run: uv run python scripts/smoke_memory_correction.py
++      - run: uv run python scripts/smoke_memory_version_history.py
+       - run: uv run python scripts/smoke_memory_weekly_review.py
+       - run: uv run python scripts/smoke_memory_period_review.py
+       - run: uv run python scripts/smoke_memory_markdown_import.py
+diff --git a/tests/test_memory_version_history_cli.py b/tests/test_memory_version_history_cli.py
+new file mode 100644
+index 0000000..4ca8153
+--- /dev/null
++++ b/tests/test_memory_version_history_cli.py
+@@ -0,0 +1,314 @@
++"""Exercise read-only version history and diffs through the subprocess CLI."""
++
++from __future__ import annotations
++
++import json
++import os
++import sqlite3
++import subprocess
++import sys
++from pathlib import Path
++
++import pytest
++
++from memory_hub.store import MemoryStore
++
++ROOT = Path(__file__).resolve().parents[1]
++ORIGINAL = "versionhistory entrance notice.\nOpen at 08:00."
++INTERMEDIATE = "versionhistory entrance notice.\nOpen at 09:00."
++CURRENT = "versionhistory entrance notice.\nOpen at 10:00."
++UNRELATED = "An independent entrance notice."
++
++
++def run_cli(
++    database: Path,
++    *arguments: str,
++    common_options_after: bool = False,
++) -> subprocess.CompletedProcess[str]:
++    environment = os.environ.copy()
++    environment["PYTHONPATH"] = str(ROOT / "src")
++    database_options = ["--db", str(database)]
++    command = [sys.executable, "-m", "memory_hub"]
++    if common_options_after:
++        command.extend([*arguments, *database_options])
++    else:
++        command.extend([*database_options, *arguments])
++    return subprocess.run(
++        command,
++        cwd=ROOT,
++        env=environment,
++        text=True,
++        capture_output=True,
++        check=False,
++        timeout=30,
++    )
++
++
++def create_history(database: Path) -> tuple[int, int, int, int]:
++    store = MemoryStore(database)
++    try:
++        original = store.add(
++            ORIGINAL,
++            title="入口通知",
++            tags=["出行"],
++            source_url="https://example.org/entrance",
++        )
++        unrelated = store.add(
++            UNRELATED,
++            title="入口通知",
++            tags=["出行"],
++            source_url="https://example.org/entrance",
++        )
++        intermediate = store.create_correction(original["id"], INTERMEDIATE)
++        assert intermediate is not None
++        current = store.create_correction(intermediate["id"], CURRENT)
++        assert current is not None
++        return (
++            int(original["id"]),
++            int(intermediate["id"]),
++            int(current["id"]),
++            int(unrelated["id"]),
++        )
++    finally:
++        store.close()
++
++
++def test_history_from_any_version_is_ordered_scoped_and_read_only(tmp_path: Path) -> None:
++    database = tmp_path / "history.sqlite3"
++    original_id, intermediate_id, current_id, unrelated_id = create_history(database)
++    before_queries = database.read_bytes()
++
++    for version_id in (original_id, intermediate_id, current_id):
++        result = run_cli(database, "--json", "history", str(version_id))
++
++        assert result.returncode == 0, result.stderr
++        history = json.loads(result.stdout)
++        assert [version["id"] for version in history] == [
++            original_id,
++            intermediate_id,
++            current_id,
++        ]
++        assert [version["content"] for version in history] == [ORIGINAL, INTERMEDIATE, CURRENT]
++        assert [version["is_current"] for version in history] == [False, False, True]
++        assert [version["supersedes_id"] for version in history] == [
++            None,
++            original_id,
++            intermediate_id,
++        ]
++        assert UNRELATED not in result.stdout
++
++    text = run_cli(database, "history", str(intermediate_id), common_options_after=True)
++    assert text.returncode == 0, text.stderr
++    assert "版本 1/3（已被取代）" in text.stdout
++    assert "版本 3/3（当前版本）" in text.stdout
++    assert "来源网址：https://example.org/entrance" in text.stdout
++    assert "标签：出行" in text.stdout
++    assert "创建时间：" in text.stdout
++    assert "更正时间：" in text.stdout
++    assert text.stdout.index(ORIGINAL) < text.stdout.index(INTERMEDIATE)
++    assert text.stdout.index(INTERMEDIATE) < text.stdout.index(CURRENT)
++
++    unrelated = run_cli(database, "history", str(unrelated_id), "--json")
++    assert unrelated.returncode == 0, unrelated.stderr
++    assert [version["id"] for version in json.loads(unrelated.stdout)] == [unrelated_id]
++    assert ORIGINAL not in unrelated.stdout
++    assert database.read_bytes() == before_queries
++
++
++def test_history_follows_correction_links_when_timestamps_are_out_of_order(
++    tmp_path: Path,
++) -> None:
++    database = tmp_path / "out-of-order-history.sqlite3"
++    original_id, intermediate_id, current_id, _ = create_history(database)
++    with sqlite3.connect(database) as connection:
++        connection.executemany(
++            "UPDATE notes SET created_at = ? WHERE id = ?",
++            [
++                ("2030-01-01T00:00:00+00:00", original_id),
++                ("2020-01-01T00:00:00+00:00", intermediate_id),
++                ("2010-01-01T00:00:00+00:00", current_id),
++            ],
++        )
++
++    result = run_cli(database, "history", str(intermediate_id), "--json")
++
++    assert result.returncode == 0, result.stderr
++    history = json.loads(result.stdout)
++    assert [version["id"] for version in history] == [
++        original_id,
++        intermediate_id,
++        current_id,
++    ]
++    assert [version["is_current"] for version in history] == [False, False, True]
++
++    text = run_cli(database, "history", str(original_id))
++
++    assert text.returncode == 0, text.stderr
++    assert "按更正顺序从旧到新" in text.stdout
++    assert "版本 1/3（已被取代）" in text.stdout
++    assert "版本 3/3（当前版本）" in text.stdout
++    assert f"后续由 #{intermediate_id} 更正" in text.stdout
++    assert f"后续由 #{current_id} 更正" in text.stdout
++    assert text.stdout.index(ORIGINAL) < text.stdout.index(INTERMEDIATE)
++    assert text.stdout.index(INTERMEDIATE) < text.stdout.index(CURRENT)
++
++    correction = run_cli(database, "correct", "--id", str(original_id))
++
++    assert correction.returncode != 0
++    assert f"该版本已被取代；请更正当前版本 #{current_id}" in correction.stderr
++    assert "Traceback" not in correction.stderr
++
++
++def test_diff_compares_selected_nonadjacent_versions_in_json_and_text(tmp_path: Path) -> None:
++    database = tmp_path / "diff.sqlite3"
++    original_id, _, current_id, _ = create_history(database)
++    before_queries = database.read_bytes()
++
++    result = run_cli(
++        database,
++        "diff",
++        str(original_id),
++        str(current_id),
++        "--json",
++        common_options_after=True,
++    )
++
++    assert result.returncode == 0, result.stderr
++    diff = json.loads(result.stdout)
++    assert diff["before"]["id"] == original_id
++    assert diff["before"]["content"] == ORIGINAL
++    assert diff["before"]["is_current"] is False
++    assert diff["after"]["id"] == current_id
++    assert diff["after"]["content"] == CURRENT
++    assert diff["after"]["is_current"] is True
++    assert diff["current"]["id"] == current_id
++    assert diff["changed"] is True
++    assert "-Open at 08:00." in diff["unified_diff"]
++    assert "+Open at 10:00." in diff["unified_diff"]
++
++    text = run_cli(database, "diff", str(original_id), str(current_id))
++    assert text.returncode == 0, text.stderr
++    assert f"记忆正文差异：#{original_id} → #{current_id}" in text.stdout
++    assert f"当前版本：#{current_id}" in text.stdout
++    assert f"对比前：#{original_id}（已被取代）" in text.stdout
++    assert f"对比后：#{current_id}（当前版本）" in text.stdout
++    assert "-Open at 08:00." in text.stdout.splitlines()
++    assert "+Open at 10:00." in text.stdout.splitlines()
++    assert "Open at 09:00." not in text.stdout
++    assert UNRELATED not in text.stdout
++    assert database.read_bytes() == before_queries
++
++
++def test_diff_supports_reverse_direction_without_mislabeling_version_age(tmp_path: Path) -> None:
++    database = tmp_path / "reverse-diff.sqlite3"
++    original_id, _, current_id, _ = create_history(database)
++
++    result = run_cli(database, "diff", str(current_id), str(original_id))
++
++    assert result.returncode == 0, result.stderr
++    assert f"对比前：#{current_id}（当前版本）" in result.stdout
++    assert f"对比后：#{original_id}（已被取代）" in result.stdout
++    assert "-Open at 10:00." in result.stdout.splitlines()
++    assert "+Open at 08:00." in result.stdout.splitlines()
++    assert "较旧版本" not in result.stdout
++    assert "较新版本" not in result.stdout
++
++
++def test_diff_reports_unchanged_bodies_and_same_version(tmp_path: Path) -> None:
++    database = tmp_path / "unchanged.sqlite3"
++    _, _, current_id, _ = create_history(database)
++    store = MemoryStore(database)
++    try:
++        unchanged = store.create_correction(current_id, CURRENT)
++        assert unchanged is not None
++        unchanged_id = int(unchanged["id"])
++    finally:
++        store.close()
++    before_queries = database.read_bytes()
++
++    for after_id in (current_id, unchanged_id):
++        result = run_cli(database, "diff", str(current_id), str(after_id), "--json")
++
++        assert result.returncode == 0, result.stderr
++        diff = json.loads(result.stdout)
++        assert diff["changed"] is False
++        assert diff["unified_diff"] == []
++        assert diff["current"]["id"] == unchanged_id
++        text = run_cli(database, "diff", str(current_id), str(after_id))
++        assert text.returncode == 0, text.stderr
++        assert "两个版本的正文相同，没有差异。" in text.stdout
++        assert "@@" not in text.stdout
++
++    assert database.read_bytes() == before_queries
++
++
++def test_diff_rejects_another_chain_even_when_source_and_title_match(tmp_path: Path) -> None:
++    database = tmp_path / "unrelated.sqlite3"
++    original_id, _, _, unrelated_id = create_history(database)
++    before_query = database.read_bytes()
++
++    result = run_cli(database, "diff", str(original_id), str(unrelated_id), "--json")
++
++    assert result.returncode != 0
++    assert "同一条记忆更正链" in result.stderr
++    assert "Traceback" not in result.stderr
++    assert ORIGINAL not in result.stdout
++    assert UNRELATED not in result.stdout
++    assert database.read_bytes() == before_query
++
++
++@pytest.mark.parametrize(
++    "arguments",
++    [("history", "999999"), ("diff", "999999", "1"), ("diff", "1", "999999")],
++)
++def test_history_and_diff_report_missing_versions_without_writing(
++    tmp_path: Path, arguments: tuple[str, ...]
++) -> None:
++    database = tmp_path / "missing-version.sqlite3"
++    create_history(database)
++    before_query = database.read_bytes()
++
++    result = run_cli(database, *arguments)
++
++    assert result.returncode != 0
++    assert "未找到记忆 #999999" in result.stderr
++    assert "Traceback" not in result.stderr
++    assert database.read_bytes() == before_query
++
++
++@pytest.mark.parametrize(
++    "arguments",
++    [
++        ("history", "not-an-id"),
++        ("history", "0"),
++        ("diff", "not-an-id", "1"),
++        ("diff", "1", "not-an-id"),
++        ("diff", "-1", "1"),
++        ("diff", "1", "0"),
++    ],
++)
++def test_history_and_diff_reject_invalid_ids_before_opening_a_database(
++    tmp_path: Path, arguments: tuple[str, ...]
++) -> None:
++    database = tmp_path / "must-not-be-created" / "memory.sqlite3"
++
++    result = run_cli(database, *arguments)
++
++    assert result.returncode == 2
++    assert "记忆编号必须是正整数" in result.stderr
++    assert "Traceback" not in result.stderr
++    assert not database.parent.exists()
++
++
++@pytest.mark.parametrize("arguments", [("history", "1"), ("diff", "1", "2")])
++def test_history_and_diff_do_not_create_a_missing_database(
++    tmp_path: Path, arguments: tuple[str, ...]
++) -> None:
++    database = tmp_path / "must-not-be-created" / "memory.sqlite3"
++
++    result = run_cli(database, *arguments)
++
++    assert result.returncode != 0
++    assert "记忆数据库不存在" in result.stderr
++    assert "Traceback" not in result.stderr
++    assert not database.parent.exists()
+diff --git a/tests/test_memory_version_history_store.py b/tests/test_memory_version_history_store.py
+new file mode 100644
+index 0000000..eca7cbd
+--- /dev/null
++++ b/tests/test_memory_version_history_store.py
+@@ -0,0 +1,166 @@
++import sqlite3
++from pathlib import Path
++
++import pytest
++
++from memory_hub.store import MemoryStore
++
++
++def test_version_history_and_selected_body_diff_are_available_read_only(
++    tmp_path: Path,
++) -> None:
++    database = tmp_path / "version-history.sqlite3"
++    writer = MemoryStore(database)
++    original = writer.add("Plan the launch.\nNotify the team.")
++    first_correction = writer.create_correction(
++        original["id"], "Plan the launch.\nNotify the support team."
++    )
++    assert first_correction is not None
++    current = writer.create_correction(
++        first_correction["id"], "Plan the launch.\nNotify the whole team."
++    )
++    assert current is not None
++    writer.close()
++    database_before_queries = database.read_bytes()
++
++    reader = MemoryStore(database, read_only=True)
++    history = reader.version_history(first_correction["id"])
++
++    assert [version["id"] for version in history] == [
++        original["id"],
++        first_correction["id"],
++        current["id"],
++    ]
++    assert [version["is_current"] for version in history] == [False, False, True]
++
++    for version_id in (original["id"], current["id"]):
++        assert reader.version_history(version_id) == history
++
++    diff = reader.version_diff(original["id"], current["id"])
++    assert diff == {
++        "before": history[0],
++        "after": history[2],
++        "current": history[2],
++        "changed": True,
++        "unified_diff": [
++            f"--- #{original['id']}",
++            f"+++ #{current['id']}",
++            "@@ -1,2 +1,2 @@",
++            " Plan the launch.",
++            "-Notify the team.",
++            "+Notify the whole team.",
++        ],
++    }
++    assert reader.version_history("not-an-id") == []
++    assert reader.version_history(999999) == []
++    assert reader.version_diff("not-an-id", current["id"]) is None
++    assert reader.version_diff(original["id"], "not-an-id") is None
++    assert reader.version_diff(999999, current["id"]) is None
++    assert reader.version_diff(original["id"], 999999) is None
++    reader.close()
++    assert database.read_bytes() == database_before_queries
++
++
++def test_version_diff_supports_reverse_and_unchanged_versions() -> None:
++    store = MemoryStore(":memory:")
++    original = store.add("First line.\nOld detail.")
++    correction = store.create_correction(original["id"], "First line.\nNew detail.")
++    assert correction is not None
++    current = store.create_correction(correction["id"], correction["content"])
++    assert current is not None
++
++    reverse = store.version_diff(correction["id"], original["id"])
++    assert reverse is not None
++    assert reverse["changed"] is True
++    assert reverse["before"]["id"] == correction["id"]
++    assert reverse["after"]["id"] == original["id"]
++    assert reverse["current"]["id"] == current["id"]
++    assert "-New detail." in reverse["unified_diff"]
++    assert "+Old detail." in reverse["unified_diff"]
++
++    unchanged = store.version_diff(correction["id"], current["id"])
++    assert unchanged is not None
++    assert unchanged["changed"] is False
++    assert unchanged["unified_diff"] == []
++
++    same = store.version_diff(original["id"], original["id"])
++    assert same is not None
++    assert same["changed"] is False
++    assert same["unified_diff"] == []
++    store.close()
++
++
++def test_version_diff_rejects_an_independent_memory_with_matching_metadata() -> None:
++    store = MemoryStore(":memory:")
++    original = store.add(
++        "Shared text.", title="Shared title", source_url="https://example.org/shared"
++    )
++    unrelated = store.add(
++        "Shared text.", title="Shared title", source_url="https://example.org/shared"
++    )
++
++    with pytest.raises(ValueError, match="同一条记忆更正链"):
++        store.version_diff(original["id"], unrelated["id"])
++
++    assert [version["id"] for version in store.version_history(original["id"])] == [
++        original["id"]
++    ]
++    assert [version["id"] for version in store.version_history(unrelated["id"])] == [
++        unrelated["id"]
++    ]
++    store.close()
++
++
++@pytest.mark.parametrize(
++    ("before_content", "after_content"),
++    [
++        ("First line.\nLast line.", "First line.\nLast line.\n"),
++        ("First line.\nLast line.\n", "First line.\nLast line."),
++        ("First line.\r\nLast line.", "First line.\nLast line."),
++        ("First line.\nLast line.", "First line.\r\nLast line."),
++    ],
++)
++def test_version_diff_preserves_line_ending_only_changes(
++    tmp_path: Path, before_content: str, after_content: str
++) -> None:
++    database = tmp_path / "line-endings.sqlite3"
++    writer = MemoryStore(database)
++    original = writer.add("Original body.")
++    correction = writer.create_correction(original["id"], "Corrected body.")
++    assert correction is not None
++    writer.close()
++
++    connection = sqlite3.connect(database)
++    with connection:
++        connection.executemany(
++            "UPDATE notes SET content = ? WHERE id = ?",
++            [(before_content, original["id"]), (after_content, correction["id"])],
++        )
++    connection.close()
++
++    reader = MemoryStore(database, read_only=True)
++    diff = reader.version_diff(original["id"], correction["id"])
++
++    assert diff is not None
++    assert diff["before"]["content"] == before_content
++    assert diff["after"]["content"] == after_content
++    assert diff["changed"] is True
++    assert diff["unified_diff"]
++    assert diff["unified_diff"][:2] == [
++        f"--- #{original['id']}",
++        f"+++ #{correction['id']}",
++    ]
++    assert any(line.startswith("-") for line in diff["unified_diff"][2:])
++    assert any(line.startswith("+") for line in diff["unified_diff"][2:])
++    assert all("\r" not in line for line in diff["unified_diff"])
++    if "\r" in before_content:
++        assert any(
++            line.startswith("-") and line.endswith("\\r")
++            for line in diff["unified_diff"][2:]
++        )
++    if "\r" in after_content:
++        assert any(
++            line.startswith("+") and line.endswith("\\r")
++            for line in diff["unified_diff"][2:]
++        )
++    reader.close()

@@ -1,0 +1,2 @@
+step	command	exit_code	log
+1	uv sync --locked --group dev	2	01-uv-sync.log

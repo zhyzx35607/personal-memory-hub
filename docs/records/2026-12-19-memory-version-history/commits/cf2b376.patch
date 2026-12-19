@@ -1,0 +1,335 @@
+commit cf2b3769ae9afb88531006b6934aae62082819c5
+Author:     zhyzx35607 <zhyzx35607@users.noreply.github.com>
+AuthorDate: Sat Dec 19 10:11:41 2026 +0000
+Commit:     zhyzx35607 <zhyzx35607@users.noreply.github.com>
+CommitDate: Sat Dec 19 10:11:41 2026 +0000
+
+    feat(standalone_products): 查看一条记忆的更正历史，直接对比修改前后内容
+
+diff --git a/README.md b/README.md
+index 0960402..ca9b480 100644
+--- a/README.md
++++ b/README.md
+@@ -447,9 +447,11 @@ memory-hub --db "$search_db" show 1
+ 
+ 无来源的记忆也会单独显示，并提示无法查找同源记录。编号不存在时，命令会报错并以非零状态退出。换用已有数据库时，请传入搜索结果中实际显示的编号，并确保搜索和上下文查询使用同一数据库。
+ 
+-### 更正记忆并比较版本
++### 版本历史快速示例：创建、连续更正、查看与对比
+ 
+-`correct --id <编号>` 直接指定需要更正的记忆，并交互输入新正文。每次更正都会创建新版本，保留旧正文、历史关系和来源；普通 `search` 默认只显示当前版本。`history <编号>` 按从旧到新的顺序列出整条更正历史，展示每版编号、初始版本的创建时间、后续版本的更正时间，并标明当前版本；`history <编号> --json` 的每条记录包含 `is_current`，只有当前版本为 `true`。`diff <起点版本编号> <终点版本编号>` 比较同一条更正链中两个版本的正文差异，也支持逆向比较。历史和差异查询不会修改记忆。
++`correct --id <编号>` 直接指定需要更正的记忆，并交互输入新正文。每次更正都会创建新的版本编号，不会原地覆盖旧版本；旧正文、历史关系和来源都会保留。普通 `search` 默认只显示当前版本。`history <编号>` 按从旧到新的顺序列出整条更正历史，展示每版编号、初始版本的创建时间、后续版本的更正时间，并标明当前版本；`history <编号> --json` 的每条记录包含 `is_current`，只有当前版本为 `true`。`diff <起点版本编号> <终点版本编号>` 比较同一条更正链中两个版本的正文差异，也支持逆向比较。历史和差异查询不会修改记忆。
++
++下面的完整流程依次完成四件事：用 `add --json` 创建初始记忆并取得编号；连续更正两次；用 `history` 查看全部版本；用 `diff` 对比初始版本和最新版本。由于 `correct` 是交互命令，示例用标准输入依次提供新正文和确认词“是”；它不支持 `--json`。
+ 
+ 先在仓库根目录安装项目依赖（`uv sync --locked --group dev`），再复制下面整段命令运行。示例使用独立临时 SQLite 数据库，结束时自动清理，不会修改默认个人数据库：
+ 
+@@ -459,13 +461,13 @@ correction_dir="$(mktemp -d)"
+ correction_db="$correction_dir/memory.db"
+ trap 'rm -rf "$correction_dir"' EXIT
+ 
+-target_id="$(uv run memory-hub --db "$correction_db" add "北岸步道东入口每日 08:00 开放。" --title "东入口开放时间" --tag 出行 --source-url https://example.org/north-bank-trail --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')"
++target_id="$(uv run memory-hub --db "$correction_db" add "北岸步道东入口每日 08:00 开放。" --title "东入口开放时间" --tag 出行 --source-url https://example.org/north-bank-trail --json | uv run python -c 'import json, sys; print(json.load(sys.stdin)["id"])')"
+ printf '%s\n' "北岸步道东入口每日 09:00 开放。" "是" | uv run memory-hub --db "$correction_db" correct --id "$target_id"
+-revision_id="$(uv run memory-hub --db "$correction_db" history "$target_id" --json | python3 -c 'import json, sys; print(json.load(sys.stdin)[-1]["id"])')"
++revision_id="$(uv run memory-hub --db "$correction_db" history "$target_id" --json | uv run python -c 'import json, sys; print(json.load(sys.stdin)[-1]["id"])')"
+ printf '%s\n' "北岸步道东入口每日 09:30 开放。" "是" | uv run memory-hub --db "$correction_db" correct --id "$revision_id"
+ uv run memory-hub --db "$correction_db" search "北岸步道东入口"
+ uv run memory-hub --db "$correction_db" history "$target_id"
+-latest_id="$(uv run memory-hub --db "$correction_db" history "$target_id" --json | python3 -c 'import json, sys; print(json.load(sys.stdin)[-1]["id"])')"
++latest_id="$(uv run memory-hub --db "$correction_db" history "$target_id" --json | uv run python -c 'import json, sys; print(json.load(sys.stdin)[-1]["id"])')"
+ uv run memory-hub --db "$correction_db" diff "$target_id" "$latest_id"
+ ```
+ 
+diff --git a/scripts/smoke_memory_version_history.py b/scripts/smoke_memory_version_history.py
+index b6a480d..3720584 100644
+--- a/scripts/smoke_memory_version_history.py
++++ b/scripts/smoke_memory_version_history.py
+@@ -138,6 +138,7 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
+     corrections_finished_at = datetime.now(timezone.utc).replace(microsecond=0)
+ 
+     before_queries = _logical_snapshot(database)
++    before_database_bytes = database.read_bytes()
+ 
+     history = _json_output(
+         _run_cli(database, isolated_home, "history", str(original_id), "--json"),
+@@ -235,6 +236,48 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
+     )
+     _require(FIRST_CORRECTION not in diff_output, "差异包含未选择的中间版本正文")
+     _require(UNRELATED not in diff_output, "差异混入了另一条记忆的正文")
++    selected_diff_json = _json_output(
++        _run_cli(
++            database,
++            isolated_home,
++            "diff",
++            str(version_ids[0]),
++            str(version_ids[2]),
++            "--json",
++        ),
++        "读取结构化版本差异",
++    )
++    _require(isinstance(selected_diff_json, dict), "结构化差异结果格式异常")
++    before_record = selected_diff_json.get("before")
++    after_record = selected_diff_json.get("after")
++    current_record = selected_diff_json.get("current")
++    _require(
++        isinstance(before_record, dict)
++        and before_record.get("id") == version_ids[0]
++        and before_record.get("content") == ORIGINAL
++        and before_record.get("is_current") is False,
++        "结构化差异未返回所选旧版本正文",
++    )
++    _require(
++        isinstance(after_record, dict)
++        and after_record.get("id") == version_ids[2]
++        and after_record.get("content") == LATEST
++        and after_record.get("is_current") is True,
++        "结构化差异未返回所选新版本正文",
++    )
++    _require(
++        isinstance(current_record, dict)
++        and current_record.get("id") == latest_id
++        and selected_diff_json.get("changed") is True,
++        "结构化差异未标明真正的当前版本或正文变化",
++    )
++    unified_diff = selected_diff_json.get("unified_diff")
++    _require(
++        isinstance(unified_diff, list)
++        and any(line.startswith("-") and ORIGINAL in line for line in unified_diff)
++        and any(line.startswith("+") and LATEST in line for line in unified_diff),
++        "结构化差异未包含所选版本的正文变化",
++    )
+     same_version = _run_cli(database, isolated_home, "diff", str(latest_id), str(latest_id))
+     unchanged_message = "两个版本的正文相同，没有差异。"
+     _require(unchanged_message in same_version.stdout, "同版差异缺少明确的中文无差异提示")
+@@ -276,6 +319,13 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
+         str(invalid_version_id),
+         allow_failure=True,
+     )
++    malformed_version = _run_cli(
++        database,
++        isolated_home,
++        "history",
++        "not-a-version-id",
++        allow_failure=True,
++    )
+     failure_cases = (
+         ("跨链差异", foreign_version, "只能比较同一条记忆更正链中的版本。"),
+         ("缺失历史", invalid_history, f"未找到记忆 #{invalid_version_id}。"),
+@@ -284,6 +334,7 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
+             invalid_version,
+             f"未找到记忆 #{invalid_version_id}，无法比较版本。",
+         ),
++        ("非法历史编号", malformed_version, "记忆编号必须是正整数"),
+     )
+     for label, result, message in failure_cases:
+         _require(result.returncode != 0, f"{label}未拒绝无效请求")
+@@ -299,6 +350,10 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
+         before_queries == after_queries,
+         "历史或差异查询修改了 SQLite 逻辑内容",
+     )
++    _require(
++        database.read_bytes() == before_database_bytes,
++        "历史或差异查询改写了 SQLite 数据文件",
++    )
+     print("通过：真实 CLI 已创建中文事实，并完成两次交互更正。")
+     print("版本顺序（原始 → 当前）：" + " → ".join(f"#{version_id}" for version_id in version_ids))
+     print(f"JSON 当前标记：{json.dumps(current_flags)}；更正时间与真实操作时间一致。")
+@@ -310,7 +365,9 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
+     print(f"同版差异提示：{unchanged_message}")
+     for label, result, message in failure_cases:
+         print(f"{label}提示：{(result.stdout + result.stderr).strip()}")
+-    print(f"只读结论：查询前后 {len(before_queries)} 张业务表的完整逻辑快照完全一致。")
++    print(
++        f"只读结论：查询前后 {len(before_queries)} 张业务表的完整逻辑快照和 SQLite 数据文件均未写入。"
++    )
+ 
+ 
+ def main() -> int:
+diff --git a/src/memory_hub/cli.py b/src/memory_hub/cli.py
+index 4c31135..d5f0f15 100644
+--- a/src/memory_hub/cli.py
++++ b/src/memory_hub/cli.py
+@@ -2000,8 +2000,12 @@ def _run_correction(args: argparse.Namespace, store: MemoryStore) -> int:
+             print(f"未找到记忆 #{args.memory_id}，无法更正。", file=sys.stderr)
+             return 1
+         history = store.version_history(selected["id"])
+-        if history and history[-1]["id"] != selected["id"]:
+-            current_id = history[-1]["id"]
++        current = next(
++            (version for version in history if version.get("is_current") is True),
++            None,
++        )
++        if current is not None and current["id"] != selected["id"]:
++            current_id = current["id"]
+             print(
+                 f"无法更正记忆 #{selected['id']}：该版本已被取代；"
+                 f"请更正当前版本 #{current_id}。",
+@@ -2096,9 +2100,14 @@ def _run_history(args: argparse.Namespace, store: MemoryStore) -> int:
+         _print_json(history)
+         return 0
+ 
+-    print(f"记忆 #{args.id} 的版本历史（{len(history)} 个版本，按时间从旧到新）：")
++    print(f"记忆 #{args.id} 的版本历史（{len(history)} 个版本，按更正顺序从旧到新）：")
++    successors = {
++        int(record["supersedes_id"]): record
++        for record in history
++        if record.get("supersedes_id") is not None
++    }
+     for position, record in enumerate(history, start=1):
+-        is_current = position == len(history)
++        is_current = record.get("is_current") is True
+         status = "当前版本" if is_current else "已被取代"
+         print(f"\n版本 {position}/{len(history)}（{status}）：")
+         _print_correction_record("历史版本", record)
+@@ -2107,7 +2116,12 @@ def _run_history(args: argparse.Namespace, store: MemoryStore) -> int:
+         if is_current:
+             relation = "当前版本"
+         else:
+-            relation = f"后续由 #{history[position]['id']} 更正"
++            next_version = successors.get(int(record["id"]))
++            relation = (
++                f"后续由 #{next_version['id']} 更正"
++                if next_version is not None
++                else "后续更正版本不可用"
++            )
+         print(f"更正关系：{origin}；{relation}。")
+     return 0
+ 
+diff --git a/src/memory_hub/store.py b/src/memory_hub/store.py
+index b020f03..7818889 100644
+--- a/src/memory_hub/store.py
++++ b/src/memory_hub/store.py
+@@ -1699,6 +1699,7 @@ class MemoryStore:
+             history: list[dict[str, object]] = []
+             seen: set[int] = set()
+             current_id = root_id
++            current_version_id: int | None = None
+             while current_id not in seen:
+                 seen.add(current_id)
+                 current = connection.execute(
+@@ -1707,14 +1708,16 @@ class MemoryStore:
+                 if current is None:
+                     break
+                 history.append(self._note(current, connection))
++                current_version_id = current_id
+                 successor = connection.execute(
+-                    "SELECT id FROM notes WHERE supersedes_id = ?", (current_id,)
++                    "SELECT id FROM notes WHERE supersedes_id = ?",
++                    (current_id,),
+                 ).fetchone()
+                 if successor is None:
+                     break
+                 current_id = int(successor["id"])
+-            for index, version in enumerate(history):
+-                version["is_current"] = index == len(history) - 1
++            for version in history:
++                version["is_current"] = int(version["id"]) == current_version_id
+             return history
+ 
+     def version_diff(
+@@ -1741,7 +1744,7 @@ class MemoryStore:
+         before_content = str(before["content"])
+         after_content = str(after["content"])
+         diff = [
+-            line.removesuffix("\n")
++            line.removesuffix("\n").replace("\r", "\\r")
+             for line in unified_diff(
+                 before_content.splitlines(keepends=True),
+                 after_content.splitlines(keepends=True),
+@@ -1750,10 +1753,11 @@ class MemoryStore:
+                 lineterm="",
+             )
+         ]
++        current = next(version for version in history if version["is_current"])
+         return {
+             "before": before,
+             "after": after,
+-            "current": history[-1],
++            "current": current,
+             "changed": before_content != after_content,
+             "unified_diff": diff,
+         }
+diff --git a/tests/test_memory_version_history_cli.py b/tests/test_memory_version_history_cli.py
+index ad95926..4ca8153 100644
+--- a/tests/test_memory_version_history_cli.py
++++ b/tests/test_memory_version_history_cli.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ import json
+ import os
++import sqlite3
+ import subprocess
+ import sys
+ from pathlib import Path
+@@ -114,6 +115,50 @@ def test_history_from_any_version_is_ordered_scoped_and_read_only(tmp_path: Path
+     assert database.read_bytes() == before_queries
+ 
+ 
++def test_history_follows_correction_links_when_timestamps_are_out_of_order(
++    tmp_path: Path,
++) -> None:
++    database = tmp_path / "out-of-order-history.sqlite3"
++    original_id, intermediate_id, current_id, _ = create_history(database)
++    with sqlite3.connect(database) as connection:
++        connection.executemany(
++            "UPDATE notes SET created_at = ? WHERE id = ?",
++            [
++                ("2030-01-01T00:00:00+00:00", original_id),
++                ("2020-01-01T00:00:00+00:00", intermediate_id),
++                ("2010-01-01T00:00:00+00:00", current_id),
++            ],
++        )
++
++    result = run_cli(database, "history", str(intermediate_id), "--json")
++
++    assert result.returncode == 0, result.stderr
++    history = json.loads(result.stdout)
++    assert [version["id"] for version in history] == [
++        original_id,
++        intermediate_id,
++        current_id,
++    ]
++    assert [version["is_current"] for version in history] == [False, False, True]
++
++    text = run_cli(database, "history", str(original_id))
++
++    assert text.returncode == 0, text.stderr
++    assert "按更正顺序从旧到新" in text.stdout
++    assert "版本 1/3（已被取代）" in text.stdout
++    assert "版本 3/3（当前版本）" in text.stdout
++    assert f"后续由 #{intermediate_id} 更正" in text.stdout
++    assert f"后续由 #{current_id} 更正" in text.stdout
++    assert text.stdout.index(ORIGINAL) < text.stdout.index(INTERMEDIATE)
++    assert text.stdout.index(INTERMEDIATE) < text.stdout.index(CURRENT)
++
++    correction = run_cli(database, "correct", "--id", str(original_id))
++
++    assert correction.returncode != 0
++    assert f"该版本已被取代；请更正当前版本 #{current_id}" in correction.stderr
++    assert "Traceback" not in correction.stderr
++
++
+ def test_diff_compares_selected_nonadjacent_versions_in_json_and_text(tmp_path: Path) -> None:
+     database = tmp_path / "diff.sqlite3"
+     original_id, _, current_id, _ = create_history(database)
+diff --git a/tests/test_memory_version_history_store.py b/tests/test_memory_version_history_store.py
+index 97f2c2c..eca7cbd 100644
+--- a/tests/test_memory_version_history_store.py
++++ b/tests/test_memory_version_history_store.py
+@@ -152,4 +152,15 @@ def test_version_diff_preserves_line_ending_only_changes(
+     ]
+     assert any(line.startswith("-") for line in diff["unified_diff"][2:])
+     assert any(line.startswith("+") for line in diff["unified_diff"][2:])
++    assert all("\r" not in line for line in diff["unified_diff"])
++    if "\r" in before_content:
++        assert any(
++            line.startswith("-") and line.endswith("\\r")
++            for line in diff["unified_diff"][2:]
++        )
++    if "\r" in after_content:
++        assert any(
++            line.startswith("+") and line.endswith("\\r")
++            for line in diff["unified_diff"][2:]
++        )
+     reader.close()
