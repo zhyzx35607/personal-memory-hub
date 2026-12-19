@@ -1699,6 +1699,7 @@ class MemoryStore:
             history: list[dict[str, object]] = []
             seen: set[int] = set()
             current_id = root_id
+            current_version_id: int | None = None
             while current_id not in seen:
                 seen.add(current_id)
                 current = connection.execute(
@@ -1707,14 +1708,16 @@ class MemoryStore:
                 if current is None:
                     break
                 history.append(self._note(current, connection))
+                current_version_id = current_id
                 successor = connection.execute(
-                    "SELECT id FROM notes WHERE supersedes_id = ?", (current_id,)
+                    "SELECT id FROM notes WHERE supersedes_id = ?",
+                    (current_id,),
                 ).fetchone()
                 if successor is None:
                     break
                 current_id = int(successor["id"])
-            for index, version in enumerate(history):
-                version["is_current"] = index == len(history) - 1
+            for version in history:
+                version["is_current"] = int(version["id"]) == current_version_id
             return history
 
     def version_diff(
@@ -1741,7 +1744,7 @@ class MemoryStore:
         before_content = str(before["content"])
         after_content = str(after["content"])
         diff = [
-            line.removesuffix("\n")
+            line.removesuffix("\n").replace("\r", "\\r")
             for line in unified_diff(
                 before_content.splitlines(keepends=True),
                 after_content.splitlines(keepends=True),
@@ -1750,10 +1753,11 @@ class MemoryStore:
                 lineterm="",
             )
         ]
+        current = next(version for version in history if version["is_current"])
         return {
             "before": before,
             "after": after,
-            "current": history[-1],
+            "current": current,
             "changed": before_content != after_content,
             "unified_diff": diff,
         }

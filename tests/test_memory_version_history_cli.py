@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -112,6 +113,50 @@ def test_history_from_any_version_is_ordered_scoped_and_read_only(tmp_path: Path
     assert [version["id"] for version in json.loads(unrelated.stdout)] == [unrelated_id]
     assert ORIGINAL not in unrelated.stdout
     assert database.read_bytes() == before_queries
+
+
+def test_history_follows_correction_links_when_timestamps_are_out_of_order(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "out-of-order-history.sqlite3"
+    original_id, intermediate_id, current_id, _ = create_history(database)
+    with sqlite3.connect(database) as connection:
+        connection.executemany(
+            "UPDATE notes SET created_at = ? WHERE id = ?",
+            [
+                ("2030-01-01T00:00:00+00:00", original_id),
+                ("2020-01-01T00:00:00+00:00", intermediate_id),
+                ("2010-01-01T00:00:00+00:00", current_id),
+            ],
+        )
+
+    result = run_cli(database, "history", str(intermediate_id), "--json")
+
+    assert result.returncode == 0, result.stderr
+    history = json.loads(result.stdout)
+    assert [version["id"] for version in history] == [
+        original_id,
+        intermediate_id,
+        current_id,
+    ]
+    assert [version["is_current"] for version in history] == [False, False, True]
+
+    text = run_cli(database, "history", str(original_id))
+
+    assert text.returncode == 0, text.stderr
+    assert "按更正顺序从旧到新" in text.stdout
+    assert "版本 1/3（已被取代）" in text.stdout
+    assert "版本 3/3（当前版本）" in text.stdout
+    assert f"后续由 #{intermediate_id} 更正" in text.stdout
+    assert f"后续由 #{current_id} 更正" in text.stdout
+    assert text.stdout.index(ORIGINAL) < text.stdout.index(INTERMEDIATE)
+    assert text.stdout.index(INTERMEDIATE) < text.stdout.index(CURRENT)
+
+    correction = run_cli(database, "correct", "--id", str(original_id))
+
+    assert correction.returncode != 0
+    assert f"该版本已被取代；请更正当前版本 #{current_id}" in correction.stderr
+    assert "Traceback" not in correction.stderr
 
 
 def test_diff_compares_selected_nonadjacent_versions_in_json_and_text(tmp_path: Path) -> None:

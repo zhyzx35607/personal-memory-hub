@@ -152,4 +152,15 @@ def test_version_diff_preserves_line_ending_only_changes(
     ]
     assert any(line.startswith("-") for line in diff["unified_diff"][2:])
     assert any(line.startswith("+") for line in diff["unified_diff"][2:])
+    assert all("\r" not in line for line in diff["unified_diff"])
+    if "\r" in before_content:
+        assert any(
+            line.startswith("-") and line.endswith("\\r")
+            for line in diff["unified_diff"][2:]
+        )
+    if "\r" in after_content:
+        assert any(
+            line.startswith("+") and line.endswith("\\r")
+            for line in diff["unified_diff"][2:]
+        )
     reader.close()

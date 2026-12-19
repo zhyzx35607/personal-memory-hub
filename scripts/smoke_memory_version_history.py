@@ -138,6 +138,7 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
     corrections_finished_at = datetime.now(timezone.utc).replace(microsecond=0)
 
     before_queries = _logical_snapshot(database)
+    before_database_bytes = database.read_bytes()
 
     history = _json_output(
         _run_cli(database, isolated_home, "history", str(original_id), "--json"),
@@ -235,6 +236,48 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
     )
     _require(FIRST_CORRECTION not in diff_output, "差异包含未选择的中间版本正文")
     _require(UNRELATED not in diff_output, "差异混入了另一条记忆的正文")
+    selected_diff_json = _json_output(
+        _run_cli(
+            database,
+            isolated_home,
+            "diff",
+            str(version_ids[0]),
+            str(version_ids[2]),
+            "--json",
+        ),
+        "读取结构化版本差异",
+    )
+    _require(isinstance(selected_diff_json, dict), "结构化差异结果格式异常")
+    before_record = selected_diff_json.get("before")
+    after_record = selected_diff_json.get("after")
+    current_record = selected_diff_json.get("current")
+    _require(
+        isinstance(before_record, dict)
+        and before_record.get("id") == version_ids[0]
+        and before_record.get("content") == ORIGINAL
+        and before_record.get("is_current") is False,
+        "结构化差异未返回所选旧版本正文",
+    )
+    _require(
+        isinstance(after_record, dict)
+        and after_record.get("id") == version_ids[2]
+        and after_record.get("content") == LATEST
+        and after_record.get("is_current") is True,
+        "结构化差异未返回所选新版本正文",
+    )
+    _require(
+        isinstance(current_record, dict)
+        and current_record.get("id") == latest_id
+        and selected_diff_json.get("changed") is True,
+        "结构化差异未标明真正的当前版本或正文变化",
+    )
+    unified_diff = selected_diff_json.get("unified_diff")
+    _require(
+        isinstance(unified_diff, list)
+        and any(line.startswith("-") and ORIGINAL in line for line in unified_diff)
+        and any(line.startswith("+") and LATEST in line for line in unified_diff),
+        "结构化差异未包含所选版本的正文变化",
+    )
     same_version = _run_cli(database, isolated_home, "diff", str(latest_id), str(latest_id))
     unchanged_message = "两个版本的正文相同，没有差异。"
     _require(unchanged_message in same_version.stdout, "同版差异缺少明确的中文无差异提示")
@@ -276,6 +319,13 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
         str(invalid_version_id),
         allow_failure=True,
     )
+    malformed_version = _run_cli(
+        database,
+        isolated_home,
+        "history",
+        "not-a-version-id",
+        allow_failure=True,
+    )
     failure_cases = (
         ("跨链差异", foreign_version, "只能比较同一条记忆更正链中的版本。"),
         ("缺失历史", invalid_history, f"未找到记忆 #{invalid_version_id}。"),
@@ -284,6 +334,7 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
             invalid_version,
             f"未找到记忆 #{invalid_version_id}，无法比较版本。",
         ),
+        ("非法历史编号", malformed_version, "记忆编号必须是正整数"),
     )
     for label, result, message in failure_cases:
         _require(result.returncode != 0, f"{label}未拒绝无效请求")
@@ -299,6 +350,10 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
         before_queries == after_queries,
         "历史或差异查询修改了 SQLite 逻辑内容",
     )
+    _require(
+        database.read_bytes() == before_database_bytes,
+        "历史或差异查询改写了 SQLite 数据文件",
+    )
     print("通过：真实 CLI 已创建中文事实，并完成两次交互更正。")
     print("版本顺序（原始 → 当前）：" + " → ".join(f"#{version_id}" for version_id in version_ids))
     print(f"JSON 当前标记：{json.dumps(current_flags)}；更正时间与真实操作时间一致。")
@@ -310,7 +365,9 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
     print(f"同版差异提示：{unchanged_message}")
     for label, result, message in failure_cases:
         print(f"{label}提示：{(result.stdout + result.stderr).strip()}")
-    print(f"只读结论：查询前后 {len(before_queries)} 张业务表的完整逻辑快照完全一致。")
+    print(
+        f"只读结论：查询前后 {len(before_queries)} 张业务表的完整逻辑快照和 SQLite 数据文件均未写入。"
+    )
 
 
 def main() -> int:

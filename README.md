@@ -447,9 +447,11 @@ memory-hub --db "$search_db" show 1
 
 无来源的记忆也会单独显示，并提示无法查找同源记录。编号不存在时，命令会报错并以非零状态退出。换用已有数据库时，请传入搜索结果中实际显示的编号，并确保搜索和上下文查询使用同一数据库。
 
-### 更正记忆并比较版本
+### 版本历史快速示例：创建、连续更正、查看与对比
 
-`correct --id <编号>` 直接指定需要更正的记忆，并交互输入新正文。每次更正都会创建新版本，保留旧正文、历史关系和来源；普通 `search` 默认只显示当前版本。`history <编号>` 按从旧到新的顺序列出整条更正历史，展示每版编号、初始版本的创建时间、后续版本的更正时间，并标明当前版本；`history <编号> --json` 的每条记录包含 `is_current`，只有当前版本为 `true`。`diff <起点版本编号> <终点版本编号>` 比较同一条更正链中两个版本的正文差异，也支持逆向比较。历史和差异查询不会修改记忆。
+`correct --id <编号>` 直接指定需要更正的记忆，并交互输入新正文。每次更正都会创建新的版本编号，不会原地覆盖旧版本；旧正文、历史关系和来源都会保留。普通 `search` 默认只显示当前版本。`history <编号>` 按从旧到新的顺序列出整条更正历史，展示每版编号、初始版本的创建时间、后续版本的更正时间，并标明当前版本；`history <编号> --json` 的每条记录包含 `is_current`，只有当前版本为 `true`。`diff <起点版本编号> <终点版本编号>` 比较同一条更正链中两个版本的正文差异，也支持逆向比较。历史和差异查询不会修改记忆。
+
+下面的完整流程依次完成四件事：用 `add --json` 创建初始记忆并取得编号；连续更正两次；用 `history` 查看全部版本；用 `diff` 对比初始版本和最新版本。由于 `correct` 是交互命令，示例用标准输入依次提供新正文和确认词“是”；它不支持 `--json`。
 
 先在仓库根目录安装项目依赖（`uv sync --locked --group dev`），再复制下面整段命令运行。示例使用独立临时 SQLite 数据库，结束时自动清理，不会修改默认个人数据库：
 
@@ -459,13 +461,13 @@ correction_dir="$(mktemp -d)"
 correction_db="$correction_dir/memory.db"
 trap 'rm -rf "$correction_dir"' EXIT
 
-target_id="$(uv run memory-hub --db "$correction_db" add "北岸步道东入口每日 08:00 开放。" --title "东入口开放时间" --tag 出行 --source-url https://example.org/north-bank-trail --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')"
+target_id="$(uv run memory-hub --db "$correction_db" add "北岸步道东入口每日 08:00 开放。" --title "东入口开放时间" --tag 出行 --source-url https://example.org/north-bank-trail --json | uv run python -c 'import json, sys; print(json.load(sys.stdin)["id"])')"
 printf '%s\n' "北岸步道东入口每日 09:00 开放。" "是" | uv run memory-hub --db "$correction_db" correct --id "$target_id"
-revision_id="$(uv run memory-hub --db "$correction_db" history "$target_id" --json | python3 -c 'import json, sys; print(json.load(sys.stdin)[-1]["id"])')"
+revision_id="$(uv run memory-hub --db "$correction_db" history "$target_id" --json | uv run python -c 'import json, sys; print(json.load(sys.stdin)[-1]["id"])')"
 printf '%s\n' "北岸步道东入口每日 09:30 开放。" "是" | uv run memory-hub --db "$correction_db" correct --id "$revision_id"
 uv run memory-hub --db "$correction_db" search "北岸步道东入口"
 uv run memory-hub --db "$correction_db" history "$target_id"
-latest_id="$(uv run memory-hub --db "$correction_db" history "$target_id" --json | python3 -c 'import json, sys; print(json.load(sys.stdin)[-1]["id"])')"
+latest_id="$(uv run memory-hub --db "$correction_db" history "$target_id" --json | uv run python -c 'import json, sys; print(json.load(sys.stdin)[-1]["id"])')"
 uv run memory-hub --db "$correction_db" diff "$target_id" "$latest_id"
 ```
 

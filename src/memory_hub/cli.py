@@ -2000,8 +2000,12 @@ def _run_correction(args: argparse.Namespace, store: MemoryStore) -> int:
             print(f"未找到记忆 #{args.memory_id}，无法更正。", file=sys.stderr)
             return 1
         history = store.version_history(selected["id"])
-        if history and history[-1]["id"] != selected["id"]:
-            current_id = history[-1]["id"]
+        current = next(
+            (version for version in history if version.get("is_current") is True),
+            None,
+        )
+        if current is not None and current["id"] != selected["id"]:
+            current_id = current["id"]
             print(
                 f"无法更正记忆 #{selected['id']}：该版本已被取代；"
                 f"请更正当前版本 #{current_id}。",
@@ -2096,9 +2100,14 @@ def _run_history(args: argparse.Namespace, store: MemoryStore) -> int:
         _print_json(history)
         return 0
 
-    print(f"记忆 #{args.id} 的版本历史（{len(history)} 个版本，按时间从旧到新）：")
+    print(f"记忆 #{args.id} 的版本历史（{len(history)} 个版本，按更正顺序从旧到新）：")
+    successors = {
+        int(record["supersedes_id"]): record
+        for record in history
+        if record.get("supersedes_id") is not None
+    }
     for position, record in enumerate(history, start=1):
-        is_current = position == len(history)
+        is_current = record.get("is_current") is True
         status = "当前版本" if is_current else "已被取代"
         print(f"\n版本 {position}/{len(history)}（{status}）：")
         _print_correction_record("历史版本", record)
@@ -2107,7 +2116,12 @@ def _run_history(args: argparse.Namespace, store: MemoryStore) -> int:
         if is_current:
             relation = "当前版本"
         else:
-            relation = f"后续由 #{history[position]['id']} 更正"
+            next_version = successors.get(int(record["id"]))
+            relation = (
+                f"后续由 #{next_version['id']} 更正"
+                if next_version is not None
+                else "后续更正版本不可用"
+            )
         print(f"更正关系：{origin}；{relation}。")
     return 0
 
