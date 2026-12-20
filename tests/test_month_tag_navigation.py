@@ -87,7 +87,7 @@ def test_month_navigation_combines_chinese_query_tag_and_date_boundaries(
         ]
         assert timeline["basis"] == "capture"
         assert timeline["count"] == 2
-        assert timeline_ids == [first_day["id"], last_day["id"]]
+        assert timeline_ids == [last_day["id"], first_day["id"]]
         assert {record["id"] for record in exported} == set(timeline_ids)
 
         event_filters = {**filters, "basis": "occurrence"}
@@ -98,8 +98,8 @@ def test_month_navigation_combines_chinese_query_tag_and_date_boundaries(
             for record in group["results"]
         ]
         assert events["basis"] == "occurrence"
-        assert [group["date"] for group in events["groups"]] == ["2024-02-01", "2024-02-29"]
-        assert event_ids == [first_event["id"], last_event["id"]]
+        assert [group["date"] for group in events["groups"]] == ["2024-02-29", "2024-02-01"]
+        assert event_ids == [last_event["id"], first_event["id"]]
         assert sorted(record["id"] for record in event_export) == sorted(event_ids)
 
         empty, empty_export = _timeline_and_export(base, {**event_filters, "tag": "未匹配"})

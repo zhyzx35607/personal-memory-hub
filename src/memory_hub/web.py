@@ -6384,6 +6384,10 @@ def create_handler(
                             basis=timeline_basis,
                             timezone_name=timezone_name,
                         )
+                        timeline["groups"] = [
+                            {**group, "results": list(reversed(group["results"]))}
+                            for group in reversed(timeline["groups"])
+                        ]
                         for group in timeline["groups"]:
                             for record in group["results"]:
                                 _add_source_context_action(record)
@@ -6391,6 +6395,12 @@ def create_handler(
                                     "source_action",
                                     {"label": "打开来源记录", "href": f"/records/{record['id']}"},
                                 )
+                        if not timeline["groups"]:
+                            timeline["message"] = (
+                                "没有找到符合所选标签及其他搜索条件的记忆。"
+                                if timeline_tags
+                                else "没有找到符合搜索条件的记忆。"
+                            )
                         self._json(200, timeline)
                         return
                     options = {

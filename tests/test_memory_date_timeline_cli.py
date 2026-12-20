@@ -78,13 +78,14 @@ def test_timeline_json_orders_real_instants_and_respects_dst_day_boundaries(
     assert [record["id"] for record in records] == [record["id"] for record in expected]
     assert {record["effective_date"] for record in records} == {"2025-03-09"}
     assert {record["timeline_date_source"] for record in records} == {"capture"}
-    assert records[0]["source_url"] == "https://example.test/day-start"
-    assert records[1]["source_action"] == {
+    records_by_id = {record["id"]: record for record in records}
+    assert records_by_id[start["id"]]["source_url"] == "https://example.test/day-start"
+    assert records_by_id[first_tie["id"]]["source_action"] == {
         "label": "打开来源记录",
         "href": f"/records/{first_tie['id']}#message-0",
     }
-    assert records[1]["source_conversation_id"] == "conversation-date"
-    assert records[1]["source_conversation_branch"] == "branch-date"
+    assert records_by_id[first_tie["id"]]["source_conversation_id"] == "conversation-date"
+    assert records_by_id[first_tie["id"]]["source_conversation_branch"] == "branch-date"
 
     expanded = run_cli(
         database,
