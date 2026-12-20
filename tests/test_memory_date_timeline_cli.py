@@ -74,7 +74,7 @@ def test_timeline_json_orders_real_instants_and_respects_dst_day_boundaries(
     assert timeline["count"] == 5
     assert [group["date"] for group in timeline["groups"]] == ["2025-03-09"]
     records = timeline["groups"][0]["results"]
-    expected = [end, later, second_tie, first_tie, start]
+    expected = [start, first_tie, second_tie, later, end]
     assert [record["id"] for record in records] == [record["id"] for record in expected]
     assert {record["effective_date"] for record in records} == {"2025-03-09"}
     assert {record["timeline_date_source"] for record in records} == {"capture"}
@@ -96,9 +96,9 @@ def test_timeline_json_orders_real_instants_and_respects_dst_day_boundaries(
 
     assert expanded.returncode == 0, expanded.stderr
     groups = json.loads(expanded.stdout)["groups"]
-    assert [group["date"] for group in groups] == ["2025-03-10", "2025-03-09", "2025-03-08"]
-    assert groups[0]["results"][0]["id"] == following["id"]
-    assert groups[-1]["results"][0]["id"] == previous["id"]
+    assert [group["date"] for group in groups] == ["2025-03-08", "2025-03-09", "2025-03-10"]
+    assert groups[0]["results"][0]["id"] == previous["id"]
+    assert groups[-1]["results"][0]["id"] == following["id"]
 
 
 @pytest.mark.parametrize("output_format", ["text", "markdown"])
@@ -150,7 +150,7 @@ def test_timeline_week_displays_timezone_inclusive_range_full_text_and_sources(
     assert "共 4 条记忆" in output
     assert re.search(r"2025-06-02[ T]00:00:00\s*-07:?00", output)
     assert re.search(r"2025-06-08[ T]23:59:59\s*-07:?00", output)
-    expected = [manual, file_record, conversation, web_record]
+    expected = [web_record, conversation, file_record, manual]
     positions = [output.index(str(record["content"]).splitlines()[0]) for record in expected]
     assert positions == sorted(positions)
     for line in full_content.splitlines():

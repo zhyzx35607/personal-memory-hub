@@ -69,11 +69,11 @@ def test_timeline_uses_local_capture_dates_and_stable_tie_order(tmp_path: Path) 
     )
 
     groups = timeline["groups"]
-    assert [group["date"] for group in groups] == ["2024-01-01", "2023-12-31"]
-    assert [result["id"] for result in groups[0]["results"]] == [
-        later_local_day["id"], late_id["id"], early_id["id"]
+    assert [group["date"] for group in groups] == ["2023-12-31", "2024-01-01"]
+    assert [result["id"] for result in groups[0]["results"]] == [prior_local_day["id"]]
+    assert [result["id"] for result in groups[1]["results"]] == [
+        early_id["id"], late_id["id"], later_local_day["id"]
     ]
-    assert [result["id"] for result in groups[1]["results"]] == [prior_local_day["id"]]
     assert all(
         result["effective_date"] == group["date"]
         for group in groups

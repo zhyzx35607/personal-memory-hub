@@ -40,6 +40,16 @@ def test_last_seven_days_uses_requested_timezone_and_inclusive_local_dates(
 
     first_day = add_for_day(-6, "First day in the review window")
     today_record = add_for_day(0, "Today in the review window")
+    earlier_today = store.add(
+        "Earlier today in the review window",
+        tags=["review"],
+        people=["Ada Lovelace"],
+        created_at=datetime.combine(
+            today,
+            time(hour=8),
+            tzinfo=local_timezone,
+        ).isoformat(),
+    )
     add_for_day(-7, "One day before the review window")
     add_for_day(1, "One day after the review window")
 
@@ -60,7 +70,7 @@ def test_last_seven_days_uses_requested_timezone_and_inclusive_local_dates(
             timeline = json.load(response)
 
         assert timeline["basis"] == "capture"
-        assert timeline["count"] == 2
+        assert timeline["count"] == 3
         assert [group["date"] for group in timeline["groups"]] == [
             today.isoformat(),
             (today - timedelta(days=6)).isoformat(),
@@ -69,7 +79,7 @@ def test_last_seven_days_uses_requested_timezone_and_inclusive_local_dates(
             record["id"]
             for group in timeline["groups"]
             for record in group["results"]
-        ] == [today_record["id"], first_day["id"]]
+        ] == [today_record["id"], earlier_today["id"], first_day["id"]]
     finally:
         server.shutdown()
         server.server_close()

@@ -1589,7 +1589,7 @@ class MemoryStore:
                 timezone.utc
             ),
             int(item["id"]),
-        ), reverse=True)
+        ))
         grouped: dict[str, list[dict[str, object]]] = {}
         for result in filtered:
             grouped.setdefault(str(result["effective_date"]), []).append(result)
@@ -1599,7 +1599,7 @@ class MemoryStore:
             "count": len(filtered),
             "groups": [
                 {"date": day, "results": items}
-                for day, items in sorted(grouped.items(), reverse=True)
+                for day, items in sorted(grouped.items())
             ],
         }
 

@@ -6384,6 +6384,10 @@ def create_handler(
                             basis=timeline_basis,
                             timezone_name=timezone_name,
                         )
+                        timeline["groups"] = [
+                            {**group, "results": list(reversed(group["results"]))}
+                            for group in reversed(timeline["groups"])
+                        ]
                         for group in timeline["groups"]:
                             for record in group["results"]:
                                 _add_source_context_action(record)
