@@ -6460,6 +6460,84 @@ def create_handler(
                 else:
                     self._json(200, context)
                 return
+            if len(parts) == 4 and parts[:2] == ["api", "records"] and parts[3] == "version-diff":
+                raw_memory_id = unquote(parts[2])
+                try:
+                    def version_id(value: str, name: str) -> int:
+                        if re.fullmatch(r"[0-9]+", value) is None:
+                            raise ValueError(f"{name} 必须是正整数")
+                        try:
+                            identifier = int(value)
+                        except ValueError as error:
+                            raise ValueError(f"{name} 必须是正整数") from error
+                        if not 0 < identifier <= 9_223_372_036_854_775_807:
+                            raise ValueError(f"{name} 必须是 SQLite 支持的正整数编号")
+                        return identifier
+
+                    memory_id = version_id(raw_memory_id, "记忆编号")
+                    if len(parsed.query) > 32_768 or re.search(
+                        r"%(?![0-9A-Fa-f]{2})", parsed.query
+                    ):
+                        raise ValueError("版本对比参数格式无效")
+                    try:
+                        values = parse_qs(
+                            parsed.query,
+                            keep_blank_values=True,
+                            strict_parsing=True,
+                            max_num_fields=8,
+                        )
+                    except ValueError as error:
+                        raise ValueError("版本对比参数格式无效") from error
+                    if set(values) - {"before", "after"}:
+                        raise ValueError("包含不支持的版本对比参数")
+                    if set(values) != {"before", "after"}:
+                        raise ValueError("before 和 after 参数均为必需")
+
+                    for name in ("before", "after"):
+                        if len(values[name]) != 1:
+                            raise ValueError(f"{name} 参数只能指定一次")
+
+                    before_id = version_id(values["before"][0], "before")
+                    after_id = version_id(values["after"][0], "after")
+                except ValueError as error:
+                    self._json(400, {"error": str(error) or "版本对比参数无效"})
+                    return
+
+                history = store.version_history(memory_id)
+                if not history:
+                    self._json(404, {"error": "找不到记忆"})
+                    return
+
+                version_ids = {int(version["id"]) for version in history}
+                for selected_id in (before_id, after_id):
+                    if selected_id not in version_ids:
+                        if store.get(selected_id) is None:
+                            self._json(404, {"error": f"找不到版本 #{selected_id}"})
+                        else:
+                            self._json(
+                                400,
+                                {
+                                    "error": (
+                                        f"版本 #{selected_id} 不属于指定记忆 #{memory_id}，"
+                                        "只能比较同一条记忆更正链中的版本。"
+                                    )
+                                },
+                            )
+                        return
+
+                try:
+                    result = store.version_diff(before_id, after_id)
+                except ValueError as error:
+                    self._json(400, {"error": str(error)})
+                    return
+                if result is None:
+                    self._json(404, {"error": "找不到要比较的记忆版本"})
+                    return
+                result["memory_id"] = memory_id
+                if not result["changed"]:
+                    result["message"] = "两个版本的正文相同，没有差异。"
+                self._json(200, result)
+                return
             if len(parts) == 4 and parts[:2] == ["api", "records"] and parts[3] == "knowledge-graph":
                 memory_id = unquote(parts[2])
                 record = store.get(memory_id)

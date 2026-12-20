@@ -638,6 +638,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  memory-hub --db ./memory.sqlite3 history 120\n"
             "  memory-hub --db ./memory.sqlite3 diff 120 121 123\n"
             "命令参数依次为记忆编号、对比前版本编号和对比后版本编号。\n"
+            "差异中 - 表示删除，+ 表示新增，行首空格表示未变化的上下文。\n"
             "更正时按提示输入新正文并确认；版本编号以 history 实际输出为准。"
         ),
     )
@@ -2229,6 +2230,7 @@ def _run_diff(args: argparse.Namespace, store: MemoryStore) -> int:
 
     current_id = result["current"]["id"]
     print(f"记忆正文差异：#{args.old_id} → #{args.new_id}")
+    print(f"记忆编号：#{args.memory_id}")
     print(f"当前版本：#{current_id}")
     for label, version_id in (("对比前", args.old_id), ("对比后", args.new_id)):
         status = "当前版本" if version_id == current_id else "已被取代"
@@ -2251,7 +2253,7 @@ def _run_diff(args: argparse.Namespace, store: MemoryStore) -> int:
             print("两个版本完全相同，无变化。")
         return 0
 
-    print("差异标记：- 为对比前正文，+ 为对比后正文。")
+    print("差异标记：- 为对比前正文，+ 为对比后正文。行首空格表示未变化的上下文。")
     print("\n".join(result["unified_diff"]))
     return 0
 
