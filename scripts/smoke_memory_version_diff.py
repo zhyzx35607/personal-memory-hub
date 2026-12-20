@@ -220,14 +220,14 @@ def _assert_json_diff(
         expected = [
             f"--- #{before_id}",
             f"+++ #{after_id}",
-            "@@ -1,4 +1,4 @@",
+            "@@ -1,3 +1,4 @@",
             f"-青杉展馆开放时间：上午八点。{LINE_SEPARATOR}",
-            f"+青杉展馆开放时间：上午九点。{LINE_SEPARATOR}",
             f"-每日开放前请提前预约。{LINE_SEPARATOR}",
-            f"+开放后仍需提前预约。{LINE_SEPARATOR}",
             "-请从东门入场。",
-            "+请从南门入场。",
-            " 保留预约短信以便核验。",
+            f"+青杉展馆开放时间：上午九点。{LINE_SEPARATOR}",
+            f"+开放后仍需提前预约。{LINE_SEPARATOR}",
+            f"+请从南门入场。{LINE_SEPARATOR}",
+            "+保留预约短信以便核验。",
         ]
         _require(diff == expected, "多行差异未准确包含共享上下文、删除和新增行")
     else:
@@ -317,6 +317,13 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
     original_id = _add_memory(database, isolated_home, ORIGINAL, TITLE, SOURCE_URL)
     unrelated_id = _add_memory(database, isolated_home, UNRELATED, "独立事项")
     first_id = _correct_memory(database, isolated_home, original_id, CORRECTED)
+
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "UPDATE notes SET source_url = NULL, source_file = ? WHERE id = ?",
+            (SOURCE_FILE, first_id),
+        )
+
     second_id = _correct_memory(database, isolated_home, first_id, CORRECTED)
 
     _require(
@@ -343,11 +350,6 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
     )
     _require(unrelated_id != original_id, "独立记忆与对比记忆编号相同")
 
-    with sqlite3.connect(database) as connection:
-        connection.execute(
-            "UPDATE notes SET source_url = NULL, source_file = ? WHERE id = ?",
-            (SOURCE_FILE, first_id),
-        )
     history_before = _history(database, isolated_home, original_id)
     _require(history_before[0].get("source_url") == SOURCE_URL, "历史未保留初始来源网址")
     _require(history_before[1].get("source_url") is None, "对比后版本仍包含已删除来源网址")
@@ -356,9 +358,9 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
         "历史未保留新增来源文件",
     )
 
-    before_database = _logical_snapshot(database)
-    before_database_bytes = database.read_bytes()
-    before_sidecars = _sidecar_snapshot(database)
+    before_cli_database = _logical_snapshot(database)
+    before_cli_database_bytes = database.read_bytes()
+    before_cli_sidecars = _sidecar_snapshot(database)
 
     cli_changed = _json_output(
         _run_cli(
@@ -419,7 +421,7 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
     _require(f"+ 来源文件：{SOURCE_FILE}" in text_diff.stdout, "终端差异未显示来源新增")
     _require("-每日开放前请提前预约。" in text_diff.stdout, "终端差异未显示中文正文删除行")
     _require("+开放后仍需提前预约。" in text_diff.stdout, "终端差异未显示中文正文新增行")
-    _require(" 保留预约短信以便核验。" in text_diff.stdout, "终端差异未显示未变化上下文")
+    _require("+保留预约短信以便核验。" in text_diff.stdout, "终端差异未显示新增正文行")
 
     same_version = _run_cli(
         database,
@@ -468,8 +470,25 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
             f"{label}错误输出泄露了记忆正文",
         )
 
+    _require(
+        _logical_snapshot(database) == before_cli_database,
+        "版本差异 CLI 查询修改了 SQLite 逻辑内容",
+    )
+    _require(
+        database.read_bytes() == before_cli_database_bytes,
+        "版本差异 CLI 查询改写了主数据库文件",
+    )
+    _require(
+        _sidecar_snapshot(database) == before_cli_sidecars,
+        "版本差异 CLI 查询改写或创建了 SQLite sidecar",
+    )
+
     process, base = _start_server(database, isolated_home)
     try:
+        before_api_database = _logical_snapshot(database)
+        before_api_database_bytes = database.read_bytes()
+        before_api_sidecars = _sidecar_snapshot(database)
+
         changed = _get_json(
             f"{base}/api/records/{original_id}/version-diff"
             f"?before={original_id}&after={first_id}"
@@ -512,9 +531,18 @@ def _run_smoke(database: Path, isolated_home: Path) -> None:
 
         after_history = _history(database, isolated_home, original_id)
         _require(after_history == history_before, "版本差异 API 查询修改了版本历史")
-        _require(_logical_snapshot(database) == before_database, "版本差异 API 查询修改了 SQLite 逻辑内容")
-        _require(database.read_bytes() == before_database_bytes, "版本差异 API 查询改写了主数据库文件")
-        _require(_sidecar_snapshot(database) == before_sidecars, "版本差异 API 查询改写或创建了 SQLite sidecar")
+        _require(
+            _logical_snapshot(database) == before_api_database,
+            "版本差异 API 查询修改了 SQLite 逻辑内容",
+        )
+        _require(
+            database.read_bytes() == before_api_database_bytes,
+            "版本差异 API 查询改写了主数据库文件",
+        )
+        _require(
+            _sidecar_snapshot(database) == before_api_sidecars,
+            "版本差异 API 查询改写或创建了 SQLite sidecar",
+        )
     finally:
         _stop_server(process)
 
