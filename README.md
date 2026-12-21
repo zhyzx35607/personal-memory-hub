@@ -1361,7 +1361,7 @@ API 无匹配时返回 `count: 0` 和空的 `groups`；无效日期、日期边�
 
 周回顾页可选择起始日期并生成连续 7 天的回顾，页面会按主题整理该周的记忆。每条回顾内容保留原记忆详情入口，点击后可查看完整正文、标签和来源信息。也可通过 `?week_start=YYYY-MM-DD` 指定周起始日，例如 `/weekly-review?week_start=2026-12-01`。
 
-命令行也可使用 `memory-hub weekly-review [--week YYYY-MM-DD] [--timezone IANA] [--out PATH]` 查看周回顾。它只读本机 SQLite 中已有的记忆，不会修改记录；结果保留原文、记录 ID 和标签，不调用模型生成总结，终端提示为中文。默认回顾上一完整自然周（周一至周日）；`--week` 可填写目标自然周中的任意日期作为锚点，`--timezone` 可指定计算周范围的 IANA 时区。为覆盖最宽的 UTC 与 IANA 时区偏移，查询会先读取周边候选日期，再按所选时区逐条确定是否属于目标周；周报只包含周一至周日范围内的记录。安装依赖后可直接运行；若已安装命令行工具，可将 `uv run python -m memory_hub` 替换为 `memory-hub`：
+命令行也可使用 `memory-hub weekly-review [--week YYYY-MM-DD] [--timezone IANA] [--out PATH]` 查看周回顾。它只读本机 SQLite 中已有的记忆，不会修改记录；结果保留原文、记录 ID 和标签，不调用模型生成总结，终端提示为中文。默认回顾上一完整自然周（周一至周日）；`--week` 可填写目标自然周中的任意日期作为锚点，`--timezone` 可指定计算周范围的 IANA 时区。安装依赖后可直接运行；若已安装命令行工具，可将 `uv run python -m memory_hub` 替换为 `memory-hub`：
 
 ```sh
 # 冷启动：在源码仓库根目录安装锁定的开发依赖，然后回顾上一完整自然周
@@ -1375,7 +1375,7 @@ uv run python -m memory_hub weekly-review --week 2026-12-16 --timezone Asia/Shan
 uv run python -m memory_hub weekly-review --week 2026-12-16 --timezone Asia/Shanghai --out ./weekly-review.md
 ```
 
-运行 `uv run python scripts/smoke_memory_weekly_review.py` 可在临时 SQLite 数据库中通过真实 CLI 验证周边界、上一完整周默认范围、Markdown 导出、空结果提示及源记忆保持不变；脚本使用合成记录并自动清理临时数据。若要检查由正式 HTTP API 写入的隔离样例，可附加 `--database`、`--week`、`--markdown-output`、`--expect-in`、`--expect-out` 和 `--expect-link`；该模式会通过真实 CLI 生成并保存周报，逐条检查范围内外文本与原记忆详情链接，并通过 `show --json` 回查原文。CI 不带参数的原冒烟命令保持不变。
+运行 `uv run python scripts/smoke_memory_weekly_review.py` 可在临时 SQLite 数据库中通过真实 CLI 验证周边界、上一完整周默认范围、Markdown 导出、空结果提示及源记忆保持不变；脚本使用合成记录并自动清理临时数据。
 
 ## 往年今日
 

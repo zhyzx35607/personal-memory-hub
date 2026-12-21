@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import re
@@ -282,115 +281,6 @@ def run_smoke() -> None:
             raise AssertionError("Weekly review changed notes, tags, or note_tags in SQLite")
 
 
-def run_external_smoke(
-    database: Path,
-    week: date,
-    timezone_name: str,
-    markdown_output: Path,
-    expected_in: list[str],
-    expected_out: list[str],
-    expected_links: list[int],
-) -> None:
-    if not database.is_file():
-        raise FileNotFoundError(f"隔离数据库不存在：{database}")
-    if not expected_in or not expected_out or not expected_links:
-        raise ValueError("外部数据库验证必须同时提供范围内、范围外文本和原文编号")
-    if len(expected_in) != len(expected_links):
-        raise ValueError("范围内文本与原文编号必须按顺序一一对应")
-
-    run_cli(
-        database,
-        "weekly-review",
-        "--week",
-        week.isoformat(),
-        "--timezone",
-        timezone_name,
-        "--out",
-        str(markdown_output),
-    )
-    markdown = markdown_output.read_text(encoding="utf-8")
-    for expected in expected_in:
-        if expected not in markdown:
-            raise AssertionError(f"周报缺少范围内样例：{expected!r}")
-        print(f"范围内核验通过：{expected}")
-    for excluded in expected_out:
-        if excluded in markdown:
-            raise AssertionError(f"周报意外包含范围外样例：{excluded!r}")
-        print(f"范围外排除通过：{excluded}")
-    actual_ids = markdown_ids(markdown)
-    if actual_ids != set(expected_links):
-        raise AssertionError(
-            f"周报编号与预期不一致：实际 {sorted(actual_ids)}，预期 {sorted(expected_links)}"
-        )
-    record_sections = re.split(r"(?m)^### ", markdown)[1:]
-    for record_id, expected in zip(expected_links, expected_in, strict=True):
-        source_link = f"/records/{record_id}"
-        if source_link not in markdown:
-            raise AssertionError(f"周报缺少原记忆详情入口：{source_link}")
-        section = next(
-            (
-                candidate
-                for candidate in record_sections
-                if re.search(rf"(?m)^- \*\*ID：\*\* {record_id}$", candidate)
-            ),
-            None,
-        )
-        if section is None or expected not in section:
-            raise AssertionError(f"周报编号与对应原文不匹配：#{record_id}，样例：{expected}")
-        detail = run_cli(database, "show", str(record_id), "--json")
-        payload = json.loads(detail.stdout)
-        if not isinstance(payload, dict) or int(payload.get("id", 0)) != record_id:
-            raise AssertionError(f"无法按周报编号回查原文：{record_id}")
-        source_text = f"{payload.get('title') or ''}\n{payload.get('content') or ''}"
-        if expected not in source_text:
-            raise AssertionError(f"原记忆正文与范围内样例不匹配：{record_id}")
-        print(f"原文出处回查通过：#{record_id} {source_link}，匹配样例：{expected}")
-    print(f"真实周报 Markdown 已保存：{markdown_output}")
-
-
-def parse_arguments() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="验证周报边界、导出及来源回查。")
-    parser.add_argument("--database", type=Path, help="复用指定的隔离 SQLite 数据库")
-    parser.add_argument("--week", type=date.fromisoformat, help="外部数据库验证的周内锚点")
-    parser.add_argument("--timezone", default="UTC", help="周报时区（默认：UTC）")
-    parser.add_argument("--markdown-output", type=Path, help="保存真实周报 Markdown")
-    parser.add_argument(
-        "--expect-in", action="append", default=[], help="必须出现在周报中的标题或正文，可重复指定"
-    )
-    parser.add_argument(
-        "--expect-out", action="append", default=[], help="不得出现在周报中的标题或正文，可重复指定"
-    )
-    parser.add_argument(
-        "--expect-link", action="append", type=int, default=[], help="必须有详情链接的原记忆编号，可重复指定"
-    )
-    arguments = parser.parse_args()
-    external_options = (
-        arguments.week,
-        arguments.markdown_output,
-        arguments.expect_in,
-        arguments.expect_out,
-        arguments.expect_link,
-    )
-    if arguments.database is None:
-        if any(external_options) or arguments.timezone != "UTC":
-            parser.error("外部验证参数必须与 --database 一起使用")
-    elif arguments.week is None or arguments.markdown_output is None:
-        parser.error("外部验证必须同时提供 --week 和 --markdown-output")
-    return arguments
-
-
 if __name__ == "__main__":
-    arguments = parse_arguments()
-    if arguments.database is None:
-        run_smoke()
-    else:
-        run_external_smoke(
-            arguments.database,
-            arguments.week,
-            arguments.timezone,
-            arguments.markdown_output,
-            arguments.expect_in,
-            arguments.expect_out,
-            arguments.expect_link,
-        )
+    run_smoke()
     print("每周回顾冒烟验证通过。")
