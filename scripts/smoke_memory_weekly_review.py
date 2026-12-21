@@ -151,7 +151,8 @@ def markdown_ids(markdown: str) -> set[int]:
     return {
         int(identifier)
         for match in re.finditer(
-            r"(?im)(?:\bID\b|编号)\s*[：:#]?\s*#?(\d+)\b|#(\d+)\b", markdown
+            r"(?im)(?:\bID\b|编号)\s*\**\s*[：:#]?\s*\**\s*#?(\d+)\b|#(\d+)\b",
+            markdown,
         )
         for identifier in match.groups()
         if identifier is not None
