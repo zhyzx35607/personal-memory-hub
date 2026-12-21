@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
@@ -10,6 +11,8 @@ import sys
 from datetime import datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+import pytest
 
 from memory_hub.store import MemoryStore
 
@@ -117,6 +120,50 @@ def test_weekly_review_exports_anchor_week_in_timezone_without_mutating_database
     assert before_week["content"] not in markdown
     assert after_week["content"] not in markdown
     assert database_snapshot(database) == before_export
+
+
+@pytest.mark.parametrize(
+    ("timezone_name", "inside_created_at", "outside_created_at"),
+    [
+        (
+            "Pacific/Kiritimati",
+            "2025-03-01T22:00:00-12:00",
+            "2025-03-01T21:00:00-12:00",
+        ),
+        (
+            "Etc/GMT+12",
+            "2025-03-11T01:30:00+14:00",
+            "2025-03-11T02:30:00+14:00",
+        ),
+    ],
+)
+def test_weekly_review_includes_records_two_source_dates_from_local_week(
+    tmp_path: Path,
+    timezone_name: str,
+    inside_created_at: str,
+    outside_created_at: str,
+) -> None:
+    database = tmp_path / "weekly-review-offset-boundary.sqlite3"
+    store = MemoryStore(database)
+    inside = store.add("本地周边界内的记录。", created_at=inside_created_at)
+    outside = store.add("本地周界外的记录。", created_at=outside_created_at)
+    store.close()
+
+    exported = run_cli(
+        database,
+        "weekly-review",
+        "--week",
+        "2025-03-05",
+        "--timezone",
+        timezone_name,
+        "--json",
+    )
+
+    assert exported.returncode == 0, exported.stderr
+    review = json.loads(exported.stdout)
+    assert review["count"] == 1
+    assert [item["id"] for item in review["items"]] == [inside["id"]]
+    assert outside["id"] not in {item["id"] for item in review["items"]}
 
 
 def test_weekly_review_defaults_to_previous_complete_week_in_selected_timezone(

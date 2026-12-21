@@ -2602,8 +2602,8 @@ def _run_weekly_review(
 
     review = generate_weekly_review(
         store,
-        week_start - timedelta(days=1),
-        week_end + timedelta(days=1),
+        week_start - timedelta(days=2),
+        week_end + timedelta(days=2),
     )
     target_start = week_start.isoformat()
     target_end = week_end.isoformat()
