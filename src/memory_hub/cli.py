@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TextIO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from memory_hub.daily_review import generate_weekly_review, render_weekly_review_markdown
 from memory_hub.projects.cli import add_project_parser, run_project
 from memory_hub.store import MemoryStore, default_db_path
 
@@ -2550,41 +2551,23 @@ def _run_timeline(
     return 0
 
 
-def _weekly_review_markdown(
-    value: dict[str, object], week_start: date, week_end: date, timezone_name: str
-) -> str:
-    count = int(value.get("count", 0))
-    lines = [
-        "# 每周记忆回顾",
-        "",
-        f"回顾周：{week_start.isoformat()} 至 {week_end.isoformat()}（周一至周日）",
-        f"时区：{timezone_name}",
-        f"共 {count} 条记忆",
-    ]
-    for group in value.get("groups", []):
-        lines.extend(["", f"## {group.get('date', '日期未知')}"])
-        for record in group.get("results", []):
-            identifier = record.get("id")
-            title = str(record.get("title") or f"记忆 #{identifier}")
-            created_at = str(record.get("created_at") or "记录时间不可用")
-            tags = record.get("tags") or []
-            tag_text = "、".join(str(tag) for tag in tags) if tags else "（无标签）"
-            lines.extend([
-                "",
-                f"### {title}",
-                f"记录编号：{identifier}",
-                f"记录时间：{created_at}",
-                f"标签：{tag_text}",
-                *_timeline_source_lines(record),
-                "",
-                "正文：",
-                "",
-                str(record.get("content") or ""),
-            ])
-    if count == 0:
-        lines.extend(["", "本周没有找到匹配的记忆。"])
-    markdown = "\n".join(lines)
-    return markdown if markdown.endswith("\n") else f"{markdown}\n"
+def _weekly_review_markdown(value: dict[str, object], timezone_name: str) -> str:
+    markdown = render_weekly_review_markdown(value)
+    lines = markdown.splitlines()
+    for index, line in enumerate(lines):
+        if line.startswith("回顾日期："):
+            lines.insert(index + 1, f"时区：{timezone_name}")
+            break
+    rendered = "\n".join(lines)
+    return rendered if rendered.endswith("\n") else f"{rendered}\n"
+
+
+def _weekly_review_local_date(
+    record: Mapping[str, object], selected_timezone: ZoneInfo | None
+) -> date:
+    created_at = str(record.get("created_at") or "")
+    timestamp = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+    return timestamp.astimezone(selected_timezone).date()
 
 
 def _run_weekly_review(
@@ -2617,25 +2600,44 @@ def _run_weekly_review(
     if args.out and args.json_output:
         parser.error("使用 --out 时不能同时指定 --json")
 
-    timeline = store.timeline(
-        after=week_start.isoformat(),
-        before=week_end.isoformat(),
-        basis="capture",
-        limit=None,
-        timezone_name=timezone_name,
+    review = generate_weekly_review(
+        store,
+        week_start - timedelta(days=1),
+        week_end + timedelta(days=1),
     )
+    target_start = week_start.isoformat()
+    target_end = week_end.isoformat()
+    selected_ids = {
+        int(item["id"])
+        for item in review.get("items", [])
+        if week_start <= _weekly_review_local_date(item, selected_timezone) <= week_end
+    }
+    items = [
+        item for item in review.get("items", []) if int(item["id"]) in selected_ids
+    ]
+    groups = []
+    for group in review.get("groups", []):
+        group_items = [
+            item for item in group.get("items", []) if int(item["id"]) in selected_ids
+        ]
+        if group_items:
+            groups.append({**group, "count": len(group_items), "items": group_items})
     review = {
-        "week_start": week_start.isoformat(),
-        "week_end": week_end.isoformat(),
+        **review,
+        "after": target_start,
+        "before": target_end,
+        "count": len(items),
+        "groups": groups,
+        "items": items,
+        "week_start": target_start,
+        "week_end": target_end,
         "timezone": output_timezone,
-        "count": timeline["count"],
-        "groups": timeline["groups"],
     }
     if args.json_output:
         _print_json(review)
         return 0
 
-    markdown = _weekly_review_markdown(timeline, week_start, week_end, output_timezone)
+    markdown = _weekly_review_markdown(review, output_timezone)
     if args.out:
         destination = args.out.expanduser()
         destination.parent.mkdir(parents=True, exist_ok=True)

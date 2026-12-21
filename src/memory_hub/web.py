@@ -27,6 +27,7 @@ from memory_hub.context_packs import ContextPackStore
 from memory_hub.daily_review import (
     daily_entries,
     get_today_review,
+    render_weekly_review_markdown,
     update_today_review,
     weekly_review,
 )
@@ -3671,12 +3672,14 @@ a { color: #145fc0; }
   <button id="next-week" class="secondary" type="button">下一周</button>
   <button>生成周回顾</button>
 </form>
+<p><a id="weekly-review-export" href="/api/weekly-review?format=markdown" download="weekly-review.md">下载 Markdown</a></p>
 <p id="weekly-review-status" class="muted" aria-live="polite"></p>
 <main id="weekly-review-results"></main>
 <script>
 const form = document.querySelector('#weekly-review-filters');
 const status = document.querySelector('#weekly-review-status');
 const results = document.querySelector('#weekly-review-results');
+const exportLink = document.querySelector('#weekly-review-export');
 const weekField = form.elements.week_start;
 
 function localDate(value) {
@@ -3726,6 +3729,9 @@ async function loadWeeklyReview(event) {
   const start = weekStart(weekField.value);
   weekField.value = start;
   const parameters = new URLSearchParams({ week_start: start });
+  const exportParameters = new URLSearchParams(parameters);
+  exportParameters.set('format', 'markdown');
+  exportLink.href = '/api/weekly-review?' + exportParameters;
   history.replaceState(null, '', '/weekly-review?' + parameters);
   results.replaceChildren();
   status.textContent = '正在整理本周记忆…';
@@ -5452,12 +5458,25 @@ def create_handler(
     from memory_hub.duplicate_review import find_groups, mark_kept, merge_records
 
     class Handler(BaseHTTPRequestHandler):
-        def _send(self, status: int, body: str, content_type: str) -> None:
+        def _send(
+            self,
+            status: int,
+            body: str,
+            content_type: str,
+            *,
+            download_name: str | None = None,
+        ) -> None:
             data = body.encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            if download_name is not None:
+                encoded = quote(download_name, safe="")
+                self.send_header(
+                    "Content-Disposition",
+                    f'attachment; filename="{download_name}"; filename*=UTF-8\'\'{encoded}',
+                )
             self.end_headers()
             self.wfile.write(data)
 
@@ -6263,7 +6282,16 @@ def create_handler(
                 values = parse_qs(parsed.query)
                 selected_week = values.get("week_start", [date.today().isoformat()])[0]
                 try:
-                    self._json(200, weekly_review(store, selected_week))
+                    review = weekly_review(store, selected_week)
+                    if values.get("format") == ["markdown"]:
+                        self._send(
+                            200,
+                            render_weekly_review_markdown(review),
+                            "text/markdown; charset=utf-8",
+                            download_name="weekly-review.md",
+                        )
+                    else:
+                        self._json(200, review)
                 except (ValueError, TypeError, sqlite3.Error) as error:
                     self._json(400, {"error": str(error)})
                 return

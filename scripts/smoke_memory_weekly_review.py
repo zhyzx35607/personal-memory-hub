@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -12,10 +13,8 @@ import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
 
 TAG = "weeklyreview-smoke"
 SECOND_TAG = "boundarycheck"
@@ -37,6 +36,7 @@ def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]
         text=True,
         capture_output=True,
         check=False,
+        timeout=30,
     )
     print(f"exit: {result.returncode}")
     if result.stdout:
@@ -52,7 +52,7 @@ def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]
 
 
 def add_fixture(
-    store: Any,
+    database: Path,
     *,
     key: str,
     title: str,
@@ -60,76 +60,99 @@ def add_fixture(
     tags: tuple[str, ...] = (TAG,),
 ) -> dict[str, int | str]:
     content = f"Weekly review smoke content for {key}."
-    record = store.add(
+    arguments = [
+        "add",
         content,
-        title=title,
-        tags=tags,
-        created_at=created_at,
-    )
-    return {"id": int(record["id"]), "title": title, "content": content}
+        "--title",
+        title,
+        "--created-at",
+        created_at,
+        "--json",
+    ]
+    for tag in tags:
+        arguments.extend(("--tag", tag))
+    result = run_cli(database, *arguments)
+    payload = json.loads(result.stdout)
+    if not isinstance(payload, dict) or not isinstance(payload.get("id"), int):
+        raise AssertionError(f"CLI add returned an unexpected JSON payload: {payload!r}")
+    return {"id": int(payload["id"]), "title": title, "content": content}
 
 
 def add_fixtures(database: Path, week_start: date) -> dict[str, dict[str, int | str]]:
-    from memory_hub.store import MemoryStore
-
     monday = week_start
     sunday = monday + timedelta(days=6)
     fixtures: dict[str, dict[str, int | str]] = {}
-    store = MemoryStore(database)
-    try:
-        fixtures["before"] = add_fixture(
-            store,
-            key="before",
-            title="Outside before weekly review",
-            created_at=f"{monday - timedelta(days=1)}T23:59:59+00:00",
-        )
-        fixtures["monday"] = add_fixture(
-            store,
-            key="monday boundary",
-            title="Weekly Monday boundary",
-            created_at=f"{monday}T00:00:00+00:00",
-            tags=(TAG, SECOND_TAG),
-        )
-        fixtures["middle"] = add_fixture(
-            store,
-            key="midweek",
-            title="Weekly middle entry",
-            created_at=f"{monday + timedelta(days=3)}T12:34:56+00:00",
-        )
-        fixtures["sunday"] = add_fixture(
-            store,
-            key="sunday boundary",
-            title="Weekly Sunday boundary",
-            created_at=f"{sunday}T23:59:59+00:00",
-            tags=(TAG, SECOND_TAG),
-        )
-        fixtures["after"] = add_fixture(
-            store,
-            key="after",
-            title="Outside after weekly review",
-            created_at=f"{sunday + timedelta(days=1)}T00:00:00+00:00",
-        )
-    finally:
-        store.close()
+    fixtures["before"] = add_fixture(
+        database,
+        key="before",
+        title="Outside before weekly review",
+        created_at=f"{monday - timedelta(days=1)}T23:59:59+00:00",
+    )
+    fixtures["monday"] = add_fixture(
+        database,
+        key="monday boundary",
+        title="Weekly Monday boundary",
+        created_at=f"{monday}T00:00:00+00:00",
+        tags=(TAG, SECOND_TAG),
+    )
+    fixtures["middle"] = add_fixture(
+        database,
+        key="midweek",
+        title="Weekly middle entry",
+        created_at=f"{monday + timedelta(days=3)}T12:34:56+00:00",
+    )
+    fixtures["sunday"] = add_fixture(
+        database,
+        key="sunday boundary",
+        title="Weekly Sunday boundary",
+        created_at=f"{sunday}T23:59:59+00:00",
+        tags=(TAG, SECOND_TAG),
+    )
+    fixtures["after"] = add_fixture(
+        database,
+        key="after",
+        title="Outside after weekly review",
+        created_at=f"{sunday + timedelta(days=1)}T00:00:00+00:00",
+    )
     return fixtures
 
 
-def database_snapshot(database: Path) -> tuple[tuple[tuple[object, ...], ...], ...]:
+def database_snapshot(database: Path) -> tuple[object, ...]:
     with sqlite3.connect(database) as connection:
-        notes = tuple(tuple(row) for row in connection.execute("SELECT * FROM notes ORDER BY id"))
-        tags = tuple(tuple(row) for row in connection.execute("SELECT * FROM tags ORDER BY id"))
-        note_tags = tuple(
+        schema = tuple(
             tuple(row)
-            for row in connection.execute("SELECT * FROM note_tags ORDER BY note_id, tag_id")
+            for row in connection.execute(
+                "SELECT type, name, tbl_name, sql FROM sqlite_master "
+                "ORDER BY type, name"
+            )
         )
-    return notes, tags, note_tags
+        rows = tuple(
+            (
+                table,
+                tuple(tuple(row) for row in connection.execute(f'SELECT * FROM "{table}"')),
+            )
+            for table in (
+                "notes",
+                "tags",
+                "note_tags",
+                "bookmark_folders",
+                "knowledge_links",
+                "notes_fts",
+                "sqlite_sequence",
+            )
+            if connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+            ).fetchone()
+        )
+    return schema, rows
 
 
 def markdown_ids(markdown: str) -> set[int]:
     return {
         int(identifier)
         for match in re.finditer(
-            r"(?im)(?:\bID\b|编号)\s*[：:#]?\s*#?(\d+)\b|#(\d+)\b", markdown
+            r"(?im)(?:\bID\b|编号)\s*\**\s*[：:#]?\s*\**\s*#?(\d+)\b|#(\d+)\b",
+            markdown,
         )
         for identifier in match.groups()
         if identifier is not None
