@@ -6,6 +6,7 @@ import json
 from http.server import HTTPServer
 from pathlib import Path
 from threading import Thread
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
@@ -90,6 +91,87 @@ def test_daily_and_weekly_review_pages_search_grouping_and_detail_links(tmp_path
         assert detail["title"] == "发布方案"
         assert detail["content"] == "Project alpha release plan"
         assert following_week["id"] not in {item["id"] for item in week["items"]}
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+        store.close()
+
+
+def test_weekly_review_markdown_export_preserves_memory_metadata_and_content(
+    tmp_path: Path,
+) -> None:
+    store = MemoryStore(tmp_path / "weekly-review-markdown.sqlite3")
+    record = store.add(
+        "原始 Markdown：**不要改写**。\n第二行继续保留。",
+        title="发布方案",
+        tags=["发布", "设计"],
+        source_url="https://example.test/release-plan",
+        source_file="notes/release-plan.md",
+        source_conversation_id="conversation-42",
+        source_conversation_branch="branch-a",
+        created_at="2025-03-05T09:30:00+00:00",
+    )
+
+    server = HTTPServer(("127.0.0.1", 0), create_handler(store))
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        page = urlopen(base + "/weekly-review?week_start=2025-03-03").read().decode("utf-8")
+        assert 'id="weekly-review-export"' in page
+        assert 'href="/api/weekly-review?format=markdown"' in page
+        assert "exportParameters.set('format', 'markdown')" in page
+
+        markdown_query = urlencode(
+            {"week_start": "2025-03-03", "format": "markdown"}
+        )
+        with urlopen(base + "/api/weekly-review?" + markdown_query) as response:
+            markdown = response.read().decode("utf-8")
+            assert response.headers.get_content_type() == "text/markdown"
+            assert response.headers.get_content_charset() == "utf-8"
+            assert response.headers.get("Content-Disposition") == (
+                'attachment; filename="weekly-review.md"; '
+                "filename*=UTF-8''weekly-review.md"
+            )
+        assert "# 每周记忆回顾" in markdown
+        assert "回顾日期：2025-03-03 至 2025-03-09（含首尾）" in markdown
+        assert "共 1 条记忆" in markdown
+        assert "## 发布 · 1" in markdown
+        assert "## 设计 · 1" in markdown
+        assert "### 发布方案" in markdown
+        assert f"- **ID：** {record['id']}" in markdown
+        assert f"/records/{record['id']}" in markdown
+        assert "- **记录时间：** 2025-03-05T09:30:00+00:00" in markdown
+        assert "- **标签：** 发布、设计" in markdown
+        assert "- **来源网址：** https://example.test/release-plan" in markdown
+        assert "- **来源文件：** notes/release-plan.md" in markdown
+        assert "- **来源对话：** conversation-42" in markdown
+        assert "- **来源对话分支：** branch-a" in markdown
+        assert "原始 Markdown：**不要改写**。\n第二行继续保留。" in markdown
+        assert markdown.endswith("\n")
+
+        with urlopen(base + "/api/weekly-review?week_start=2025-03-03") as response:
+            review = json.load(response)
+        assert review["count"] == 1
+        assert review["items"][0]["content"] == record["content"]
+
+        empty_query = urlencode(
+            {"week_start": "2025-03-12", "format": "markdown"}
+        )
+        with urlopen(base + "/api/weekly-review?" + empty_query) as response:
+            empty_markdown = response.read().decode("utf-8")
+        assert "共 0 条记忆" in empty_markdown
+        assert "本周没有找到匹配的记忆。" in empty_markdown
+
+        try:
+            urlopen(base + "/api/weekly-review?week_start=not-a-date&format=markdown")
+        except HTTPError as error:
+            assert error.code == 400
+            assert error.headers.get_content_type() == "application/json"
+            assert "YYYY-MM-DD" in json.load(error)["error"]
+        else:
+            raise AssertionError("invalid week_start should return HTTP 400")
     finally:
         server.shutdown()
         server.server_close()

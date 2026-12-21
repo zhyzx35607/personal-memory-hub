@@ -349,11 +349,70 @@ def weekly_review(store: MemoryStore, week_start: str | date) -> dict[str, objec
     return generate_weekly_review(store, start, start + timedelta(days=6))
 
 
+def render_weekly_review_markdown(review: dict[str, object]) -> str:
+    """将周回顾渲染为保留原记忆正文的 Markdown 文档。"""
+    after = str(review.get("after") or "")
+    before = str(review.get("before") or "")
+    count = int(review.get("count", 0))
+    lines = [
+        "# 每周记忆回顾",
+        "",
+        f"回顾日期：{after} 至 {before}（含首尾）",
+        f"共 {count} 条记忆",
+    ]
+
+    for group in review.get("groups", []):
+        theme = str(group.get("theme") or "未分类")
+        group_count = int(group.get("count", 0))
+        lines.extend(["", f"## {theme} · {group_count}"])
+        for record in group.get("items", []):
+            identifier = record.get("id")
+            title = str(record.get("title") or f"记忆 #{identifier}")
+            created_at = record.get("created_at")
+            created_text = str(created_at) if created_at not in (None, "") else "（未知）"
+            tags = record.get("tags") or []
+            if isinstance(tags, str):
+                tags = [tags]
+            tag_text = "、".join(str(tag) for tag in tags if str(tag)) or "（无标签）"
+
+            lines.extend(
+                [
+                    "",
+                    f"### {title}",
+                    f"- **ID：** {identifier}",
+                    f"- **原记忆：** [打开原记忆详情](/records/{identifier})",
+                    f"- **记录时间：** {created_text}",
+                    f"- **标签：** {tag_text}",
+                ]
+            )
+            for field, label in (
+                ("source_url", "来源网址"),
+                ("source_file", "来源文件"),
+                ("source_conversation_id", "来源对话"),
+                ("source_conversation_branch", "来源对话分支"),
+            ):
+                value = record.get(field)
+                if value not in (None, ""):
+                    lines.append(f"- **{label}：** {value}")
+
+            content = record.get("content")
+            if content is None:
+                content = ""
+            lines.extend(["", "正文：", "", str(content)])
+
+    if count == 0:
+        lines.extend(["", "本周没有找到匹配的记忆。"])
+
+    markdown = "\n".join(lines)
+    return markdown if markdown.endswith("\n") else f"{markdown}\n"
+
+
 __all__ = [
     "daily_entries",
     "generate_weekly_review",
     "get_daily_review",
     "get_today_review",
+    "render_weekly_review_markdown",
     "update_today_review",
     "weekly_review",
 ]
