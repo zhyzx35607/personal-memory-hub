@@ -52,13 +52,20 @@ EMPTY_MESSAGE = "没有找到符合当前搜索条件的记忆。"
 
 def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
     environment = os.environ.copy()
-    environment["PYTHONPATH"] = os.pathsep.join(
-        part for part in (str(ROOT / "src"), environment.get("PYTHONPATH", "")) if part
-    )
+    environment.pop("PYTHONPATH", None)
     environment["PYTHONUTF8"] = "1"
     environment["TZ"] = "UTC"
     result = subprocess.run(
-        [sys.executable, "-m", "memory_hub", "--db", str(database), *arguments],
+        [
+            "uv",
+            "run",
+            "--project",
+            str(ROOT),
+            "memory-hub",
+            "--db",
+            str(database),
+            *arguments,
+        ],
         cwd=ROOT,
         env=environment,
         capture_output=True,
