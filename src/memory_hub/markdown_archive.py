@@ -58,9 +58,13 @@ def read_markdown_archive(path: str | Path) -> list[dict[str, object]]:
             label, raw_value = match.groups()
             value = _unescape(raw_value or "")
             if label == "Created":
-                record["created_at"] = value
+                if value != "未记录":
+                    record["created_at"] = value
             elif label == "Tags":
-                record["tags"] = [_unescape(tag.strip()) for tag in value.split(",") if tag.strip()]
+                if value != "无标签":
+                    record["tags"] = [
+                        _unescape(tag.strip()) for tag in value.split(",") if tag.strip()
+                    ]
             elif label == "Source URL":
                 record["source_url"] = value
             elif label == "Source file":
@@ -70,7 +74,8 @@ def read_markdown_archive(path: str | Path) -> list[dict[str, object]]:
             elif label == "Conversation branch":
                 record["source_conversation_branch"] = value
             elif label == "Source":
-                record["source"] = value
+                if value != "未记录":
+                    record["source"] = value
             cursor += 1
 
         if cursor < len(section) and section[cursor] == "":
