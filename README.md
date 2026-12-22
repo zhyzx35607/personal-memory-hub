@@ -794,16 +794,51 @@ memory-hub --db ./memory.sqlite3 export-markdown 12 18 --out 河岸步道.md
 
 ## 导出与备份
 
-普通导出适合分享或后续处理；可移植备份则包含全部记忆记录，可预览并恢复到另一 SQLite 数据库。普通 Markdown、JSON、CSV 导出只包含选中的记录，不提供还原数据库的功能。
+普通导出适合分享或后续处理；Markdown 归档备份用于把全部记忆恢复到另一 SQLite 数据库。普通 Markdown、JSON、CSV 导出只包含筛选出的记录，不能直接还原数据库。
 
-需要迁移设备或恢复 Markdown 记忆归档时，先从源数据库导出，再用正式 CLI 命令 `import-markdown-archive` 导入目标数据库。导入保留标题、正文、标签、记录时间和来源信息，不覆盖目标库已有记忆；结果会报告新增与跳过的数量。同一归档重复导入时，已导入的记录会被跳过，不会重复新增，因此可安全重试：
+### Markdown 归档恢复
+
+迁移设备或从空数据库恢复全部记录时，把源库、归档文件和目标库分开指定。`export --format markdown` 省略筛选条件时会导出源库中的全部记忆；目标库可以是尚不存在的新 SQLite 文件，`import-markdown-archive` 会创建它并写入归档中的有效记录。不要把目标路径指向仍在使用的源库，恢复前后都保留原 SQLite 文件：
 
 ```sh
-memory-hub --db ./旧设备.sqlite3 export --format markdown --out ./全部记忆.md
-memory-hub --db ./新设备.sqlite3 import-markdown-archive ./全部记忆.md
+source_db=./原始-memory.sqlite3
+target_db=./恢复后-memory.sqlite3
+archive=./backup/全部记忆-归档.md
+
+memory-hub --db "$source_db" export --format markdown --out "$archive"
+memory-hub --db "$target_db" import-markdown-archive "$archive"
+memory-hub --db "$target_db" search "要核对的关键词" --json
 ```
 
-归档应使用 `memory-hub export` 生成的 Markdown 格式。Markdown 归档便于跨数据库恢复；完整备份仍建议保留原 SQLite 数据库。
+首次导入两条有效记忆时，终端会类似显示：
+
+```text
+Markdown 归档导入完成：新增 2 条记忆，跳过 0 条。
+```
+
+再次执行同一导入命令时，已存在的两条记录不会重复写入：
+
+```text
+Markdown 归档导入完成：新增 0 条记忆，跳过 2 条。
+```
+
+`新增` 是本次写入目标库的新记录数，`跳过` 是目标库中已经存在的完全匹配记录数。重复判定会比较正文、标题、标签、记录时间以及来源网址、来源文件、会话 ID、会话分支等结构化来源字段；导入不会覆盖目标库已有记录。归档中的 ID 只用于信息展示，不会复用为目标库的 ID。
+
+需要机器可读的统计时，在导入命令末尾加 `--json`：
+
+```sh
+memory-hub --db "$target_db" import-markdown-archive "$archive" --json
+```
+
+JSON 至少包含 `added`、`skipped`、`records` 和 `items`：前两个字段是数量，`records` 列出本次新增记录的目标库编号和标题，`items` 则按归档记录给出 `added` 或 `skipped` 状态及对应编号和标题。
+
+归档格式有明确边界：
+
+- 只能把 `memory-hub export --format markdown` 生成的文件交给 `import-markdown-archive`；网页“导出 Markdown”、`export-markdown` 知识包、`import-markdown` 普通笔记导入，以及 JSON/CSV 普通导出都不是可恢复归档。
+- 文件按 UTF-8 读取，首行必须严格为 `# Memory Export`；每条记录还需要导出结构和 `### Content` 正文段落。空文件或缺少该标题会报错。
+- 格式合法但没有有效记录时，命令会正常结束并报告新增 0 条、跳过 0 条；无法识别或没有正文的记录不会被写入。
+
+导入会保留标题、正文、标签、`created_at`、来源网址、来源文件、来源会话 ID 和来源会话分支。Markdown 归档便于跨数据库恢复；完整备份仍建议保留原 SQLite 数据库。可复制运行的双库恢复演练见 [`examples/markdown_restore/README.md`](examples/markdown_restore/README.md)。
 
 ### 普通导出
 
@@ -1633,6 +1668,7 @@ uv run python scripts/smoke-inbox.py
 uv run python scripts/smoke-markdown-bundle.py
 uv run python scripts/smoke_memory_markdown_export.py
 uv run python scripts/smoke_memory_markdown_import.py
+uv run python scripts/smoke_memory_markdown_restore.py
 uv run python scripts/smoke_memory_source_context.py
 uv run python scripts/smoke_memory_correction.py
 python scripts/smoke_memory_timeline.py
@@ -1645,6 +1681,8 @@ uv run python scripts/smoke-reading-queue.py
 记忆 Markdown 导出冒烟脚本会在临时 SQLite 数据库中通过真实 CLI 验证全量导出、单标签筛选、标签与日期组合筛选和空结果文件，核对 Markdown 中的标题、正文、来源、标签和记录时间，并确认导出前后的 SQLite 记录快照完全一致。脚本不会改动默认数据库。
 
 `smoke_memory_markdown_import.py` 通过真实 CLI 导出并导入 Markdown 归档，再从隔离 SQLite 数据库核对导入内容、标签、来源和时间，同时验证已有记录保持不变及空归档提示；脚本会自动清理临时文件。
+
+`smoke_memory_markdown_restore.py` 通过真实 CLI 在隔离数据库中验证 `export --format markdown` 的全量归档、首次恢复新增、重复恢复跳过，以及正文、标签、记录时间和结构化来源元数据的保留；脚本会自动清理临时文件。
 
 `smoke_memory_source_context.py` 用真实 CLI 在临时 SQLite 数据库中写入两个来源的记录，检查搜索命中项位于同源列表中间或首尾时的标识与顺序，验证仅一条同源记录、无来源或编号不存在时的输出，并核对查询前后数据库中的数据。
 

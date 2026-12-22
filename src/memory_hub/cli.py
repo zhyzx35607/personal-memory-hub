@@ -176,6 +176,9 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--project", help="关联项目")
     add.add_argument("--inbox", action="store_true", help="保存为待整理事项")
     add.add_argument("--source-url", help="来源网址")
+    add.add_argument("--source-file", help="来源文件")
+    add.add_argument("--source-conversation-id", help="来源对话标识")
+    add.add_argument("--source-conversation-branch", help="来源对话分支")
     add.add_argument("--created-at", help="记忆记录时间（ISO-8601；省略时使用当前时间）")
     add.add_argument("--expires-on", type=_parse_export_date, help="记忆到期日期（YYYY-MM-DD）")
     _add_common_options(add)
@@ -4874,6 +4877,9 @@ def main(argv: list[str] | None = None) -> int:
                 project=args.project,
                 record_type="inbox" if args.inbox else "note",
                 source_url=args.source_url,
+                source_file=args.source_file,
+                source_conversation_id=args.source_conversation_id,
+                source_conversation_branch=args.source_conversation_branch,
                 created_at=args.created_at,
                 expires_on=args.expires_on,
             )
