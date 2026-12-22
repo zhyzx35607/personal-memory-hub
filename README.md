@@ -110,6 +110,74 @@ uv run python scripts/smoke_memory_period_review.py
 uv run python scripts/smoke_memory_markdown_export.py
 ```
 
+#### 手动演练：中文样例与组合筛选
+
+下面的演练只使用临时 SQLite 数据库和虚构的中文内容，不会读取或修改默认个人数据库。三条样例分别覆盖标签、来源网址、记录时间和正文；第二条会被日期范围排除，第三条会被标签排除：
+
+```sh
+(
+  set -eu
+  demo_dir="$(mktemp -d "${TMPDIR:-/tmp}/memory-export-demo.XXXXXX")"
+  trap 'rm -rf "$demo_dir"' EXIT
+  db="$demo_dir/memories.sqlite3"
+  before_db="$demo_dir/memories-before-export.sqlite3"
+  all_md="$demo_dir/all.md"
+  selected_md="$demo_dir/research-june.md"
+  empty_md="$demo_dir/empty.md"
+
+  uv run memory-hub --db "$db" add \
+    "记录河岸步道的春季开放时间，出发前确认北门是否开放。" \
+    --title "河岸步道开放时间" --tag "研究" --tag "出行" \
+    --source-url "https://example.com/river-walk" \
+    --created-at "2026-06-12T09:00:00+00:00"
+  uv run memory-hub --db "$db" add \
+    "整理秋季步道安排，建议避开周末人流高峰。" \
+    --title "秋季步道安排" --tag "研究" \
+    --source-url "https://example.com/river-walk/autumn" \
+    --created-at "2026-09-12T09:00:00+00:00"
+  uv run memory-hub --db "$db" add \
+    "周末采购清单：带上可重复使用的购物袋。" \
+    --title "周末采购清单" --tag "生活" \
+    --source-url "https://example.com/shopping" \
+    --created-at "2026-06-15T10:30:00+00:00"
+
+  cp "$db" "$before_db"
+  uv run memory-hub --db "$db" export \
+    --format markdown --out "$all_md"
+  uv run memory-hub --db "$db" export \
+    --tag "研究" --after 2026-06-01 --before 2026-06-30 \
+    --format markdown --out "$selected_md"
+  uv run memory-hub --db "$db" export \
+    --tag "不存在的标签" --format markdown --out "$empty_md"
+
+  all_count="$(grep -c '^## ' "$all_md")"
+  selected_count="$(grep -c '^## ' "$selected_md")"
+  test "$all_count" -eq 3
+  test "$selected_count" -eq 1
+  grep -Fq '河岸步道开放时间' "$selected_md"
+  if grep -Fq '秋季步道安排' "$selected_md" || grep -Fq '周末采购清单' "$selected_md"; then
+    printf '筛选结果包含了不应出现的记忆。\n' >&2
+    exit 1
+  fi
+  cmp "$before_db" "$db"
+
+  printf '\n--- 导出数量（全量 3 条，筛选 1 条）---\n'
+  printf '全量：%s\n筛选：%s\n' "$all_count" "$selected_count"
+  printf '\n--- 日期和标签筛选结果（应只有 1 条）---\n'
+  sed -n '1,80p' "$selected_md"
+  printf '\n--- 空结果提示 ---\n'
+  grep -nF '未找到符合条件的记忆。' "$empty_md"
+)
+```
+
+脚本会断言全量文件包含 3 条记忆，`research-june.md` 只包含“河岸步道开放时间”这 1 条，并用 `cmp` 确认导出前后的 SQLite 字节内容未变；筛选结果中应能看到标题、完整正文、`研究`/`出行` 标签、来源网址和记录时间。Markdown 文件原文会对特殊字符加反斜杠，例如来源网址显示为 `https://example\.com/river\-walk`，记录时间显示为 `2026\-06\-12T09:00:00\+00:00`；渲染 Markdown 后会显示为正常的网址和时间。`empty.md` 应包含“未找到符合条件的记忆。”。这里没有加 `--confirm`，因为演练需要自动写出空结果文件；有匹配结果时加 `--confirm` 会先预览记录并等待输入 `y` 或“是”后写入文件，而空结果即使加了 `--confirm` 也只会提示未找到结果、不创建导出文件。
+
+除了上面的可读演练，还可以运行另一个隔离检查，验证关键词、标签、日期和来源的组合筛选及空结果：
+
+```sh
+uv run python scripts/smoke_export_selected_memories.py
+```
+
 只想快速生成自己的 Markdown 文件时，可复制下面的命令。它会新增一条带标签的记忆并将匹配内容写入 `quickstart-export.md`：
 
 ```sh
