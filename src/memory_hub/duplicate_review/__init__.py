@@ -90,6 +90,75 @@ def _similar_excerpt(record: dict[str, object], other: dict[str, object]) -> str
     return best
 
 
+def find_similar_records(
+    store: MemoryStore,
+    text: str,
+    threshold: float = 0.30,
+    limit: int = 10,
+) -> list[dict[str, object]]:
+    """Return notes most similar to text without changing review state."""
+    if (
+        isinstance(threshold, bool)
+        or not isinstance(threshold, (int, float))
+        or not math.isfinite(threshold)
+        or not 0 <= threshold <= 1
+    ):
+        raise ValueError("相似度阈值必须在 0 到 1 之间")
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+        raise ValueError("结果数量必须是非负整数")
+    if not isinstance(text, str):
+        raise TypeError("相似记忆文本必须是字符串")
+    if limit == 0 or not text.strip():
+        return []
+
+    query_record: dict[str, object] = {"content": text}
+    query_tokens = _tokens(query_record)
+    if not query_tokens:
+        return []
+
+    with store._connection() as connection:
+        rows = connection.execute(
+            """SELECT id, title, content, created_at, source_url, source_file,
+                      source_conversation_id, source_conversation_branch, folder_path
+               FROM notes WHERE record_type = 'note' ORDER BY id"""
+        ).fetchall()
+        records = [dict(row) for row in rows]
+
+    token_sets = [_tokens(record) for record in records]
+    count = len(records)
+    document_frequency = Counter(token for tokens in token_sets for token in tokens)
+    for token in query_tokens:
+        document_frequency.setdefault(token, 0)
+    idf = {
+        token: math.log(1 + count / (1 + frequency)) + 1
+        for token, frequency in document_frequency.items()
+    }
+    matches: list[tuple[float, int, dict[str, object]]] = []
+    for record, record_tokens in zip(records, token_sets):
+        score = _similarity(query_tokens, record_tokens, idf)
+        if score < threshold:
+            continue
+        matches.append((score, int(record["id"]), record))
+    matches.sort(key=lambda match: (-match[0], match[1]))
+
+    results: list[dict[str, object]] = []
+    for score, record_id, record in matches[:limit]:
+        results.append({
+            "id": record_id,
+            "title": record["title"],
+            "content": record["content"],
+            "created_at": record["created_at"],
+            "source_url": record.get("source_url"),
+            "source_file": record.get("source_file"),
+            "source_conversation_id": record.get("source_conversation_id"),
+            "source_conversation_branch": record.get("source_conversation_branch"),
+            "folder_path": record.get("folder_path"),
+            "score": round(score, 4),
+            "snippet": _similar_excerpt(record, query_record),
+        })
+    return results
+
+
 def find_groups(
     store: MemoryStore,
     threshold: float = 0.48,
