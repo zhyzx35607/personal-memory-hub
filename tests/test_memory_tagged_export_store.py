@@ -54,3 +54,13 @@ def test_multi_tag_markdown_export_is_read_only_and_includes_full_memories(
     assert "Planning only" not in markdown
     assert "Research only" not in markdown
     assert _memory_snapshot(database) == before_export
+
+
+def test_markdown_untagged_placeholder_is_opt_in() -> None:
+    records = [{"id": 1, "title": "Untagged", "tags": []}]
+
+    markdown = render_markdown(records)
+    shareable_markdown = render_markdown(records, show_untagged_placeholder=True)
+
+    assert "**Tags:**" not in markdown
+    assert "- **Tags:** 无标签" in shareable_markdown

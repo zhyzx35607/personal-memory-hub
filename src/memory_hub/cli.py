@@ -312,6 +312,11 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("--format", type=_parse_export_format, choices=("markdown", "json", "csv"),
                         default="markdown",
                         help="导出格式可选 markdown、json 或 csv，默认使用 markdown")
+    export.add_argument(
+        "--show-untagged-placeholder",
+        action="store_true",
+        help="在 Markdown 中为无标签记忆显示“无标签”占位",
+    )
     export.add_argument("--out", "--output", dest="out", type=Path,
                         help="导出文件路径；省略时输出到标准输出")
     export.add_argument("--confirm", action="store_true",
@@ -3722,7 +3727,11 @@ def _run_export(args: argparse.Namespace, db_path: str | Path) -> int:
 
     store: MemoryStore | None = None
     try:
-        store = MemoryStore(db_path, read_only=True)
+        database_path = str(db_path)
+        if database_path == ":memory:" or not Path(database_path).expanduser().exists():
+            store = MemoryStore(":memory:")
+        else:
+            store = MemoryStore(db_path, read_only=True)
         records = export_memories(
             store,
             query=query,
@@ -3751,7 +3760,10 @@ def _run_export(args: argparse.Namespace, db_path: str | Path) -> int:
         elif args.format == "csv":
             rendered = _render_export_csv(records)
         else:
-            rendered = render_markdown(records)
+            rendered = render_markdown(
+                records,
+                show_untagged_placeholder=args.show_untagged_placeholder,
+            )
 
         if not records:
             print("没有找到符合条件的记忆。", file=sys.stderr)
@@ -4544,6 +4556,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("关键词只能使用位置参数或 --query 指定一次")
     if args.command == "export" and any(not tag.strip() for tag in args.tag):
         parser.error("--tag 不能为空")
+    if args.command == "export" and args.show_untagged_placeholder:
+        if args.topic is not None:
+            parser.error("--show-untagged-placeholder 不适用于主题导出")
+        if args.format != "markdown":
+            parser.error("--show-untagged-placeholder 仅支持 Markdown 格式")
     if args.command == "export" and args.topic is not None:
         if not args.topic.strip():
             parser.error("--topic 不能为空")

@@ -178,6 +178,7 @@ def run_smoke() -> None:
             "export",
             "--format",
             "markdown",
+            "--show-untagged-placeholder",
             "--out",
             str(markdown_all_destination),
         )

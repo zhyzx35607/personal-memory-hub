@@ -95,7 +95,11 @@ def _escape_markdown(value: object) -> str:
     return re.sub(r"([\\`*_{}\[\]()#+\-.!|<>])", r"\\\1", text)
 
 
-def render_markdown(records: Iterable[Mapping[str, object]]) -> str:
+def render_markdown(
+    records: Iterable[Mapping[str, object]],
+    *,
+    show_untagged_placeholder: bool = False,
+) -> str:
     """Render normalized memory records as a readable Markdown document."""
     records = list(records)
     sections = ["# Memory Export"]
@@ -113,8 +117,9 @@ def render_markdown(records: Iterable[Mapping[str, object]]) -> str:
         sections.append(f"- **Created:** {_escape_markdown(created_at)}")
 
         tags = _as_tags(record.get("tags"))
-        escaped_tags = ", ".join(_escape_markdown(tag) for tag in tags) or "无标签"
-        sections.append(f"- **Tags:** {escaped_tags}")
+        if tags or show_untagged_placeholder:
+            escaped_tags = ", ".join(_escape_markdown(tag) for tag in tags) or "无标签"
+            sections.append(f"- **Tags:** {escaped_tags}")
 
         source_fields = (
             ("source_url", "Source URL"),
