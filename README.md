@@ -740,7 +740,17 @@ memory-hub export --id 12 18 --format markdown --out ./backup/河岸步道.md
 memory-hub export --tag 旅行 --tag 亲子 --format markdown --out ./backup/亲子旅行记忆.md
 ```
 
-运行 `python scripts/smoke_memory_tagged_export.py` 可使用隔离的临时 SQLite 数据库，通过真实 CLI 验证多标签 Markdown 导出、无匹配结果提示、导出文件可读取，以及源记忆数据保持不变。
+可运行以下命令生成可查看的多标签导出样例。数据库使用临时目录并在脚本结束时清理，导出文件保存在 `examples/tagged_export/output/`。
+
+```sh
+UV_PROJECT_ENVIRONMENT="${TMPDIR:-/tmp}/memory-hub-tagged-export-env" uv run --locked --group dev python examples/tagged_export/prepare.py
+```
+
+样例说明和自定义输出目录用法见 [`examples/tagged_export/README.md`](examples/tagged_export/README.md)。运行下面的冒烟脚本则会在隔离的临时 SQLite 数据库中，通过真实 CLI 验证多标签 Markdown/JSON 导出、空结果行为、导出文件可读取，以及源记忆数据保持不变：
+
+```sh
+UV_PROJECT_ENVIRONMENT="${TMPDIR:-/tmp}/memory-hub-tagged-export-env" uv run --locked --group dev python scripts/smoke_memory_tagged_export.py
+```
 
 `export` 支持可选的位置关键词或 `--query`（二者只能选一种）、可重复的 `--id ID` 和 `--tag`、`--person`、`--project`、`--source`、`--folder`、`--after`、`--before`、`--format markdown|json|csv` 与 `--out`；指定其他数据库时，可在子命令前加 `--db PATH`。关键词、编号、标签、人物、项目、来源、书签文件夹和日期条件可以组合使用；来源会匹配网址、来源文件名、会话标识或会话分支，日期范围的起止日期均包含在内，并按记忆的记录日期筛选。省略 `--out` 时，内容会输出到终端。下面的例子将筛选结果保存为 Markdown 文件：
 
@@ -754,7 +764,7 @@ memory-hub export "河岸步道" --tag 旅行 --source example.com --after 2026-
 memory-hub --db ./memory.sqlite3 export '关键词' --source '来源' --after 2026-06-01 --before 2026-06-30 --out ./复盘包.md --confirm
 ```
 
-`--after` 和 `--before` 按记忆的记录日期筛选，起始与结束边界均包含在内。日期范围筛选导出的 Markdown 会保留记忆正文、标签和记录时间（以及来源）；未使用 `--confirm` 时，即使没有匹配项也会生成文件并显示“未找到符合条件的记忆”，使用 `--confirm` 时则不会创建文件。运行 `python scripts/smoke_memory_date_export.py` 可在临时数据库中验证日期边界、Markdown 内容及空结果提示。JSON 会保留记录编号、标题、正文、标签及可用的来源和记录时间等元数据。未指定筛选条件时导出全部记忆，或只指定一个标签时导出该标签下的全部记忆。`--out` 仅将导出内容写入目标文件，不会更改源数据库，也不能覆盖 SQLite 数据库文件。也可以将相同筛选条件导出为 JSON：
+`--after` 和 `--before` 按记忆的记录日期筛选，起始与结束边界均包含在内。日期范围筛选导出的 Markdown 会保留记忆正文、标签和记录时间（以及来源）；无标签记录默认省略标签行，可加 `--show-untagged-placeholder` 在 Markdown 中明确显示“无标签”。未使用 `--confirm` 时，即使没有匹配项也会生成文件并显示“未找到符合条件的记忆”，使用 `--confirm` 时则不会创建文件。运行 `python scripts/smoke_memory_date_export.py` 可在临时数据库中验证日期边界、Markdown 内容及空结果提示。JSON 会保留记录编号、标题、正文、标签及可用的来源和记录时间等元数据。未指定筛选条件时导出全部记忆，或只指定一个标签时导出该标签下的全部记忆。`--out` 仅将导出内容写入目标文件，不会更改源数据库，也不能覆盖 SQLite 数据库文件。也可以将相同筛选条件导出为 JSON：
 
 ```sh
 memory-hub export "河岸步道" --tag 旅行 --after 2026-06-01 --before 2026-06-30 --format json --out ./backup/六月旅行记忆.json

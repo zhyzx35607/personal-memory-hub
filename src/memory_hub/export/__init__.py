@@ -95,7 +95,11 @@ def _escape_markdown(value: object) -> str:
     return re.sub(r"([\\`*_{}\[\]()#+\-.!|<>])", r"\\\1", text)
 
 
-def render_markdown(records: Iterable[Mapping[str, object]]) -> str:
+def render_markdown(
+    records: Iterable[Mapping[str, object]],
+    *,
+    show_untagged_placeholder: bool = False,
+) -> str:
     """Render normalized memory records as a readable Markdown document."""
     records = list(records)
     sections = ["# Memory Export"]
@@ -109,13 +113,12 @@ def render_markdown(records: Iterable[Mapping[str, object]]) -> str:
         sections.extend(["", f"## {_escape_markdown(title)}", ""])
         sections.append(f"- **ID:** {_escape_markdown(memory_id)}")
 
-        created_at = record.get("created_at")
-        if created_at not in (None, ""):
-            sections.append(f"- **Created:** {_escape_markdown(created_at)}")
+        created_at = _single_line(record.get("created_at")) or "未记录"
+        sections.append(f"- **Created:** {_escape_markdown(created_at)}")
 
         tags = _as_tags(record.get("tags"))
-        if tags:
-            escaped_tags = ", ".join(_escape_markdown(tag) for tag in tags)
+        if tags or show_untagged_placeholder:
+            escaped_tags = ", ".join(_escape_markdown(tag) for tag in tags) or "无标签"
             sections.append(f"- **Tags:** {escaped_tags}")
 
         source_fields = (
@@ -126,12 +129,13 @@ def render_markdown(records: Iterable[Mapping[str, object]]) -> str:
         )
         rendered_sources = False
         for field, label in source_fields:
-            source = record.get(field)
-            if source not in (None, ""):
+            source = _single_line(record.get(field))
+            if source:
                 sections.append(f"- **{label}:** {_escape_markdown(source)}")
                 rendered_sources = True
-        if not rendered_sources and record.get("source") not in (None, ""):
-            sections.append(f"- **Source:** {_escape_markdown(record['source'])}")
+        if not rendered_sources:
+            source = _single_line(record.get("source")) or "未记录"
+            sections.append(f"- **Source:** {_escape_markdown(source)}")
 
         content = record.get("content")
         if content is None:
@@ -139,7 +143,8 @@ def render_markdown(records: Iterable[Mapping[str, object]]) -> str:
         if content not in (None, ""):
             sections.extend(["", "### Content", "", str(content)])
 
-    return "\n".join(sections).rstrip() + "\n"
+    rendered = "\n".join(sections)
+    return rendered if rendered.endswith("\n") else f"{rendered}\n"
 
 
 def render_topic_handoff_markdown(

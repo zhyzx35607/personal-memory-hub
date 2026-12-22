@@ -1,0 +1,17 @@
+[
+  {
+    "id": 1,
+    "title": "城市步道地图发布检查",
+    "content": "发布前确认地图图例、无障碍路线和开放数据说明均已校对。",
+    "tags": [
+      "发布",
+      "项目"
+    ],
+    "source": "https://example.org/trails/release-checklist",
+    "source_url": "https://example.org/trails/release-checklist",
+    "source_file": null,
+    "source_conversation_id": null,
+    "source_conversation_branch": null,
+    "created_at": "2026-06-18T10:30:00+00:00"
+  }
+]
