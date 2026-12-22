@@ -70,7 +70,7 @@ def test_source_context_api_honors_limit_and_rejects_invalid_limits(tmp_path) ->
         source_url=source_url,
         created_at="2026-05-01T09:00:00+00:00",
     )
-    middle = store.add(
+    store.add(
         "Middle record from the source.",
         source_url=source_url,
         created_at="2026-05-01T09:30:00+00:00",
