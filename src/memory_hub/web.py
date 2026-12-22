@@ -6474,19 +6474,32 @@ def create_handler(
                 and parts[:2] == ["api", "memories"]
                 and parts[3] == "source-context"
             ):
-                context = store.source_context(unquote(parts[2]))
-                if context is None:
-                    self._json(404, {"error": "找不到记忆"})
-                elif context.get("source_field") is None or context.get("source_value") is None:
-                    self._json(
-                        200,
-                        {
-                            **context,
-                            "message": "该记忆没有来源信息，无法查找同源记录。",
-                        },
-                    )
-                else:
-                    self._json(200, context)
+                values = parse_qs(parsed.query, keep_blank_values=True)
+                try:
+                    raw_limits = values.get("limit")
+                    if raw_limits is None:
+                        limit = None
+                    elif len(raw_limits) != 1:
+                        raise ValueError("展示数量只能指定一次")
+                    elif not raw_limits[0].isascii() or not raw_limits[0].isdigit():
+                        raise ValueError("展示数量必须是 1 到 500 之间的整数")
+                    else:
+                        limit = int(raw_limits[0])
+                    context = store.source_context(unquote(parts[2]), limit=limit)
+                    if context is None:
+                        self._json(404, {"error": "找不到记忆"})
+                    elif context.get("source_field") is None or context.get("source_value") is None:
+                        self._json(
+                            200,
+                            {
+                                **context,
+                                "message": "该记忆没有来源信息，无法查找同源记录。",
+                            },
+                        )
+                    else:
+                        self._json(200, context)
+                except (ValueError, TypeError) as error:
+                    self._json(400, {"error": str(error)})
                 return
             if len(parts) == 4 and parts[:2] == ["api", "records"] and parts[3] == "version-diff":
                 raw_memory_id = unquote(parts[2])

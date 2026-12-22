@@ -1033,8 +1033,10 @@ class MemoryStore:
         include_superseded: bool = False,
     ) -> list[dict[str, object]]:
         """Find memory records with relevance ranking and optional metadata filters."""
-        if limit is not None and not 1 <= limit <= 500:
-            raise ValueError("每页数量必须在 1 到 500 之间")
+        if limit is not None and (
+            isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500
+        ):
+            raise ValueError("展示数量必须是 1 到 500 之间的整数")
         normalized_date_basis = date_basis.strip().casefold()
         if normalized_date_basis not in {"capture", "occurrence"}:
             raise ValueError("日期依据必须是 capture（记录日期）或 occurrence（事件日期）")
@@ -1543,8 +1545,10 @@ class MemoryStore:
 
         Memories without an occurrence date use their capture date in occurrence mode.
         """
-        if limit is not None and not 1 <= limit <= 500:
-            raise ValueError("每页数量必须在 1 到 500 之间")
+        if limit is not None and (
+            isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500
+        ):
+            raise ValueError("展示数量必须是 1 到 500 之间的整数")
         normalized_basis = basis.strip().casefold()
         normalized_basis = {
             "captured": "capture",
@@ -2207,8 +2211,14 @@ class MemoryStore:
             ).fetchall()
             return [self._note(row, connection) for row in rows]
 
-    def source_context(self, memory_id: int | str) -> dict[str, object] | None:
+    def source_context(
+        self, memory_id: int | str, limit: int | None = None
+    ) -> dict[str, object] | None:
         """Return a memory and records with the same nonempty source identifier."""
+        if limit is not None and (
+            isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500
+        ):
+            raise ValueError("展示数量必须是 1 到 500 之间的整数")
         try:
             identifier = int(memory_id)
         except (TypeError, ValueError):
@@ -2233,11 +2243,23 @@ class MemoryStore:
             if source_field is None:
                 rows = [hit]
             else:
-                rows = connection.execute(
-                    f"SELECT * FROM notes WHERE {source_field} = ? "
-                    "ORDER BY created_at DESC, id DESC",
-                    (source_value,),
-                ).fetchall()
+                order = "ORDER BY created_at DESC, id DESC"
+                if limit is None:
+                    rows = connection.execute(
+                        f"SELECT * FROM notes WHERE {source_field} = ? {order}",
+                        (source_value,),
+                    ).fetchall()
+                else:
+                    rows = connection.execute(
+                        f"SELECT * FROM notes WHERE {source_field} = ? AND id != ? "
+                        f"{order} LIMIT ?",
+                        (source_value, identifier, limit - 1),
+                    ).fetchall()
+                    rows.append(hit)
+                    rows.sort(
+                        key=lambda row: (row["created_at"], row["id"]),
+                        reverse=True,
+                    )
 
             return {
                 "source_field": source_field,

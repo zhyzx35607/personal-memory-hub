@@ -80,9 +80,11 @@ def _parse_positive_limit(value: str) -> int:
     try:
         limit = int(value)
     except ValueError as error:
-        raise argparse.ArgumentTypeError("数量必须是正整数") from error
-    if limit < 1:
-        raise argparse.ArgumentTypeError("数量必须是正整数")
+        raise argparse.ArgumentTypeError(
+            "展示数量必须是 1 到 500 之间的整数"
+        ) from error
+    if not 1 <= limit <= 500:
+        raise argparse.ArgumentTypeError("展示数量必须是 1 到 500 之间的整数")
     return limit
 
 
@@ -552,6 +554,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     source_context.add_argument(
         "id", type=_parse_positive_id, metavar="记忆编号", help="要查看来源上下文的记忆编号"
+    )
+    source_context.add_argument(
+        "--limit", type=_parse_positive_limit, default=None, metavar="数量",
+        help="最多显示同源记忆数量（1 到 500；默认：全部）",
     )
     _add_common_options(source_context)
 
@@ -1938,7 +1944,7 @@ def _source_context_not_found(memory_id: int) -> int:
 
 
 def _run_source_context(args: argparse.Namespace, store: MemoryStore) -> int:
-    context = store.source_context(args.id)
+    context = store.source_context(args.id, limit=getattr(args, "limit", None))
     if context is None:
         return _source_context_not_found(args.id)
 

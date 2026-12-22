@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sqlite3
 import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
 SHARED_SOURCE = "https://example.org/source-context/trail-notice"
@@ -34,6 +36,37 @@ def run_cli(database: Path, *arguments: str) -> subprocess.CompletedProcess[str]
         check=False,
     )
     return result
+
+
+def run_logged_command(
+    command: Sequence[str], *, cwd: Path, environment: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    result = subprocess.run(
+        list(command),
+        cwd=cwd,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    print(f"$ {shlex.join(command)}")
+    print(f"exit code: {result.returncode}")
+    for label, output in (("stdout", result.stdout), ("stderr", result.stderr)):
+        print(f"{label}:")
+        if output:
+            print(output, end="" if output.endswith("\n") else "\n")
+        else:
+            print("(empty)")
+    return result
+
+
+def require_logged_success(
+    result: subprocess.CompletedProcess[str], command: str
+) -> str:
+    if result.returncode:
+        raise RuntimeError(f"命令失败（{command}，退出码 {result.returncode}）。")
+    return result.stdout
 
 
 def add_memory(
@@ -231,6 +264,184 @@ def run_smoke() -> None:
     assert not Path(directory).exists(), "临时数据库目录未清理"
 
 
+def run_cold_start_smoke() -> None:
+    temporary_root = os.environ.get("TMPDIR")
+    with TemporaryDirectory(
+        prefix="memory-hub-source-context-cold-start-",
+        dir=temporary_root or None,
+    ) as directory:
+        temporary_directory = Path(directory)
+        database = temporary_directory / "memories.sqlite3"
+        fixture_directory = temporary_directory / "markdown-sources"
+        trail_directory = fixture_directory / "trail"
+        visitor_directory = fixture_directory / "visitor-center"
+        trail_directory.mkdir(parents=True)
+        visitor_directory.mkdir(parents=True)
+
+        trail_file = trail_directory / "2026-12-22-trail-notice.md"
+        visitor_file = visitor_directory / "2026-12-22-visitor-notice.md"
+        trail_content = f"# 步道通知\n\n步道来源记录包含搜索词：{QUERY}，东门早上八点开放。"
+        visitor_content = f"# 游客中心通知\n\n游客中心来源记录包含搜索词：{QUERY}，服务台在一楼。"
+        trail_file.write_text(f"{trail_content}\n", encoding="utf-8")
+        visitor_file.write_text(
+            f"{visitor_content}\n", encoding="utf-8"
+        )
+
+        virtual_environment = temporary_directory / "venv"
+        environment = os.environ.copy()
+        environment["PYTHONUTF8"] = "1"
+        environment["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
+        create_environment = run_logged_command(
+            [sys.executable, "-m", "venv", str(virtual_environment)],
+            cwd=ROOT,
+            environment=environment,
+        )
+        require_logged_success(create_environment, "python -m venv")
+
+        if os.name == "nt":
+            virtual_python = virtual_environment / "Scripts" / "python.exe"
+            entry_point = virtual_environment / "Scripts" / "memory-hub.exe"
+        else:
+            virtual_python = virtual_environment / "bin" / "python"
+            entry_point = virtual_environment / "bin" / "memory-hub"
+
+        install_result = run_logged_command(
+            [
+                str(virtual_python),
+                "-m",
+                "pip",
+                "install",
+                "--no-deps",
+                str(ROOT),
+            ],
+            cwd=ROOT,
+            environment=environment,
+        )
+        require_logged_success(install_result, "pip install memory-hub")
+        assert entry_point.is_file(), f"未安装 memory-hub 命令入口：{entry_point}"
+
+        import_result = run_logged_command(
+            [
+                str(entry_point),
+                "--db",
+                str(database),
+                "import-markdown",
+                str(fixture_directory),
+                "--yes",
+                "--json",
+            ],
+            cwd=ROOT,
+            environment=environment,
+        )
+        imported_records = json.loads(
+            require_logged_success(import_result, "import-markdown")
+        )
+        assert isinstance(imported_records, list) and len(imported_records) == 2, (
+            imported_records
+        )
+        expected_sources = {
+            "trail/2026-12-22-trail-notice.md": trail_content,
+            "visitor-center/2026-12-22-visitor-notice.md": visitor_content,
+        }
+        for source_file, content in expected_sources.items():
+            records = [
+                record
+                for record in imported_records
+                if record.get("source_file") == source_file
+            ]
+            assert len(records) == 1, imported_records
+            assert records[0].get("content") == content, imported_records
+            assert records[0].get("status") == "added", imported_records
+
+        search_result = run_logged_command(
+            [str(entry_point), "--db", str(database), "search", QUERY, "--json"],
+            cwd=ROOT,
+            environment=environment,
+        )
+        search_records = json.loads(
+            require_logged_success(search_result, f"search {QUERY}")
+        )
+        assert isinstance(search_records, list) and len(search_records) == 2, (
+            search_records
+        )
+        for source_file, content in expected_sources.items():
+            matching_records = [
+                record
+                for record in search_records
+                if record.get("source_file") == source_file
+                and record.get("content") == content
+            ]
+            assert len(matching_records) == 1, search_records
+
+        hit = search_records[0]
+        hit_id = int(hit["id"])
+        hit_source = str(hit["source_file"])
+        other_source_content = next(
+            content for source, content in expected_sources.items() if source != hit_source
+        )
+        context_result = run_logged_command(
+            [str(entry_point), "--db", str(database), "source-context", str(hit_id)],
+            cwd=ROOT,
+            environment=environment,
+        )
+        context_output = require_logged_success(
+            context_result, f"source-context {hit_id}"
+        )
+        assert f"来源上下文（记忆 #{hit_id}）" in context_output, context_output
+        assert "来源字段：source_file" in context_output, context_output
+        assert f"来源值：{hit_source}" in context_output, context_output
+        assert f"【当前命中项】 #{hit_id}" in context_output, context_output
+        assert str(hit["content"]) in context_output, context_output
+        assert other_source_content not in context_output, context_output
+
+        legacy_content = "没有来源信息的旧式独立备忘。"
+        add_result = run_logged_command(
+            [
+                str(entry_point),
+                "--db",
+                str(database),
+                "add",
+                legacy_content,
+                "--json",
+            ],
+            cwd=ROOT,
+            environment=environment,
+        )
+        legacy_record = json.loads(require_logged_success(add_result, "add legacy note"))
+        legacy_id = int(legacy_record["id"])
+        legacy_context_result = run_logged_command(
+            [
+                str(entry_point),
+                "--db",
+                str(database),
+                "source-context",
+                str(legacy_id),
+            ],
+            cwd=ROOT,
+            environment=environment,
+        )
+        legacy_context = require_logged_success(
+            legacy_context_result, f"source-context {legacy_id}"
+        )
+        assert "该记忆没有来源信息，无法查找同源记录。" in legacy_context
+        assert legacy_content in legacy_context
+
+    assert not Path(directory).exists(), "冷启动临时目录未清理"
+
+
 if __name__ == "__main__":
-    run_smoke()
-    print("记忆同来源上下文真实 CLI 冒烟验证通过。")
+    import argparse
+
+    argument_parser = argparse.ArgumentParser(description=__doc__)
+    argument_parser.add_argument(
+        "--cold-start",
+        action="store_true",
+        help="在 TMPDIR 下创建虚拟环境并测试已安装的 CLI 入口",
+    )
+    arguments = argument_parser.parse_args()
+    if arguments.cold_start:
+        run_cold_start_smoke()
+        print("记忆同来源上下文冷启动 CLI 冒烟验证通过。")
+    else:
+        run_smoke()
+        print("记忆同来源上下文真实 CLI 冒烟验证通过。")

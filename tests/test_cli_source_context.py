@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from memory_hub import cli
 from memory_hub.store import MemoryStore
 
@@ -68,6 +70,59 @@ def test_source_context_json_returns_the_store_context(tmp_path: Path, capsys) -
 
     assert result == 0
     assert json.loads(capsys.readouterr().out) == expected
+
+
+def test_source_context_limit_truncates_records_in_cli_output(
+    tmp_path: Path, capsys
+) -> None:
+    database = tmp_path / "source-context-limit.sqlite3"
+    store = MemoryStore(database)
+    try:
+        source = "chat-export.json"
+        oldest = store.add(
+            "最早的同源正文。",
+            source_file=source,
+            created_at="2026-05-01T09:00:00+00:00",
+        )
+        store.add(
+            "中间的同源正文。",
+            source_file=source,
+            created_at="2026-05-01T09:30:00+00:00",
+        )
+        newest = store.add(
+            "最新的同源正文。",
+            source_file=source,
+            created_at="2026-05-01T10:00:00+00:00",
+        )
+    finally:
+        store.close()
+
+    result = cli.main([
+        "source-context", str(oldest["id"]), "--limit", "2",
+        "--db", str(database), "--json",
+    ])
+
+    assert result == 0
+    output = json.loads(capsys.readouterr().out)
+    assert [record["id"] for record in output["records"]] == [
+        newest["id"], oldest["id"]
+    ]
+
+
+def test_source_context_rejects_limits_outside_supported_range(
+    tmp_path: Path, capsys
+) -> None:
+    database = tmp_path / "source-context-invalid-limit.sqlite3"
+
+    for limit in ("0", "501"):
+        with pytest.raises(SystemExit) as error:
+            cli.main([
+                "source-context", "1", "--limit", limit, "--db", str(database),
+            ])
+
+        assert error.value.code == 2
+        assert "展示数量必须是 1 到 500 之间的整数" in capsys.readouterr().err
+    assert not database.exists()
 
 
 def test_source_context_with_only_the_hit_shows_chinese_hint(tmp_path: Path, capsys) -> None:
