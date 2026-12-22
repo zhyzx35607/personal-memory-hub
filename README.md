@@ -88,18 +88,18 @@ uv run memory-hub period-review --week 2026-12-16 --timezone Asia/Shanghai
 uv run memory-hub period-review --week 2026-12-16 --timezone Asia/Shanghai --format markdown --out ./weekly-review.md
 ```
 
-自选日期范围使用 `--from` 和 `--to`，两端日期均包含在内；也可组合关键词、标签和来源筛选。默认在终端按日期分组显示完整正文与来源；`--format markdown --out PATH` 可导出 Markdown，`--format json` 可输出结构化结果：
+自选日期范围使用 `--from` 和 `--to`，两端日期均包含在内，也可组合关键词、标签和来源筛选。默认按日期分组显示完整正文与来源；`--format markdown` 可输出便于回顾的 Markdown，`--out` 路径可选（省略时显示在终端），`--format json` 可输出结构化结果：
 
 ```sh
-uv run memory-hub period-review --from 2026-12-01 --to 2026-12-07
+uv run memory-hub period-review --from 2026-12-01 --to 2026-12-07 --format markdown
 uv run memory-hub period-review --from 2026-12-01 --to 2026-12-07 \
-  --tag 阅读 --source example.com --format markdown --out ./period-review.md
+  --format markdown --out ./period-review.md
 ```
 
-周期回顾以 SQLite 只读方式打开已有数据库，不会创建、迁移或修改原始记录；没有匹配项时，终端和 Markdown 会显示“未找到匹配的记忆。”，JSON 则返回 `count: 0` 和空的 `groups` 数组。若数据库尚不存在或结构需要升级，命令会提示原因；请先运行其他常规记忆命令完成初始化或升级。不确定环境是否正常时，可用临时 SQLite 数据库运行真实 CLI，验证日期筛选、来源展示、空结果和原记忆不变：
+周期回顾只读已有 SQLite 数据，不会改写或删除记录；没有匹配项时，终端和 Markdown 会显示“未找到匹配的记忆。”，JSON 则返回 `count: 0` 和空的 `groups` 数组。Markdown 保留记录正文及日期，不调用模型改写内容。若数据库尚不存在或结构需要升级，命令会提示原因；请先运行其他常规记忆命令完成初始化或升级。日期范围示例见 [`examples/time_range_review/README.md`](examples/time_range_review/README.md)，也可运行以下脚本用临时数据库验证真实 CLI 的范围筛选与记录不变：
 
 ```sh
-uv run python scripts/smoke_memory_period_review.py
+uv run python scripts/smoke_memory_time_range_review.py
 ```
 
 从合成记录开始的可复制示例见 [`examples/week_review/README.md`](examples/week_review/README.md)。下面的冒烟脚本使用临时 SQLite 数据库，通过安装后的 `memory-hub` 命令真实写入跨周记忆、回看并导出，核对日期、正文、来源、相邻周排除和记录不变：
