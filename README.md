@@ -1152,6 +1152,22 @@ memory-hub serve
 
 确认合并前，选择要保留的主记录并编辑最终正文。点击“确认合并”后，主记录的编号保留，被并入记录的标签、人物和来源信息会一并保留；合并前的原文与来源也可在合并结果中查看。合并完成后可从页面链接搜索更新后的记忆。若内容相近但用途不同，点击“分别保留这些条目”会记录审阅决定并将该组从待审列表中移除；记忆不会被删除或改写。
 
+### 只读文本相似查询
+
+若只想根据一段文字查找相近记忆候选，可运行 `duplicates find`。将 `<db>` 替换为数据库路径，将 `<text>` 替换为要查找的文字；`--threshold` 默认是 `0.30`，`--limit` 默认是 `10`：
+
+```sh
+memory-hub --db <db> duplicates find '<text>' [--threshold 0.30] [--limit 10]
+```
+
+例如：
+
+```sh
+memory-hub --db ./memories.sqlite3 duplicates find "河岸步道开放时间" --threshold 0.30 --limit 10
+```
+
+返回的相似匹配仅供人工检查，不代表内容重复；此只读查询不会合并、删除或更新任何记忆。可查看 `examples/similar_memory_review/` 中的示例，并运行 `python scripts/smoke_memory_similar_review.py` 验证。
+
 命令行可列出候选组、标记分别保留或合并记录。空数据库中尚无候选；可先用临时数据库添加两条相近记忆来试用，结束后删除临时数据：
 
 ```sh

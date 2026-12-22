@@ -356,6 +356,19 @@ def build_parser() -> argparse.ArgumentParser:
     duplicate_list.add_argument("--threshold", type=float, default=0.48,
                                 help="相似度阈值（默认：0.48）")
     _add_common_options(duplicate_list)
+    duplicate_find = duplicate_actions.add_parser(
+        "find", help="查找与给定文本相似的记忆"
+    )
+    duplicate_find.add_argument("text", help="用于查找相似记忆的文本")
+    duplicate_find.add_argument(
+        "--threshold", type=float, default=0.30,
+        help="相似度阈值（默认：0.30）",
+    )
+    duplicate_find.add_argument(
+        "--limit", type=_parse_positive_limit, default=10,
+        help="最多显示数量（默认：10）",
+    )
+    _add_common_options(duplicate_find)
     duplicate_keep = duplicate_actions.add_parser("keep", help="确认所列记忆分别保留")
     duplicate_keep.add_argument("ids", nargs="+", type=int, help="要分别保留的记忆编号")
     _add_common_options(duplicate_keep)
@@ -1789,6 +1802,41 @@ def _run_duplicates(args: argparse.Namespace, store: MemoryStore) -> int:
                     if record.get("source_conversation_id"):
                         print(f"来源对话：{record['source_conversation_id']}")
                     print()
+        return 0
+    if action == "find":
+        from memory_hub.duplicate_review import find_similar_records
+
+        candidates = find_similar_records(
+            store,
+            args.text,
+            threshold=args.threshold,
+            limit=args.limit,
+        )
+        if args.json_output:
+            _print_json(candidates)
+        elif not candidates:
+            print("没有找到达到相似度阈值的相似记忆。")
+        else:
+            for candidate in candidates:
+                record = candidate.get("record", candidate)
+                score = float(candidate["score"])
+                print(f"相似度：{score:.2f}")
+                print(f"记忆 #{record['id']}")
+                print(f"创建时间：{record.get('created_at') or '（未知时间）'}")
+                print(f"标题：{record.get('title') or '（无标题）'}")
+                if record.get("content"):
+                    print(f"正文：{record['content']}")
+                for field, label in (
+                    ("source", "来源"),
+                    ("source_url", "来源网址"),
+                    ("source_file", "来源文件"),
+                    ("folder_path", "来源文件夹"),
+                    ("source_conversation_id", "来源对话"),
+                    ("source_conversation_branch", "来源对话分支"),
+                ):
+                    if record.get(field):
+                        print(f"{label}：{record[field]}")
+                print()
         return 0
     if action == "keep":
         records = [store.get(note_id) for note_id in args.ids]
@@ -4800,6 +4848,20 @@ def main(argv: list[str] | None = None) -> int:
                 if args.command == "diff":
                     return _run_diff(args, store)
                 return _run_period_review(args, store, parser)
+            finally:
+                store.close()
+        except (OSError, sqlite3.Error, ValueError) as error:
+            print(f"错误：{error}", file=sys.stderr)
+            return 2
+
+    if args.command == "duplicates" and args.duplicates_action == "find":
+        try:
+            if str(db_path) == ":memory:" or not Path(db_path).expanduser().exists():
+                store = MemoryStore(":memory:")
+            else:
+                store = MemoryStore(db_path, read_only=True)
+            try:
+                return _run_duplicates(args, store)
             finally:
                 store.close()
         except (OSError, sqlite3.Error, ValueError) as error:
