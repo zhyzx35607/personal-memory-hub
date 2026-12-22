@@ -102,6 +102,12 @@ uv run memory-hub period-review --from 2026-12-01 --to 2026-12-07 \
 uv run python scripts/smoke_memory_period_review.py
 ```
 
+从合成记录开始的可复制示例见 [`examples/week_review/README.md`](examples/week_review/README.md)。下面的冒烟脚本使用临时 SQLite 数据库，通过安装后的 `memory-hub` 命令真实写入跨周记忆、回看并导出，核对日期、正文、来源、相邻周排除和记录不变：
+
+```sh
+uv run python scripts/smoke_memory_week_review.py
+```
+
 ### 一键验证 Markdown 导出
 
 安装开发依赖后，可以用一条命令在临时 SQLite 数据库中验证 Markdown 导出。脚本会创建 504 条记忆，其中 502 条带有 `archive` 标签、2 条没有标签；它会检查全量导出、单标签导出、标签与日期组合筛选、空结果文件，以及导出前后的 SQLite 记录是否一致。全量导出和单标签导出都超过 500 条。脚本结束后会自动清理临时数据：
