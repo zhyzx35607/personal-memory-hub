@@ -39,6 +39,7 @@ jobs:
       - run: uv run python scripts/smoke_memory_version_restore.py
       - run: uv run python scripts/smoke_memory_weekly_review.py
       - run: uv run python scripts/smoke_memory_period_review.py
+      - run: uv run python scripts/smoke_memory_week_review.py
       - run: uv run python scripts/smoke_memory_markdown_import.py
       - run: uv run python scripts/smoke_memory_markdown_restore.py
       - run: uv run python scripts/smoke_memory_pack_import.py
