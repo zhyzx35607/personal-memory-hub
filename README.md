@@ -104,10 +104,94 @@ uv run python scripts/smoke_memory_period_review.py
 
 ### 一键验证 Markdown 导出
 
-安装开发依赖后，可以用一条命令在临时 SQLite 数据库中验证全量导出、标签与日期组合筛选和空结果文件。脚本结束后会自动清理临时数据：
+安装开发依赖后，可以用一条命令在临时 SQLite 数据库中验证 Markdown 导出。脚本会创建 504 条记忆，其中 502 条带有 `archive` 标签、2 条没有标签；它会检查全量导出、单标签导出、标签与日期组合筛选、空结果文件，以及导出前后的 SQLite 记录是否一致。全量导出和单标签导出都超过 500 条。脚本结束后会自动清理临时数据：
 
 ```sh
 uv run python scripts/smoke_memory_markdown_export.py
+```
+
+一次实跑的结果节选如下。临时文件路径会随每次运行变化：
+
+```text
+$ uv run python scripts/smoke_memory_markdown_export.py
+已导出 504 条记忆到：…/exports/full/all.md
+Unfiltered Markdown: verified 504 records
+已导出 502 条记忆到：…/exports/tagged.md
+Single-tag Markdown: verified 502 records
+已导出 109 条记忆到：…/exports/tagged-date.md
+Tag/date Markdown: verified 109 records from 2024-06-10 through 2024-06-15
+Empty Markdown export: verified
+SQLite record snapshot: unchanged
+```
+
+结果确认 Markdown 正文、标签、记录时间和来源网址均保留；日期范围包含 2024-06-10 与 2024-06-15 两端。空筛选会生成含“未找到符合条件的记忆。”的 Markdown 文件，导出过程不会改动 SQLite 中的记忆记录。
+
+#### 手动演练：中文样例与组合筛选
+
+下面的演练只使用临时 SQLite 数据库和虚构的中文内容，不会读取或修改默认个人数据库。三条样例分别覆盖标签、来源网址、记录时间和正文；第二条会被日期范围排除，第三条会被标签排除：
+
+```sh
+(
+  set -eu
+  demo_dir="$(mktemp -d "${TMPDIR:-/tmp}/memory-export-demo.XXXXXX")"
+  trap 'rm -rf "$demo_dir"' EXIT
+  db="$demo_dir/memories.sqlite3"
+  before_db="$demo_dir/memories-before-export.sqlite3"
+  all_md="$demo_dir/all.md"
+  selected_md="$demo_dir/research-june.md"
+  empty_md="$demo_dir/empty.md"
+
+  uv run memory-hub --db "$db" add \
+    "记录河岸步道的春季开放时间，出发前确认北门是否开放。" \
+    --title "河岸步道开放时间" --tag "研究" --tag "出行" \
+    --source-url "https://example.com/river-walk" \
+    --created-at "2026-06-12T09:00:00+00:00"
+  uv run memory-hub --db "$db" add \
+    "整理秋季步道安排，建议避开周末人流高峰。" \
+    --title "秋季步道安排" --tag "研究" \
+    --source-url "https://example.com/river-walk/autumn" \
+    --created-at "2026-09-12T09:00:00+00:00"
+  uv run memory-hub --db "$db" add \
+    "周末采购清单：带上可重复使用的购物袋。" \
+    --title "周末采购清单" --tag "生活" \
+    --source-url "https://example.com/shopping" \
+    --created-at "2026-06-15T10:30:00+00:00"
+
+  cp "$db" "$before_db"
+  uv run memory-hub --db "$db" export \
+    --format markdown --out "$all_md"
+  uv run memory-hub --db "$db" export \
+    --tag "研究" --after 2026-06-01 --before 2026-06-30 \
+    --format markdown --out "$selected_md"
+  uv run memory-hub --db "$db" export \
+    --tag "不存在的标签" --format markdown --out "$empty_md"
+
+  all_count="$(grep -c '^## ' "$all_md")"
+  selected_count="$(grep -c '^## ' "$selected_md")"
+  test "$all_count" -eq 3
+  test "$selected_count" -eq 1
+  grep -Fq '河岸步道开放时间' "$selected_md"
+  if grep -Fq '秋季步道安排' "$selected_md" || grep -Fq '周末采购清单' "$selected_md"; then
+    printf '筛选结果包含了不应出现的记忆。\n' >&2
+    exit 1
+  fi
+  cmp "$before_db" "$db"
+
+  printf '\n--- 导出数量（全量 3 条，筛选 1 条）---\n'
+  printf '全量：%s\n筛选：%s\n' "$all_count" "$selected_count"
+  printf '\n--- 日期和标签筛选结果（应只有 1 条）---\n'
+  sed -n '1,80p' "$selected_md"
+  printf '\n--- 空结果提示 ---\n'
+  grep -nF '未找到符合条件的记忆。' "$empty_md"
+)
+```
+
+脚本会断言全量文件包含 3 条记忆，`research-june.md` 只包含“河岸步道开放时间”这 1 条，并用 `cmp` 确认导出前后的 SQLite 字节内容未变；筛选结果中应能看到标题、完整正文、`研究`/`出行` 标签、来源网址和记录时间。Markdown 文件原文会对特殊字符加反斜杠，例如来源网址显示为 `https://example\.com/river\-walk`，记录时间显示为 `2026\-06\-12T09:00:00\+00:00`；渲染 Markdown 后会显示为正常的网址和时间。`empty.md` 应包含“未找到符合条件的记忆。”。这里没有加 `--confirm`，因为演练需要自动写出空结果文件；有匹配结果时加 `--confirm` 会先预览记录并等待输入 `y` 或“是”后写入文件，而空结果即使加了 `--confirm` 也只会提示未找到结果、不创建导出文件。
+
+除了上面的可读演练，还可以运行另一个隔离检查，验证关键词、标签、日期和来源的组合筛选及空结果：
+
+```sh
+uv run python scripts/smoke_export_selected_memories.py
 ```
 
 只想快速生成自己的 Markdown 文件时，可复制下面的命令。它会新增一条带标签的记忆并将匹配内容写入 `quickstart-export.md`：
@@ -774,7 +858,7 @@ JSON 导出没有匹配项时，CLI 会提示“没有找到符合条件的记�
 
 运行 `python scripts/smoke_memory_json_export.py` 可使用临时 SQLite 数据库，通过真实 CLI 验证关键词和标签筛选、JSON 内容、无匹配提示、空档案不生成以及原始记忆不变；脚本结束后会清理临时数据库，不会改动你的记忆库。`python scripts/smoke_memory_source_time_export.py` 另可验证来源和日期组合筛选、JSON/CSV 导出及 HTTP API。
 
-指定 `--id` 时会导出所列编号的记忆。未指定筛选条件的 Markdown 导出和只按一个标签筛选的 Markdown 导出不受搜索结果数量上限限制；其他筛选条件下的 Markdown 导出，以及 JSON 和 CSV 导出，最多返回 500 条记忆。若结果达到上限，请缩小筛选范围后分批保存。JSON 文件可用 Python 重新读取、格式化并验证语法：
+指定 `--id` 时会导出所列编号的记忆。Markdown 未指定筛选条件，或 Markdown/JSON 指定至少一个标签时，不受 500 条数量上限限制；标签可与其他筛选条件组合。使用 `--confirm` 时也会完整导出匹配结果。其他 Markdown、JSON 和 CSV 导出最多返回 500 条记忆。若结果达到上限，请缩小筛选范围后分批保存。JSON 文件可用 Python 重新读取、格式化并验证语法：
 
 ```sh
 python -m json.tool ./backup/六月旅行记忆.json > ./backup/六月旅行记忆-格式化.json
