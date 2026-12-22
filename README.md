@@ -696,6 +696,14 @@ memory-hub timeline --tag 旅行 --today --format markdown --out 今日旅行记
 memory-hub search "" --person "联系人甲" --tag 沟通 --after 2026-06-01 --before 2026-06-30 --timeline
 ```
 
+也可以按人物或项目查看完整关联时间线。查询词使用空字符串时，命令会按实体筛选所有符合条件的记忆，按日期从新到旧分组，并保留每条记录的来源；加 `--json` 可读取日期分组和来源字段。无匹配时，终端会显示“没有找到符合当前搜索条件的记忆。”。脱敏结果示例见 [`examples/entity_timeline/README.md`](examples/entity_timeline/README.md)。
+
+```sh
+memory-hub search "" --person "联系人甲" --timeline
+memory-hub search "" --project "示例项目" --timeline
+memory-hub search "" --person "联系人甲" --timeline --json
+```
+
 命令行结果已包含完整正文；需要单独查看或维护某条记忆时，可用 `show <记录编号>` 查看详情、`edit <记录编号> "修订后的正文"` 更新正文、`history <记录编号>` 查看版本历史。若记录有来源，`source-context <记录编号>` 可查找同一来源下的其他记忆；没有保存来源时不会臆造来源。没有匹配项时，终端和 Markdown 显示“未找到匹配的记忆。”，JSON 返回 `count: 0` 和空的 `groups`；无效日期或起始日期晚于结束日期会报错。不存在的标签是有效筛选条件，会得到空结果而不是报错。
 
 ### 从空库找回某月的旅行记忆
