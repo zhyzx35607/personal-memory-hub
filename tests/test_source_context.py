@@ -1,5 +1,7 @@
 """Checks source-based context lookup in the memory store."""
 
+import pytest
+
 from memory_hub.store import MemoryStore
 
 
@@ -41,6 +43,18 @@ def test_source_context_groups_exact_source_and_sorts_records(tmp_path) -> None:
     records = context["records"]
     assert [record["id"] for record in records] == [newer_tie["id"], older_tie["id"], hit["id"]]
     assert records == [store.get(memory["id"]) for memory in (newer_tie, older_tie, hit)]
+
+    limited_context = store.source_context(hit["id"], limit=2)
+
+    assert limited_context is not None
+    assert [record["id"] for record in limited_context["records"]] == [
+        newer_tie["id"], hit["id"]
+    ]
+    single_record_context = store.source_context(hit["id"], limit=1)
+    assert single_record_context is not None
+    assert [record["id"] for record in single_record_context["records"]] == [
+        hit["id"]
+    ]
     store.close()
 
 
@@ -61,6 +75,7 @@ def test_source_context_without_source_returns_only_the_hit(tmp_path) -> None:
     context = store.source_context(hit["id"])
     empty_context = store.source_context(empty_source["id"])
     whitespace_context = store.source_context(whitespace_source["id"])
+    limited_context = store.source_context(hit["id"], limit=1)
 
     assert context == {
         "source_field": None,
@@ -77,6 +92,7 @@ def test_source_context_without_source_returns_only_the_hit(tmp_path) -> None:
         "source_value": None,
         "records": [store.get(whitespace_source["id"])],
     }
+    assert limited_context == context
     store.close()
 
 
@@ -115,4 +131,15 @@ def test_source_context_returns_none_for_missing_id(tmp_path) -> None:
 
     assert store.source_context(100) is None
     assert store.source_context("not-a-memory-id") is None
+    store.close()
+
+
+def test_source_context_rejects_limits_outside_supported_range(tmp_path) -> None:
+    store = MemoryStore(tmp_path / "source-context-limit.sqlite3")
+    hit = store.add("Memory with a source.", source_url="https://example.com")
+
+    with pytest.raises(ValueError):
+        store.source_context(hit["id"], limit=0)
+    with pytest.raises(ValueError):
+        store.source_context(hit["id"], limit=501)
     store.close()
