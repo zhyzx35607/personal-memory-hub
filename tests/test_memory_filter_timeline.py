@@ -118,7 +118,7 @@ def test_timeline_api_filters_linked_project_memories_inclusively(
         "projectfiltertoken other project",
         created_at="2025-06-02T12:00:00+00:00",
     )
-    unlinked_memory = store.add(
+    store.add(
         "projectfiltertoken unlinked",
         created_at="2025-06-02T12:00:00+00:00",
     )

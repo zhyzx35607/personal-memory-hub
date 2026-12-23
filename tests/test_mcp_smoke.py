@@ -16,6 +16,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from memory_hub.context_packs import ContextPackStore
+from memory_hub.projects import ProjectStore
 from memory_hub.store import MemoryStore
 
 ROOT = Path(__file__).resolve().parents[1]
