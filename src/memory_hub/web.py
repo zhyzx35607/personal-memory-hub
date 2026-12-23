@@ -6406,6 +6406,7 @@ def create_handler(
                             query,
                             tags=timeline_tags,
                             person=values.get("person", [None])[0],
+                            project=values.get("project", [None])[0],
                             source=values.get("source", [None])[0],
                             after=timeline_after,
                             before=timeline_before,

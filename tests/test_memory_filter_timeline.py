@@ -9,6 +9,7 @@ from urllib.request import urlopen
 
 import pytest
 
+from memory_hub.projects import ProjectStore
 from memory_hub.store import MemoryStore
 from memory_hub.web import create_handler
 
@@ -97,6 +98,71 @@ def test_timeline_api_combines_filters_inclusively_and_returns_source_fields(
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+        store.close()
+
+
+def test_timeline_api_filters_linked_project_memories_inclusively(
+    tmp_path,
+) -> None:
+    database = tmp_path / "timeline-project-filter.sqlite3"
+    store = MemoryStore(database)
+    first_boundary = store.add(
+        "projectfiltertoken first boundary",
+        created_at="2025-06-01T00:00:00+00:00",
+    )
+    last_boundary = store.add(
+        "projectfiltertoken last boundary",
+        created_at="2025-06-03T23:59:59+00:00",
+    )
+    other_project_memory = store.add(
+        "projectfiltertoken other project",
+        created_at="2025-06-02T12:00:00+00:00",
+    )
+    unlinked_memory = store.add(
+        "projectfiltertoken unlinked",
+        created_at="2025-06-02T12:00:00+00:00",
+    )
+    projects = ProjectStore(database)
+    orion = projects.create("Orion")
+    apollo = projects.create("Apollo")
+    projects.link(orion["id"], first_boundary["id"], "decision")
+    projects.link(orion["id"], last_boundary["id"], "next-step")
+    projects.link(apollo["id"], other_project_memory["id"], "decision")
+
+    server, thread, base = _start_server(store)
+    try:
+        query = urlencode(
+            {
+                "q": "projectfiltertoken",
+                "project": "Orion",
+                "after": "2025-06-01",
+                "before": "2025-06-03",
+            }
+        )
+        with urlopen(f"{base}/api/timeline?{query}") as response:
+            timeline = json.load(response)
+
+        records = [record for group in timeline["groups"] for record in group["results"]]
+        assert [record["id"] for record in records] == [last_boundary["id"], first_boundary["id"]]
+        assert timeline["count"] == 2
+
+        empty_query = urlencode(
+            {
+                "q": "projectfiltertoken",
+                "project": "Orion",
+                "after": "2025-06-02",
+                "before": "2025-06-02",
+            }
+        )
+        with urlopen(f"{base}/api/timeline?{empty_query}") as response:
+            empty_timeline = json.load(response)
+        assert empty_timeline["count"] == 0
+        assert empty_timeline["groups"] == []
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+        projects.close()
         store.close()
 
 

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from memory_hub.projects import ProjectStore
 from memory_hub.store import MemoryStore
 
 
@@ -79,6 +80,53 @@ def test_timeline_filters_by_person_and_tag(tmp_path: Path) -> None:
 
     assert [record["id"] for record in records] == [ada_memory["id"]]
     assert [group["date"] for group in timeline["groups"]] == ["2024-06-12"]
+
+
+def test_timeline_filters_by_legacy_and_linked_project_with_inclusive_bounds(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "timeline-projects.sqlite3"
+    store = MemoryStore(database)
+    legacy_start = store.add(
+        "Legacy project memory", project="Orion",
+        created_at="2024-06-12T09:00:00+00:00",
+    )
+    linked_first = store.add(
+        "First linked memory", created_at="2024-06-12T10:00:00+00:00",
+    )
+    linked_second = store.add(
+        "Second linked memory", created_at="2024-06-12T12:00:00+00:00",
+    )
+    linked_end = store.add(
+        "Linked memory on end date", created_at="2024-06-14T09:00:00+00:00",
+    )
+    store.add(
+        "Before project range", project="Orion",
+        created_at="2024-06-11T09:00:00+00:00",
+    )
+    after_range = store.add(
+        "After project range", created_at="2024-06-15T09:00:00+00:00",
+    )
+    other_project_memory = store.add(
+        "Memory for another project", created_at="2024-06-13T09:00:00+00:00",
+    )
+
+    projects = ProjectStore(database)
+    orion = projects.create("Orion")
+    other_project = projects.create("Apollo")
+    projects.link(orion["id"], linked_first["id"], "decision")
+    projects.link(orion["id"], linked_second["id"], "next-step")
+    projects.link(orion["id"], linked_end["id"], "decision")
+    projects.link(orion["id"], after_range["id"], "question")
+    projects.link(other_project["id"], other_project_memory["id"], "decision")
+
+    timeline = store.timeline(project="Orion", after="2024-06-12", before="2024-06-14")
+
+    assert [group["date"] for group in timeline["groups"]] == ["2024-06-12", "2024-06-14"]
+    assert [record["id"] for record in timeline["groups"][0]["results"]] == [
+        legacy_start["id"], linked_first["id"], linked_second["id"],
+    ]
+    assert [record["id"] for record in timeline["groups"][1]["results"]] == [linked_end["id"]]
 
 
 @pytest.mark.parametrize("basis, year", [("capture", "2010"), ("occurrence", "2018")])

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -209,6 +210,116 @@ def test_mcp_search_and_timeline_hide_outdated_corrected_memory(tmp_path: Path) 
 
     asyncio.run(exercise_tools())
     assert db_path.is_file()
+
+
+def test_mcp_project_timeline_returns_full_records_and_inclusive_bounds(tmp_path: Path) -> None:
+    db_path = tmp_path / "mcp-project-timeline.sqlite3"
+    store = MemoryStore(db_path)
+    first = store.add(
+        "Project timeline start milestone with complete body.",
+        created_at="2024-06-12T09:00:00+00:00",
+        occurrence_date="2022-11-03",
+        source_url="https://example.test/project/start",
+    )
+    last = store.add(
+        "Project timeline end milestone with complete body.",
+        created_at="2024-06-14T09:00:00+00:00",
+    )
+    outside = store.add(
+        "Project timeline after-boundary milestone.",
+        created_at="2024-06-15T09:00:00+00:00",
+    )
+    other_project_memory = store.add(
+        "Project timeline belongs to another project.",
+        created_at="2024-06-13T09:00:00+00:00",
+    )
+    projects = ProjectStore(db_path)
+    project = projects.create("Orion timeline")
+    other_project = projects.create("Apollo timeline")
+    projects.link(project["id"], first["id"], "decision")
+    projects.link(project["id"], last["id"], "next-step")
+    projects.link(project["id"], outside["id"], "question")
+    projects.link(other_project["id"], other_project_memory["id"], "decision")
+    projects.close()
+    store.close()
+
+    with sqlite3.connect(db_path) as connection:
+        before_state = {
+            table: connection.execute(f"SELECT * FROM {table} ORDER BY id").fetchall()
+            for table in ("notes", "projects", "project_items")
+        }
+
+    env = os.environ.copy()
+    env["MEMORY_HUB_DB"] = str(db_path)
+    params = StdioServerParameters(
+        command="uv",
+        args=["run", "--project", str(ROOT), "memory-hub", "mcp"],
+        env=env,
+    )
+
+    async def exercise_tools() -> None:
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                tools = {tool.name: tool for tool in (await session.list_tools()).tools}
+                project_timeline_tool = tools["project_timeline"]
+                assert set(project_timeline_tool.inputSchema["required"]) == {
+                    "project", "after", "before"
+                }
+                assert "均包含" in project_timeline_tool.description
+                assert "进程本地时区" in project_timeline_tool.description
+
+                timeline = _tool_json(await session.call_tool("project_timeline", {
+                    "project": "Orion timeline",
+                    "after": "2024-06-12",
+                    "before": "2024-06-14",
+                }))
+                assert timeline["basis"] == "capture"
+                records = [record for group in timeline["groups"] for record in group["results"]]
+                assert [record["id"] for record in records] == [first["id"], last["id"]]
+                start_record = records[0]
+                assert start_record["content"] == first["content"]
+                assert start_record["created_at"] == first["created_at"]
+                assert start_record["occurrence_date"] == "2022-11-03"
+                assert start_record["source_url"] == "https://example.test/project/start"
+                assert start_record["source_action"]
+                full_record = _tool_json(
+                    await session.call_tool("get", {"note_id": start_record["id"]})
+                )
+                assert full_record["content"] == first["content"]
+                assert full_record["source_url"] == start_record["source_url"]
+
+                occurrence_timeline = _tool_json(await session.call_tool("project_timeline", {
+                    "project": "Orion timeline",
+                    "after": "2022-11-03",
+                    "before": "2022-11-03",
+                    "date_basis": "occurrence",
+                }))
+                occurrence_records = [
+                    record
+                    for group in occurrence_timeline["groups"]
+                    for record in group["results"]
+                ]
+                assert occurrence_timeline["basis"] == "occurrence"
+                assert [record["id"] for record in occurrence_records] == [first["id"]]
+
+                empty = _tool_json(await session.call_tool("project_timeline", {
+                    "project": "Orion timeline",
+                    "after": "2030-01-01",
+                    "before": "2030-01-31",
+                }))
+                assert empty["count"] == 0
+                assert empty["groups"] == []
+                assert "请核对" in empty["message"]
+
+    asyncio.run(exercise_tools())
+
+    with sqlite3.connect(db_path) as connection:
+        after_state = {
+            table: connection.execute(f"SELECT * FROM {table} ORDER BY id").fetchall()
+            for table in ("notes", "projects", "project_items")
+        }
+    assert after_state == before_state
 
 
 def test_mcp_returns_the_saved_context_pack_markdown(tmp_path: Path) -> None:
