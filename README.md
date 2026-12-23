@@ -58,7 +58,7 @@ Windows PowerShell 可这样安装：
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
 ```
 
-安装后重新打开终端，依次克隆项目、进入项目目录并安装锁定依赖。下面的命令会使用独立的示例数据库完成首次保存、检索和 Markdown 导出：
+安装后重新打开终端，依次克隆项目、进入项目目录并安装锁定依赖。项目安装的 `memory-hub` 命令对应 `memory_hub.cli:main`；也可用 `uv run python -m memory_hub` 调用同一 CLI。下面的命令会使用独立的示例数据库完成首次保存、检索和 Markdown 导出：
 
 ```sh
 git clone https://github.com/zhyzx35607/personal-memory-hub.git
@@ -70,7 +70,7 @@ uv run memory-hub --db ./quickstart.sqlite3 search "备份任务" --tag 快速�
 uv run memory-hub --db ./quickstart.sqlite3 export --tag 快速开始 --format markdown --out ./quickstart-export.md
 ```
 
-上述命令都使用项目目录下的 `quickstart.sqlite3`，不会写入默认个人数据库；`--format markdown` 生成的文件为 `quickstart-export.md`。同一数据库会在下次运行时继续使用。导出命令也可以省略 `--format markdown`，因为 Markdown 是默认格式。启动浏览器页面并打开这份示例数据：
+上述命令都使用项目目录下的 `quickstart.sqlite3`，不会写入默认个人数据库；`--format markdown` 生成的文件为 `quickstart-export.md`。同一数据库会在下次运行时继续使用；读写命令和 `serve` 需指向同一数据库，相对路径以运行命令时的当前目录为准。省略 `--db` 时优先使用 `MEMORY_HUB_DB` 指定的路径，否则使用默认路径。导出命令也可以省略 `--format markdown`，因为 Markdown 是默认格式。启动浏览器页面并打开这份示例数据：
 
 ```sh
 uv run memory-hub serve --db ./quickstart.sqlite3
@@ -210,10 +210,11 @@ uv run memory-hub --db ./quickstart.sqlite3 export --tag 导出 --format markdow
 
 ### 使用临时 SQLite 数据库验证
 
-安装依赖后，可运行以下检查，验证真实 CLI 和 Web 服务的基本读写流程：
+安装依赖后，可运行以下检查，验证真实 CLI、Web 服务和 MCP 的基本读写流程：
 
 ```sh
 uv run python scripts/smoke_ci_memory_recovery.py
+uv run python scripts/smoke_memory_ci_recovery.py
 uv run python scripts/smoke_memory_recovery.py
 uv run python scripts/smoke-memory-export.py
 uv run python scripts/smoke_memory_correction.py
@@ -229,7 +230,9 @@ python scripts/smoke_memory_expiry.py
 
 `smoke_ci_memory_recovery.py` 会新建临时 SQLite 数据库，通过真实的本机 Web/API 服务写入中文记忆、按关键词搜索并读取完整正文，停止并重新启动服务进程后再次核对正文；成功时仅输出脱敏的通过信息，不打印记忆正文。
 
-`smoke_memory_recovery.py` 还验证筛选后 JSON 导出；`smoke-memory-export.py` 验证 Markdown 和 JSON 导出。三个脚本结束时都会自动清理临时数据，不修改 `quickstart.sqlite3` 或默认个人数据库，也不需要安装浏览器。
+`smoke_memory_ci_recovery.py` 进一步通过收件箱 API 保存原创中文正文、来源标记和来源网址，再整理为正式记忆；通过 `python -m memory_hub` 详情命令和真实 MCP 标准输入输出客户端交叉核对正文及来源网址。脚本还会按关键词搜索并读取详情，重启同一数据库的服务后确认搜索仍命中原记录，再核对记忆详情的正文与来源网址，以及原始收件箱条目的正文、来源标记和网址；成功时仅输出脱敏的通过信息，不打印记忆正文。
+
+`smoke_memory_recovery.py` 还验证筛选后 JSON 导出；`smoke-memory-export.py` 验证 Markdown 和 JSON 导出。以上四个脚本结束时都会自动清理临时数据，不修改 `quickstart.sqlite3` 或默认个人数据库，也不需要安装浏览器。
 
 `smoke_memory_correction.py` 使用隔离的临时 SQLite 数据库，通过真实 CLI 验证按编号更正、默认搜索只显示当前事实、旧正文仍可通过历史查询查看，以及无关记忆保持不变。脚本仅输出通过信息，不打印记忆正文。
 
@@ -256,7 +259,7 @@ uv tool install git+https://github.com/zhyzx35607/personal-memory-hub.git
 memory-hub --help
 ```
 
-在安装了该项目的 Python 环境中，也可运行 `python -m personal_memory_hub --help`。
+在安装了该项目的 Python 环境中，也可运行正式模块入口 `python -m memory_hub --help`；`python -m personal_memory_hub --help` 保留为兼容入口，两者调用同一 CLI。
 
 在源码目录中安装开发依赖并运行交互示例：
 
@@ -284,8 +287,16 @@ memory-hub serve
   ```
 
   然后访问 `http://127.0.0.1:8001`。保持运行服务的终端窗口打开；关闭服务后页面将无法连接。
-- **网页或命令行看不到刚保存的记录：** 检查读写命令和 `serve` 是否都指向同一个数据库。使用 `--db PATH` 时，每次都传入相同路径；省略它们时应用会使用默认数据库。快速开始示例使用 `quickstart.sqlite3`，与默认个人数据库相互独立。
-- **需要恢复数据或怀疑数据库异常：** 先按 `Ctrl+C` 停止服务，再复制原 SQLite 文件作为备份；不要为了排错直接删除或覆盖个人数据库。若有可移植备份 JSON/JSONL，可先用 `backup preview` 检查，再按“可移植备份与恢复”中的步骤恢复到另一 SQLite 文件。语音附件位于数据库旁的 `voice-audio/` 目录，也应单独保留。
+- **网页或命令行看不到刚保存的记录：** 检查读写命令和 `serve` 是否都指向同一个数据库。使用 `--db PATH` 时，确认相对路径所处的当前目录一致，或使用同一绝对路径；省略 `--db` 时优先使用 `MEMORY_HUB_DB` 指定的路径，否则使用默认路径。快速开始示例使用 `quickstart.sqlite3`，与默认个人数据库相互独立。
+- **需要恢复数据或怀疑数据库异常：** 先按 `Ctrl+C` 停止服务，确认实际使用的数据库路径（命令中的 `--db`、`MEMORY_HUB_DB`，或默认路径），并复制原 SQLite 文件及其旁边的 `voice-audio/` 目录；不要为了排错删除或覆盖原库。若有可用的便携 JSON/JSONL 备份，先预览并确认，再恢复到新数据库，最后启动服务使用新库。例如：
+
+  ```sh
+  uv run memory-hub --db ./recovered.sqlite3 backup preview ./memory-backup.jsonl
+  uv run memory-hub --db ./recovered.sqlite3 backup restore ./memory-backup.jsonl --duplicates skip --conflicts skip
+  uv run memory-hub serve --db ./recovered.sqlite3
+  ```
+
+  `backup preview` 不会导入记忆记录，但可能创建或初始化指定的目标数据库；恢复命令会写入该目标库，不会替换原 SQLite 文件。便携备份只迁移记忆记录，不含独立知识关联、未整理收件箱条目或语音附件；`voice-audio/` 需单独保留。完整备份和恢复边界见“可移植备份与恢复”。
 
 ## 基本使用
 
@@ -1085,7 +1096,7 @@ memory-hub --db ./restored-memory.db backup preview ./memory-backup.jsonl
 memory-hub --db ./restored-memory.db backup restore ./memory-backup.jsonl --duplicates skip --conflicts skip
 ```
 
-预览是只读操作，会报告新增、重复、冲突和无效记录数量；加上 `--json` 可查看格式错误详情。确认预览结果后，运行 `backup restore` 才会写入目标库。对重复项或冲突项必须明确指定 `--duplicates skip|keep-both` 或 `--conflicts skip|keep-both`：`skip` 保留目标库原有记录，`keep-both` 则把备份记录作为另一条记忆加入，不覆盖原记录。无效行会报告行号和原因，其余有效记录仍可继续处理。导入会保留记录中的固定及到期设置；空行会被忽略。将重复项和冲突项都设为 `skip` 可安全地重复运行恢复命令。
+预览不会导入记忆记录，但可能创建或初始化指定的目标数据库；它会报告新增、重复、冲突和无效记录数量，加上 `--json` 可查看格式错误详情。确认预览结果后，运行 `backup restore` 才会将备份记录写入目标库。对重复项或冲突项必须明确指定 `--duplicates skip|keep-both` 或 `--conflicts skip|keep-both`：`skip` 保留目标库原有记录，`keep-both` 则把备份记录作为另一条记忆加入，不覆盖原记录。无效行会报告行号和原因，其余有效记录仍可继续处理。导入会保留记录中的固定及到期设置；空行会被忽略。将重复项和冲突项都设为 `skip` 可安全地重复运行恢复命令。
 
 运行 `python scripts/smoke_memory_import_preview.py` 可通过真实 CLI 和隔离 SQLite 数据库验证首次预览、确认写入、重复预览、格式错误统计及新进程中的持久化查询；脚本会自动清理临时文件。
 
@@ -1800,9 +1811,10 @@ MCP 工具 `export_memories` 支持关键词、来源、标签、人物、项目
 ## 开发与验证
 
 ```sh
-uv sync --dev
+uv sync --locked --group dev
 uv run ruff check .
 uv run pytest
+uv run python scripts/smoke_memory_ci_recovery.py
 uv run python scripts/smoke-inbox.py
 uv run python scripts/smoke-markdown-bundle.py
 uv run python scripts/smoke_memory_markdown_export.py
