@@ -355,6 +355,9 @@ def build_parser() -> argparse.ArgumentParser:
     duplicate_list = duplicate_actions.add_parser("list", help="列出相似记忆组及原文来源")
     duplicate_list.add_argument("--threshold", type=float, default=0.48,
                                 help="相似度阈值（默认：0.48）")
+    duplicate_list.add_argument(
+        "--entity", help="仅审阅关联到此人物或项目的记忆",
+    )
     _add_common_options(duplicate_list)
     duplicate_find = duplicate_actions.add_parser(
         "find", help="查找与给定文本相似的记忆"
@@ -1787,20 +1790,84 @@ def _run_duplicates(args: argparse.Namespace, store: MemoryStore) -> int:
 
     action = args.duplicates_action
     if action == "list":
-        groups = find_groups(store, threshold=getattr(args, "threshold", 0.48))
+        entity = getattr(args, "entity", None)
+        threshold = getattr(args, "threshold", 0.48)
+        groups = find_groups(
+            store,
+            threshold=threshold,
+            entity=entity,
+        )
         if args.json_output:
             _print_json(groups)
         elif not groups:
-            print("没有找到达到相似度阈值的记忆组。")
+            if entity is None:
+                print("没有找到达到相似度阈值的记忆组。")
+            else:
+                entity_records = {
+                    int(record["id"])
+                    for record in store.search(
+                        limit=None,
+                        archive_status="all",
+                        include_superseded=True,
+                    )
+                    if record["record_type"] == "note"
+                    and entity.strip().casefold() in {
+                        str(value).strip().casefold()
+                        for value in [
+                            *(record.get("people") or []),
+                            *(record.get("projects") or []),
+                        ]
+                    }
+                }
+                if not entity_records:
+                    print(f"没有找到关联实体“{entity}”的记忆。")
+                else:
+                    print(
+                        f"实体“{entity}”有 {len(entity_records)} 条关联记忆，"
+                        "但没有找到达到相似度阈值的疑似重复或冲突组。"
+                    )
         else:
             for group in groups:
-                print(f"相似记忆组（相似度 {float(group['score']):.2f}）：")
+                if entity is None:
+                    print(f"相似记忆组（相似度 {float(group['score']):.2f}）：")
+                else:
+                    signal_labels = {
+                        "repeated": "重复",
+                        "possible_conflict": "疑似冲突",
+                        "overwritten": "有覆盖关系",
+                        "needs_review": "需人工复核",
+                    }
+                    reasons = "、".join(
+                        signal_labels[signal]
+                        for signal in group.get("signals", [])
+                        if signal in signal_labels
+                    ) or "文本相似、需人工复核"
+                    print(
+                        f"实体“{entity}”的疑似重复/冲突组（需人工复核；"
+                        f"相似度 {float(group['score']):.2f}；阈值 {threshold:.2f}；"
+                        f"候选原因（仅为疑似线索，非确定结论）：{reasons}）："
+                    )
                 for record in group["records"]:
-                    print(_format_note(record))
-                    if record.get("source_file"):
-                        print(f"来源文件：{record['source_file']}")
-                    if record.get("source_conversation_id"):
-                        print(f"来源对话：{record['source_conversation_id']}")
+                    if entity is None:
+                        print(_format_note(record))
+                        if record.get("source_file"):
+                            print(f"来源文件：{record['source_file']}")
+                        if record.get("source_conversation_id"):
+                            print(f"来源对话：{record['source_conversation_id']}")
+                    else:
+                        print(f"记忆 #{record['id']}")
+                        print(f"创建时间：{record.get('created_at') or '（未知时间）'}")
+                        print(f"标题：{record.get('title') or '（无标题）'}")
+                        print(f"正文：{record.get('content') or ''}")
+                        for field, label in (
+                            ("source", "来源"),
+                            ("source_url", "来源网址"),
+                            ("source_file", "来源文件"),
+                            ("source_conversation_id", "来源对话"),
+                            ("source_conversation_branch", "来源对话分支"),
+                        ):
+                            if record.get(field):
+                                print(f"{label}：{record[field]}")
                     print()
         return 0
     if action == "find":
@@ -4854,7 +4921,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"错误：{error}", file=sys.stderr)
             return 2
 
-    if args.command == "duplicates" and args.duplicates_action == "find":
+    if args.command == "duplicates" and (
+        args.duplicates_action == "find"
+        or (
+            args.duplicates_action == "list"
+            and getattr(args, "entity", None) is not None
+        )
+    ):
         try:
             if str(db_path) == ":memory:" or not Path(db_path).expanduser().exists():
                 store = MemoryStore(":memory:")
