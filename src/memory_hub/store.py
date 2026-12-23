@@ -190,12 +190,32 @@ class MemoryStore:
             fts_columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(notes_fts)")
             }
-            connection.executescript(
-                "DROP TRIGGER IF EXISTS notes_fts_insert;"
-                "DROP TRIGGER IF EXISTS notes_fts_delete;"
-                "DROP TRIGGER IF EXISTS notes_fts_update;"
-            )
-            if fts_columns != expected_fts_columns or bookmark_migration_changed:
+            rebuild_fts = fts_columns != expected_fts_columns or bookmark_migration_changed
+            trigger_sql = {
+                "notes_fts_insert": """
+                    CREATE TRIGGER notes_fts_insert AFTER INSERT ON notes BEGIN
+                        INSERT INTO notes_fts(rowid, title, content, people, project, record_type, folder_path)
+                        VALUES (new.id, coalesce(new.title, ''), new.content, new.people_json,
+                                coalesce(new.project, ''), new.record_type, new.folder_path);
+                    END;
+                """,
+                "notes_fts_delete": """
+                    CREATE TRIGGER notes_fts_delete AFTER DELETE ON notes BEGIN
+                        DELETE FROM notes_fts WHERE rowid = old.id;
+                    END;
+                """,
+                "notes_fts_update": """
+                    CREATE TRIGGER notes_fts_update AFTER UPDATE OF title, content, people_json, project, record_type, folder_path ON notes BEGIN
+                        DELETE FROM notes_fts WHERE rowid = old.id;
+                        INSERT INTO notes_fts(rowid, title, content, people, project, record_type, folder_path)
+                        VALUES (new.id, coalesce(new.title, ''), new.content, new.people_json,
+                                coalesce(new.project, ''), new.record_type, new.folder_path);
+                    END;
+                """,
+            }
+            if rebuild_fts:
+                for trigger_name in trigger_sql:
+                    connection.execute(f"DROP TRIGGER IF EXISTS {trigger_name}")
                 connection.execute("DROP TABLE IF EXISTS notes_fts")
                 connection.execute(
                     "CREATE VIRTUAL TABLE notes_fts USING fts5(title, content, people, project, record_type, folder_path)"
@@ -211,24 +231,13 @@ class MemoryStore:
                 "CREATE INDEX IF NOT EXISTS notes_bookmark_url_lookup "
                 "ON notes(source_url) WHERE record_type = 'bookmark' AND source_url IS NOT NULL"
             )
-            connection.executescript(
-                """
-                CREATE TRIGGER notes_fts_insert AFTER INSERT ON notes BEGIN
-                    INSERT INTO notes_fts(rowid, title, content, people, project, record_type, folder_path)
-                    VALUES (new.id, coalesce(new.title, ''), new.content, new.people_json,
-                            coalesce(new.project, ''), new.record_type, new.folder_path);
-                END;
-                CREATE TRIGGER notes_fts_delete AFTER DELETE ON notes BEGIN
-                    DELETE FROM notes_fts WHERE rowid = old.id;
-                END;
-                CREATE TRIGGER notes_fts_update AFTER UPDATE OF title, content, people_json, project, record_type, folder_path ON notes BEGIN
-                    DELETE FROM notes_fts WHERE rowid = old.id;
-                    INSERT INTO notes_fts(rowid, title, content, people, project, record_type, folder_path)
-                    VALUES (new.id, coalesce(new.title, ''), new.content, new.people_json,
-                            coalesce(new.project, ''), new.record_type, new.folder_path);
-                END;
-                """
-            )
+            trigger_rows = connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'trigger'"
+            ).fetchall()
+            existing_triggers = {row["name"] for row in trigger_rows}
+            for trigger_name, statement in trigger_sql.items():
+                if trigger_name not in existing_triggers:
+                    connection.execute(statement)
 
     def _validate_read_only_schema(self) -> None:
         required_columns = {
