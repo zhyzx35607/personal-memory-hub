@@ -185,8 +185,43 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
         return _json(_timeline_cards(result))
 
     @server.tool()
+    def project_timeline(
+        project: str,
+        after: str,
+        before: str,
+        query: str = "",
+        date_basis: str = "capture",
+        timezone: str | None = None,
+        limit: int = 500,
+    ) -> str:
+        """按项目和可选关键词查询完整记忆时间线。
+
+        after 和 before 使用 YYYY-MM-DD，且首尾日期均包含。date_basis 默认为
+        capture（记录日期）；设为 occurrence 时使用已保存的事件日期，缺失时
+        回退到记录日期。日期范围和记录日期按 timezone 计算；未指定时使用
+        进程本地时区，也可提供 IANA 时区名。结果按日期、记录时刻从早到晚排列。
+        无结果时请核对项目名称和日期范围，或扩大范围、调整关键词后重试。
+        每条结果的 id 可传给 get 工具读取原始记忆。
+        """
+        result = store.timeline(
+            query,
+            project=project,
+            after=after,
+            before=before,
+            basis=date_basis,
+            timezone_name=timezone,
+            limit=limit,
+        )
+        if not result.get("count"):
+            result["message"] = (
+                "未找到符合条件的项目时间线记录。请核对项目名称和日期范围，"
+                "或扩大日期范围、调整关键词后重试。"
+            )
+        return _json(result)
+
+    @server.tool()
     def get(note_id: int) -> str:
-        """Retrieve one memory by its direct note identifier."""
+        """按记忆编号读取完整原始记录及其已保存来源。"""
         return _json(store.get(note_id))
 
     @server.tool()

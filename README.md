@@ -705,6 +705,49 @@ memory-hub search "" --project "示例项目" --timeline
 memory-hub search "" --person "联系人甲" --timeline --json
 ```
 
+### 按项目和日期范围回顾记忆
+
+MCP 工具 `project_timeline` 和 HTTP `GET /api/timeline` 都可按项目及日期范围筛选时间线。HTTP 查询使用 `project`、`after` 和 `before` 参数，例如 `/api/timeline?project=青栎项目&after=2026-04-10&before=2026-04-12`；首尾日期都包含在结果中。默认按记录日期筛选，指定 `basis=occurrence` 后按事件发生日期筛选；没有事件日期的记录会回退到记录日期。`timezone` 接受 IANA 时区名，默认使用服务进程本地时区，跨时区查询时建议显式指定。
+
+下面在临时 SQLite 数据库中用正式 CLI 命令创建三条虚构项目记忆。记录日期分别为 4 月 10 日、12 日和 13 日，事件日期分别为 4 月 8 日、10 日和 12 日；脚本退出时会删除临时数据库。先在仓库根目录执行：
+
+```sh
+uv sync --locked --group dev
+(
+  set -e
+  demo_dir=$(mktemp -d)
+  trap 'rm -rf "$demo_dir"' EXIT
+  db="$demo_dir/memories.sqlite3"
+
+  uv run memory-hub --db "$db" add "青栎项目：确认首期范围" --title "确认首期范围" \
+    --project "青栎项目" --created-at "2026-04-10T09:00:00+00:00"
+  uv run memory-hub --db "$db" edit 1 --occurrence-date 2026-04-08
+  uv run memory-hub --db "$db" add "青栎项目：调整交付计划" --title "调整交付计划" \
+    --project "青栎项目" --created-at "2026-04-12T12:00:00+00:00"
+  uv run memory-hub --db "$db" edit 2 --occurrence-date 2026-04-10
+  uv run memory-hub --db "$db" add "青栎项目：完成阶段复盘" --title "完成阶段复盘" \
+    --project "青栎项目" --created-at "2026-04-13T13:00:00+00:00"
+  uv run memory-hub --db "$db" edit 3 --occurrence-date 2026-04-12
+
+  uv run memory-hub serve --db "$db"
+)
+```
+
+服务启动后，在另一个终端查询包含 4 月 10 日至 12 日的记录日期范围：
+
+```sh
+curl -G 'http://127.0.0.1:8000/api/timeline' \
+  --data-urlencode 'project=青栎项目' \
+  --data-urlencode 'after=2026-04-10' \
+  --data-urlencode 'before=2026-04-12' \
+  --data-urlencode 'basis=capture' \
+  --data-urlencode 'timezone=UTC'
+```
+
+结果包含 `#2 调整交付计划`（4 月 12 日）和 `#1 确认首期范围`（4 月 10 日），不包含 4 月 13 日的 `#3`。在 MCP 客户端调用 `project_timeline` 时传入相同条件即可；其参数示例为 `{"project":"青栎项目","after":"2026-04-10","before":"2026-04-12","date_basis":"capture","timezone":"UTC"}`。将 `date_basis` 改为 `occurrence` 后，结果则是 `#3 完成阶段复盘`（4 月 12 日）和 `#2 调整交付计划`（4 月 10 日）；这说明日期范围会依据选定的记录日期或事件日期判断，而不是同时要求两种日期都落在范围内。MCP 结果中的 `id` 可作为 `note_id` 传给 `get` 读取原始记忆，`source_action.href` 保留已有网页详情定位。
+
+若返回 `count: 0` 和空的 `groups`，先确认项目名称与记忆关联完全一致，再核对 `after`/`before` 是否使用 `YYYY-MM-DD`、起止顺序是否正确，以及是否需要改用 `basis=occurrence` 或调整 `timezone`。更完整的脱敏示例见 [`examples/project_timeline/README.md`](examples/project_timeline/README.md)；可运行 [`scripts/smoke_memory_project_timeline.py`](scripts/smoke_memory_project_timeline.py) 验证项目筛选、边界日期和记录/事件日期差异。
+
 命令行结果已包含完整正文；需要单独查看或维护某条记忆时，可用 `show <记录编号>` 查看详情、`edit <记录编号> "修订后的正文"` 更新正文、`history <记录编号>` 查看版本历史。若记录有来源，`source-context <记录编号>` 可查找同一来源下的其他记忆；没有保存来源时不会臆造来源。没有匹配项时，终端和 Markdown 显示“未找到匹配的记忆。”，JSON 返回 `count: 0` 和空的 `groups`；无效日期或起始日期晚于结束日期会报错。不存在的标签是有效筛选条件，会得到空结果而不是报错。
 
 ### 从空库找回某月的旅行记忆
