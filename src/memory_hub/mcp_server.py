@@ -23,6 +23,7 @@ from memory_hub.people import PeopleStore
 from memory_hub.profiles import ProfileStore
 from memory_hub.projects import ProjectStore
 from memory_hub.store import MemoryStore, default_db_path
+from memory_hub.topic_digest import TopicDigestStore
 
 
 def _json(value: Any) -> str:
@@ -77,6 +78,7 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
     store = MemoryStore(path)
     inbox = InboxStore(path)
     context_packs = ContextPackStore(path)
+    topic_digests = TopicDigestStore(memory_store=store)
     people = PeopleStore(path)
     profiles = ProfileStore(path)
     server = FastMCP("memory-hub")
@@ -385,6 +387,54 @@ def create_server(db_path: str | os.PathLike[str] | None = None) -> FastMCP:
         if pack is None:
             return _json({"error": f"Context pack {pack_id_or_name!r} was not found"})
         return context_packs.render(pack_id_or_name)
+
+    @server.tool()
+    def topic_digests_list(query: str = "", limit: int = 50) -> str:
+        """List saved topic digests, optionally matching their title or body."""
+        digests = (
+            topic_digests.search(query, limit=limit)
+            if query.strip()
+            else topic_digests.list(limit=limit)
+        )
+        return _json(digests)
+
+    @server.tool()
+    def topic_digest(digest_id: int) -> str:
+        """Retrieve one topic digest and its ordered source memories."""
+        digest = topic_digests.get(digest_id)
+        if digest is None:
+            return _json({"error": f"Topic digest {digest_id!r} was not found"})
+        return _json(digest)
+
+    @server.tool()
+    def topic_digest_create(title: str, body: str, memory_ids: list[int]) -> str:
+        """Create a topic digest with an ordered list of source-memory citations."""
+        try:
+            digest = topic_digests.create(title, body, memory_ids)
+        except ValueError as error:
+            return _json({"error": str(error)})
+        return _json(digest)
+
+    @server.tool()
+    def topic_digest_update(
+        digest_id: int,
+        title: str | None = None,
+        body: str | None = None,
+        memory_ids: list[int] | None = None,
+    ) -> str:
+        """Update a topic digest's editable fields and ordered source citations."""
+        try:
+            digest = topic_digests.update(
+                digest_id,
+                title=title,
+                body=body,
+                memory_ids=memory_ids,
+            )
+        except ValueError as error:
+            return _json({"error": str(error)})
+        if digest is None:
+            return _json({"error": f"Topic digest {digest_id!r} was not found"})
+        return _json(digest)
 
     return server
 

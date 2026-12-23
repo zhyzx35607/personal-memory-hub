@@ -27,6 +27,7 @@
 - 用 `memory-hub memory pack` 按关键词、标签、来源和到期日期筛选已有记忆，将条件保存为 JSON 供以后重用，并导出 Markdown 或 JSON；整个流程只读原记忆。
 - 按主题关键词预览交接包候选，由用户明确选择记忆编号后生成 Markdown；保留所选记忆的原文、来源和时间，不按时间范围自动汇总。
 - 按指定记忆编号生成 Markdown 上下文卡，集中整理选中记忆的正文、时间、标签和来源信息，便于携带或引用。
+- 用可持续维护的项目资料包整理项目交接材料：用户手动编辑背景、已做决定和待处理事项，按顺序引用记忆并添加备注；引用保留来源和正文快照，可主动刷新并导出离线 Markdown ZIP，移除引用不会删除源记忆。
 - 从搜索结果或标签、人物筛选结果中选择多条记忆，生成带原始记忆链接的主题摘要；可编辑摘要并保存，之后搜索、再次打开和继续修改。
 - 将保存的网页和记忆加入待读清单，按状态整理并记录阅读进度和短评。
 - 按年月日浏览时间线，按关联人物或标签缩小范围，并从记忆详情返回原来的时间线位置；也可浏览人物页、项目简报和原始记忆详情。
@@ -1655,9 +1656,9 @@ memory-hub project link "网站发布" <记录编号> --kind decision
 memory-hub project brief "网站发布" --format markdown --out launch.md
 ```
 
-项目资料包适合把已经保存的记忆整理成一份可持续维护、方便交接的项目材料。它与项目简报分开保存：可以填写项目说明，编辑背景、已做决定和待处理事项，将搜索到的记忆作为有序引用加入或移除，并为每条引用补充独立备注。资料包引用保留记忆标题、记录日期、原始来源和正文；移除引用不会删除源记忆。
+项目资料包适合把已经保存的记忆整理成一份可持续维护、方便交接的项目材料。它与项目简报分开保存：可以填写项目说明，编辑背景、已做决定和待处理事项，将搜索到的记忆作为有序引用加入或移除，并为每条引用补充独立备注。资料包不是模型自动生成的摘要，章节、引用和备注都由用户选择或编辑；资料包引用保留记忆标题、记录日期、原始来源和正文快照，移除引用不会删除源记忆。
 
-先在搜索结果或记忆详情中加入需要的记忆，再到浏览器导航的“项目资料包”打开或新建资料包。资料包会保存在当前 SQLite 数据库中，之后可以继续编辑。来源记忆后来被修改时，页面会提示引用内容需要刷新；刷新由用户主动执行。导出的文件是当时内容的快照，后续修改源记忆或资料包都不会悄悄改写已有文件。
+先在搜索结果或记忆详情中加入需要的记忆，再到浏览器导航的“项目资料包”打开或新建资料包。资料包会持久化保存在当前 SQLite 数据库中，之后可以继续编辑。来源记忆后来被修改时，页面或 `show` 会提示引用快照已过期，但不会自动覆盖资料包中的内容；只有用户主动执行刷新，才会用源记忆的当前标题、正文、日期和来源更新该引用。导出的 ZIP 是导出时的离线快照，后续修改源记忆或资料包都不会悄悄改写已有文件。
 
 也可以通过命令行查看和维护资料包。导出会生成包含项目总览、三个编辑章节以及引用正文的中文 Markdown ZIP 压缩包：
 
@@ -1665,14 +1666,61 @@ memory-hub project brief "网站发布" --format markdown --out launch.md
 memory-hub project-pack list
 memory-hub project-pack create "城市步道地图" --description "整理河岸步道资料，供志愿者交接维护"
 memory-hub search "河岸步道" --json
-memory-hub project-pack add <资料包编号> <记忆编号>
+memory-hub project-pack add <资料包编号> <记忆编号> --note "交接时先核对入口和公交站" --position 1
 memory-hub project-pack edit <资料包编号> --background "面向周末徒步者，首批聚焦河岸步道"
+memory-hub project-pack edit <资料包编号> --decisions "首版只覆盖三条河岸步道，并标注饮水点"
 memory-hub project-pack edit <资料包编号> --next-steps "核对季节性封闭日期；复核公交站名称"
 memory-hub project-pack show <资料包编号>
+memory-hub project-pack note <资料包编号> <引用编号> "已核对入口照片，待补公交信息"
+memory-hub project-pack order <资料包编号> <引用编号1> <引用编号2> <引用编号3>
+memory-hub project-pack refresh <资料包编号> <引用编号>
+memory-hub project-pack remove <资料包编号> <引用编号>
 memory-hub project-pack export <资料包编号> --out handover.zip
 ```
 
-`project-pack note` 用于修改某条引用的用户备注，`order` 可按指定顺序排列引用，`remove` 只移除引用，`refresh` 才会用源记忆的当前内容更新引用快照。别名 `project-packs` 也可用于以上命令。原创示例和导入方式见 [`examples/project_packs/README.md`](examples/project_packs/README.md)。
+`project-pack note` 用于修改某条引用的用户备注（传入空字符串可清除备注），`order` 要求传入该资料包的全部引用编号并按目标顺序排列，`remove` 只移除引用，`refresh` 才会用源记忆的当前内容更新引用快照。`list`、`show`、`edit`、`add`、`note`、`remove`、`order`、`refresh` 和 `export` 均支持 `--json`；别名 `project-packs` 也可用于以上命令。导出的 ZIP 包含 `项目资料总览.md`（背景、已做决定、待处理事项和引用清单）以及 `引用记忆/` 下按顺序编号的 Markdown 文件。按交接示例命名约定，可从 [`examples/project_handoff` 交接示例说明](examples/project_packs/README.md) 进入；本仓库实际随附的目录名是 `examples/project_packs`，其中的三条记忆均为原创虚构内容，并附有导入命令。
+
+### 项目资料包 HTTP API
+
+启动本地服务后，项目资料包 API 使用 JSON 保存同一 SQLite 数据库中的资料包；`{pack_id}` 是资料包编号，`{memory_id}` 是源记忆编号，`{reference_id}` 是资料包内的引用编号。编辑接口只更新请求中出现的字段，字段名使用 API 形式的 `next_steps`（CLI 对应 `--next-steps`）：
+
+```sh
+memory-hub serve --db ./memory.sqlite3
+BASE_URL=http://127.0.0.1:8765
+
+# 列出、新建、查看资料包
+curl "$BASE_URL/api/project-packs"
+curl -X POST "$BASE_URL/api/project-packs" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"城市步道地图","description":"供下一位维护者接手"}'
+curl "$BASE_URL/api/project-packs/{pack_id}"
+
+# 编辑说明、背景、决定和待办；可只发送其中一个或几个字段
+curl -X PATCH "$BASE_URL/api/project-packs/{pack_id}" \
+  -H 'Content-Type: application/json' \
+  -d '{"background":"首批聚焦河岸步道","decisions":"首版只覆盖三条路线","next_steps":"复核封闭日期和站点名称"}'
+
+# 加入记忆、调整引用顺序、修改引用备注
+curl -X POST "$BASE_URL/api/project-packs/{pack_id}/memories" \
+  -H 'Content-Type: application/json' \
+  -d '{"memory_id":{memory_id}}'
+curl -X POST "$BASE_URL/api/project-packs/{pack_id}/order" \
+  -H 'Content-Type: application/json' \
+  -d '{"reference_ids":[{reference_id_1},{reference_id_2}]}'
+curl -X PATCH "$BASE_URL/api/project-pack-references/{reference_id}" \
+  -H 'Content-Type: application/json' \
+  -d '{"note":"交接时先核对入口和公交站"}'
+
+# 发现来源变化后主动刷新；也可以移除引用，但不会删除源记忆
+curl -X POST "$BASE_URL/api/project-pack-references/{reference_id}/refresh" \
+  -H 'Content-Type: application/json' -d '{}'
+curl -X DELETE "$BASE_URL/api/project-pack-references/{reference_id}"
+
+# 下载离线 Markdown ZIP
+curl -o handover.zip "$BASE_URL/api/project-packs/{pack_id}/download.zip"
+```
+
+浏览器页面入口是 `/project-packs`；以上 API 和页面都遵循同一套快照规则：源记忆变化只产生过期提示，不会自动改写引用，需调用刷新接口或执行 CLI `refresh`。完整的真实应用流程可运行 `uv run python scripts/smoke-project-packs.py` 验证；它使用临时 SQLite 数据库检查页面、搜索、持久化、引用排序、ZIP 内容以及移除引用后源记忆仍存在。
 
 ## 浏览器、API 与 MCP
 
@@ -1706,6 +1754,7 @@ uv run python scripts/smoke_memory_weekly_review.py
 uv run python scripts/smoke_review_cards.py
 uv run python scripts/smoke-contact-context.py
 uv run python scripts/smoke-reading-queue.py
+uv run python scripts/smoke-project-packs.py
 ```
 
 记忆 Markdown 导出冒烟脚本会在临时 SQLite 数据库中通过真实 CLI 验证全量导出、单标签筛选、标签与日期组合筛选和空结果文件，核对 Markdown 中的标题、正文、来源、标签和记录时间，并确认导出前后的 SQLite 记录快照完全一致。脚本不会改动默认数据库。
@@ -1731,6 +1780,8 @@ uv run python scripts/smoke-bookmark-import.py
 ```sh
 uv run python scripts/smoke-reading-queue.py
 ```
+
+项目资料包的真实冒烟检查会在临时 SQLite 数据库中启动 `memory-hub serve`，通过页面、搜索 API 和资料包 API 创建并重开资料包，核对背景、决定、待办、引用顺序、来源快照、用户备注和离线 ZIP；随后移除一条引用并确认源记忆仍然存在。脚本结束时会清理临时数据库和下载文件，不会改动默认数据库。
 
 时间线的月份、标签和关键词组合筛选冒烟检查依赖开发组中的 Python Playwright。复用已有的 Chromium：若不在默认缓存中，可将 `PLAYWRIGHT_BROWSERS_PATH` 设为已有的 Playwright 浏览器缓存目录，或将 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 设为 Chromium 可执行文件路径。
 
