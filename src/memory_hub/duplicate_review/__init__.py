@@ -166,10 +166,16 @@ def find_groups(
     tag: str | None = None,
     *,
     tags: Iterable[str] | str | None = None,
+    entity: str | None = None,
 ) -> list[dict[str, object]]:
-    """Return similar note pairs, optionally narrowed by search words or tags."""
+    """Return similar note pairs, optionally narrowed by search words, tags, or entity."""
     if not 0 <= threshold <= 1:
         raise ValueError("相似度阈值必须在 0 到 1 之间")
+    if entity is not None and not isinstance(entity, str):
+        raise TypeError("实体必须是字符串")
+    selected_entity = entity.strip().casefold() if entity is not None else None
+    if entity is not None and not selected_entity:
+        raise ValueError("实体不能为空")
     requested_tags = [tags] if isinstance(tags, str) else list(tags or [])
     if tag is not None:
         requested_tags.append(tag)
@@ -182,11 +188,27 @@ def find_groups(
     if query.strip() and not query_match:
         return []
     with store._connection() as connection:
-        _ensure_schema(connection)
+        tables = {
+            row["name"]
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
         rows = connection.execute(
             "SELECT * FROM notes WHERE record_type = 'note' ORDER BY id"
         ).fetchall()
         records = [store._note(row, connection) for row in rows]
+        if selected_entity is not None:
+            records = [
+                record
+                for record in records
+                if selected_entity in {
+                    str(value).strip().casefold()
+                    for value in [
+                        *(record.get("people") or []),
+                        *(record.get("projects") or []),
+                    ]
+                    if str(value).strip()
+                }
+            ]
         matching_ids: set[int] | None = None
         if query_match:
             matching_ids = {
@@ -226,12 +248,21 @@ def find_groups(
             token: math.log(1 + count / (1 + frequency)) + 1
             for token, frequency in document_frequency.items()
         }
-        reviewed = {
-            row["group_key"]
-            for row in connection.execute("SELECT group_key FROM duplicate_review_decisions")
-        }
+        reviewed = (
+            {
+                row["group_key"]
+                for row in connection.execute("SELECT group_key FROM duplicate_review_decisions")
+            }
+            if "duplicate_review_decisions" in tables
+            else set()
+        )
 
     groups: list[dict[str, object]] = []
+    superseded_ids = {
+        int(record["supersedes_id"])
+        for record in records
+        if record.get("supersedes_id") is not None
+    }
     for left_index, right_index in combinations(range(count), 2):
         left = records[left_index]
         right = records[right_index]
@@ -248,9 +279,29 @@ def find_groups(
                 _similar_excerpt(left, right),
                 _similar_excerpt(right, left),
             ]
+            left_text = " ".join(
+                part.strip().casefold()
+                for part in (str(left.get("title") or ""), str(left.get("content") or ""))
+            )
+            right_text = " ".join(
+                part.strip().casefold()
+                for part in (str(right.get("title") or ""), str(right.get("content") or ""))
+            )
+            signals = ["repeated"] if left_text == right_text else ["possible_conflict"]
+            if left.get("reviewed_at") is None or right.get("reviewed_at") is None:
+                signals.append("needs_review")
+            if (
+                left.get("supersedes_id") is not None
+                or right.get("supersedes_id") is not None
+                or int(left["id"]) in superseded_ids
+                or int(right["id"]) in superseded_ids
+            ):
+                signals.append("overwritten")
             groups.append({
                 "id": f"{left['id']}-{right['id']}",
                 "score": round(score, 4),
+                "entity": entity.strip() if entity is not None else None,
+                "signals": signals,
                 "records": [left, right],
                 "similar_content": snippets,
                 "snippet_left": snippets[0],
