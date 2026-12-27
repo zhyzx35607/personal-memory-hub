@@ -232,7 +232,7 @@ python scripts/smoke_memory_expiry.py
 
 `smoke_memory_ci_recovery.py` 已纳入 CI 必跑门禁，进一步通过收件箱 API 保存原创中文正文、来源标记和来源网址，再整理为正式记忆；通过 `python -m memory_hub` 详情命令和真实 MCP 标准输入输出客户端交叉核对正文及来源网址。脚本还会按关键词搜索并读取详情，重启同一数据库的服务后确认搜索仍命中原记录，再核对记忆详情的正文与来源网址，以及原始收件箱条目的正文、来源标记和网址；成功时仅输出脱敏的通过信息，不打印记忆正文。
 
-Ruff 失败运行、对应提交、最小修复和完整验证结果见 [2026-12-27 验收记录](docs/records/2026-12-27-Ruff红灯与记忆恢复验收.md)。
+历史 CI #342 曾在 `uv run ruff check .` 步骤因测试文件漏导入 `ProjectStore` 和未使用的 `unlinked_memory` 赋值而失败；两处均已按根因修复，没有放宽 Ruff 规则。失败运行编号、对应提交、首个诊断及验证记录见 [2026-12-27 验收记录](docs/records/2026-12-27-Ruff红灯与记忆恢复验收.md)。
 
 `smoke_memory_recovery.py` 还验证筛选后 JSON 导出；`smoke-memory-export.py` 验证 Markdown 和 JSON 导出。以上四个脚本结束时都会自动清理临时数据，不修改 `quickstart.sqlite3` 或默认个人数据库，也不需要安装浏览器。
 
@@ -282,6 +282,7 @@ memory-hub serve
 
 - **提示找不到 `uv` 或 `git`：** 确认安装成功后重新打开终端，再运行 `uv --version` 或 `git --version` 检查命令是否可用。
 - **依赖安装失败：** 确认当前目录是仓库根目录且网络可用，然后重试 `uv sync --locked --group dev`。首次安装需要下载项目依赖。
+- **Ruff 检查失败或 CLI 入口异常：** 在仓库根目录先运行 `uv sync --locked --group dev`，再分别检查 `uv run ruff check .`、`uv run memory-hub --help` 和 `uv run python -m memory_hub --help`。若 Ruff 仍报告问题，先保留并处理首个诊断；不要添加 `noqa` 或扩大忽略范围来掩盖错误。历史 CI #342 的诊断和修复记录见上方验收文档。
 - **提示端口已被占用：** 换用其他端口启动，并打开对应地址：
 
   ```sh
